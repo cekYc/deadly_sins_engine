@@ -67,6 +67,9 @@ struct VoxelEngineApp {
     last_frame_time: Option<Instant>,
     mouse_sensitivity: f32,
     movement_speed: f32,
+    last_draw_stats: Option<(usize, usize)>,
+    mesh_dirty: bool,
+    cached_index_count: u32,
     chunk_cache: HashMap<(i32, i32), [u32; 1024]>,
     current_chunk_data: [u32; 1024],
     current_chunk: (i32, i32),
@@ -124,6 +127,9 @@ impl Default for VoxelEngineApp {
             last_frame_time: None,
             mouse_sensitivity: 0.0,
             movement_speed: 0.0,
+            last_draw_stats: None,
+            mesh_dirty: true,
+            cached_index_count: 0,
             chunk_cache: HashMap::new(),
             current_chunk_data: [0; 1024],
             current_chunk: (0, 0),
@@ -136,12 +142,20 @@ impl Default for VoxelEngineApp {
 // #[repr(C)] çok kritiktir: Rust'ın bellek dizilimini C dili gibi katı bir sıraya sokar, 
 // böylece ekran kartı veriyi okurken baytların yeri kaymaz.
 // Ekran kartına göndereceğimiz Kamera ve Dünya matrisleri (UBO)
-// 1. Ekran kartına göndereceğimiz tek bir nokta (UV Koordinatlı)
+// 1. Ekran kartına gidecek yeni, esnek noktamız
 #[repr(C)]
 #[derive(Clone, Debug, Copy)]
 struct Vertex {
-    pos: [f32; 3],       // X, Y, Z
-    tex_coord: [f32; 2], // U, V (Resim Koordinatları 0.0 ile 1.0 arası)
+    pos: [f32; 3],       // X, Y, Z (Artık 1x1 değil, herhangi bir boyut olabilir)
+    tex_coord: [f32; 2], // U, V (Doku atlası için)
+    // Gelecekte buraya normal (ışıklandırma yönü) eklenecek
+}
+
+// Her Chunk'ın kendine ait özel 3D ağıa
+#[derive(Clone, Default)]
+struct ChunkMesh {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>, // Chunk'lar büyüdükçe u16 sınırı yetmeyebilir, u32'ye geçiyoruz
 }
 
 // Her bir Chunk'ın kendi koordinatı ve kendi blokları var
@@ -158,52 +172,9 @@ struct UniformBufferObject {
     model: cgmath::Matrix4<f32>,
     view: cgmath::Matrix4<f32>,
     proj: cgmath::Matrix4<f32>,
-    chunks: [ChunkData; 9], // YENİ: 3x3 Render Distance = 9 Chunk!
 }
 
-// 3. Bir Voxel'in 6 Yüzü * 4 Köşesi = 24 Köşe
-const VERTICES: [Vertex; 24] = [
-    // Ön Yüz (Z = 0.5)
-    Vertex { pos: [-0.5, -0.5,  0.5], tex_coord: [0.0, 0.0] },
-    Vertex { pos: [ 0.5, -0.5,  0.5], tex_coord: [1.0, 0.0] },
-    Vertex { pos: [ 0.5,  0.5,  0.5], tex_coord: [1.0, 1.0] },
-    Vertex { pos: [-0.5,  0.5,  0.5], tex_coord: [0.0, 1.0] },
-    // Arka Yüz (Z = -0.5)
-    Vertex { pos: [ 0.5, -0.5, -0.5], tex_coord: [0.0, 0.0] },
-    Vertex { pos: [-0.5, -0.5, -0.5], tex_coord: [1.0, 0.0] },
-    Vertex { pos: [-0.5,  0.5, -0.5], tex_coord: [1.0, 1.0] },
-    Vertex { pos: [ 0.5,  0.5, -0.5], tex_coord: [0.0, 1.0] },
-    // Sol Yüz (X = -0.5)
-    Vertex { pos: [-0.5, -0.5, -0.5], tex_coord: [0.0, 0.0] },
-    Vertex { pos: [-0.5, -0.5,  0.5], tex_coord: [1.0, 0.0] },
-    Vertex { pos: [-0.5,  0.5,  0.5], tex_coord: [1.0, 1.0] },
-    Vertex { pos: [-0.5,  0.5, -0.5], tex_coord: [0.0, 1.0] },
-    // Sağ Yüz (X = 0.5)
-    Vertex { pos: [ 0.5, -0.5,  0.5], tex_coord: [0.0, 0.0] },
-    Vertex { pos: [ 0.5, -0.5, -0.5], tex_coord: [1.0, 0.0] },
-    Vertex { pos: [ 0.5,  0.5, -0.5], tex_coord: [1.0, 1.0] },
-    Vertex { pos: [ 0.5,  0.5,  0.5], tex_coord: [0.0, 1.0] },
-    // Üst Yüz (Y = -0.5)
-    Vertex { pos: [-0.5, -0.5, -0.5], tex_coord: [0.0, 0.0] },
-    Vertex { pos: [ 0.5, -0.5, -0.5], tex_coord: [1.0, 0.0] },
-    Vertex { pos: [ 0.5, -0.5,  0.5], tex_coord: [1.0, 1.0] },
-    Vertex { pos: [-0.5, -0.5,  0.5], tex_coord: [0.0, 1.0] },
-    // Alt Yüz (Y = 0.5)
-    Vertex { pos: [-0.5,  0.5,  0.5], tex_coord: [0.0, 0.0] },
-    Vertex { pos: [ 0.5,  0.5,  0.5], tex_coord: [1.0, 0.0] },
-    Vertex { pos: [ 0.5,  0.5, -0.5], tex_coord: [1.0, 1.0] },
-    Vertex { pos: [-0.5,  0.5, -0.5], tex_coord: [0.0, 1.0] },
-];
 
-// 4. GPU'nun bu noktaları birleştirme sırası
-const INDICES: [u16; 36] = [
-    0, 1, 2, 2, 3, 0,       // Ön
-    4, 5, 6, 6, 7, 4,       // Arka
-    8, 9, 10, 10, 11, 8,    // Sol
-    12, 13, 14, 14, 15, 12, // Sağ
-    16, 17, 18, 18, 19, 16, // Üst
-    20, 21, 22, 22, 23, 20, // Alt
-];
 
 // Trafik Işığı (Memory Barrier): Resmin durumunu (Layout) değiştirir.
 // Örn: "Şu an üzerine kopyalama yapılıyor" -> "Artık Shader tarafından okunabilir"
@@ -460,6 +431,123 @@ fn create_shader_module(device: &ash::Device, code: &[u8]) -> vk::ShaderModule {
 
     // BAĞIMSIZ FONKSİYONLARIMIZ BURADA YAŞAR
 impl VoxelEngineApp {
+    // Güvenli blok okuma aracı (Sınır dışına çıkarsa 'Hava' döner)
+fn get_block_type(&self, chunk_x: i32, chunk_y: i32, x: i32, y: i32, z: i32) -> u32 {
+        // Eğer z ekseni sınır dışındaysa (yeraltı/gök), hava dön
+        if z < 0 || z >= 16 { return 0; }
+
+        // Yerel koordinatları 0-15 arasına çek ve hangi Chunk'ta olduğumuzu hesapla
+        let mut target_cx = chunk_x;
+        let mut target_cy = chunk_y;
+        let mut lx = x;
+        let mut ly = y;
+
+        // X sınırlarını aşarsak komşu Chunk'a geç
+        if lx < 0 { lx = 15; target_cx -= 1; }
+        else if lx > 15 { lx = 0; target_cx += 1; }
+        
+        // Y sınırlarını aşarsak komşu Chunk'a geç
+        if ly < 0 { ly = 15; target_cy -= 1; }
+        else if ly > 15 { ly = 0; target_cy += 1; }
+
+        // Komşu Chunk'ı Cache'ten al
+        if let Some(data) = self.chunk_cache.get(&(target_cx, target_cy)) {
+            let idx = (z * 256) + (ly * 16) + lx;
+            (data[(idx / 4) as usize] >> ((idx % 4) * 8)) & 0xFF
+        } else {
+            0 // Henüz üretilmemiş Chunk'lara "hava" muamelesi yap
+        }
+    }
+
+    // FAZ 1: GÖRÜNMEYEN YÜZLERİ SİL (Face Culling)
+    // Bu fonksiyon 98.000 köşelik çöp veriyi, sadece görünen yüzeylere indirgeyecek!
+fn build_chunk_mesh(&self, chunk_x: i32, chunk_y: i32, _data: &[u32; 1024]) -> ChunkMesh {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    let block_type = self.get_block_type(chunk_x, chunk_y, x, y, z);
+                    if block_type == 0 { continue; } // Hava bloğu çizilmez
+
+                    // GPU'nun yapacağı UV matematiğini artık CPU'da yapıp köşelere (Vertex) gömüyoruz!
+                    let tex_id = block_type - 1;
+                    let atlas_cols = 3.0;
+                    let atlas_rows = 1.0;
+                    let tex_x = (tex_id % 3) as f32;
+                    let tex_y = (tex_id / 3) as f32;
+                    let u0 = tex_x / atlas_cols;
+                    let v0 = tex_y / atlas_rows;
+                    let u1 = u0 + (1.0 / atlas_cols);
+                    let v1 = v0 + (1.0 / atlas_rows);
+
+                    let fx = x as f32; let fy = y as f32; let fz = z as f32;
+
+                    // ÜST YÜZ (Komşusu boşsa çiz!)
+                   if self.get_block_type(chunk_x, chunk_y, x, y, z + 1) == 0 {
+                        let start_idx = vertices.len() as u32;
+                        vertices.push(Vertex { pos: [fx, fy, fz + 1.0], tex_coord: [u0, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy, fz + 1.0], tex_coord: [u1, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy + 1.0, fz + 1.0], tex_coord: [u1, v1] });
+                        vertices.push(Vertex { pos: [fx, fy + 1.0, fz + 1.0], tex_coord: [u0, v1] });
+                        indices.extend_from_slice(&[start_idx, start_idx+1, start_idx+2, start_idx+2, start_idx+3, start_idx]);
+                    }
+
+                    // ALT YÜZ
+                    if self.get_block_type(chunk_x, chunk_y, x, y, z - 1) == 0 {
+                        let start_idx = vertices.len() as u32;
+                        vertices.push(Vertex { pos: [fx, fy + 1.0, fz], tex_coord: [u0, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy + 1.0, fz], tex_coord: [u1, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy, fz], tex_coord: [u1, v1] });
+                        vertices.push(Vertex { pos: [fx, fy, fz], tex_coord: [u0, v1] });
+                        indices.extend_from_slice(&[start_idx, start_idx+1, start_idx+2, start_idx+2, start_idx+3, start_idx]);
+                    }
+
+                    // ÖN YÜZ
+                    if self.get_block_type(chunk_x, chunk_y, x, y + 1, z) == 0 {
+                        let start_idx = vertices.len() as u32;
+                        vertices.push(Vertex { pos: [fx, fy + 1.0, fz + 1.0], tex_coord: [u0, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy + 1.0, fz + 1.0], tex_coord: [u1, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy + 1.0, fz], tex_coord: [u1, v1] });
+                        vertices.push(Vertex { pos: [fx, fy + 1.0, fz], tex_coord: [u0, v1] });
+                        indices.extend_from_slice(&[start_idx, start_idx+1, start_idx+2, start_idx+2, start_idx+3, start_idx]);
+                    }
+
+                    // ARKA YÜZ
+                   if self.get_block_type(chunk_x, chunk_y, x, y - 1, z) == 0 {
+                        let start_idx = vertices.len() as u32;
+                        vertices.push(Vertex { pos: [fx + 1.0, fy, fz + 1.0], tex_coord: [u0, v0] });
+                        vertices.push(Vertex { pos: [fx, fy, fz + 1.0], tex_coord: [u1, v0] });
+                        vertices.push(Vertex { pos: [fx, fy, fz], tex_coord: [u1, v1] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy, fz], tex_coord: [u0, v1] });
+                        indices.extend_from_slice(&[start_idx, start_idx+1, start_idx+2, start_idx+2, start_idx+3, start_idx]);
+                    }
+
+                    // SAĞ YÜZ
+                   if self.get_block_type(chunk_x, chunk_y, x + 1, y, z) == 0 {
+                        let start_idx = vertices.len() as u32;
+                        vertices.push(Vertex { pos: [fx + 1.0, fy + 1.0, fz + 1.0], tex_coord: [u0, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy, fz + 1.0], tex_coord: [u1, v0] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy, fz], tex_coord: [u1, v1] });
+                        vertices.push(Vertex { pos: [fx + 1.0, fy + 1.0, fz], tex_coord: [u0, v1] });
+                        indices.extend_from_slice(&[start_idx, start_idx+1, start_idx+2, start_idx+2, start_idx+3, start_idx]);
+                    }
+
+                    // SOL YÜZ
+                    if self.get_block_type(chunk_x, chunk_y, x - 1, y, z) == 0 {
+                        let start_idx = vertices.len() as u32;
+                        vertices.push(Vertex { pos: [fx, fy, fz + 1.0], tex_coord: [u0, v0] });
+                        vertices.push(Vertex { pos: [fx, fy + 1.0, fz + 1.0], tex_coord: [u1, v0] });
+                        vertices.push(Vertex { pos: [fx, fy + 1.0, fz], tex_coord: [u1, v1] });
+                        vertices.push(Vertex { pos: [fx, fy, fz], tex_coord: [u0, v1] });
+                        indices.extend_from_slice(&[start_idx, start_idx+1, start_idx+2, start_idx+2, start_idx+3, start_idx]);
+                    }
+                }
+            }
+        }
+        ChunkMesh { vertices, indices }
+    }
     fn generate_chunk_data(&self, chunk_x: i32, chunk_y: i32) -> [u32; 1024] {
         let mut data = [0u32; 1024];
 
@@ -825,7 +913,7 @@ impl ApplicationHandler for VoxelEngineApp {
             // === DESCRIPTOR SET LAYOUT (UBO VE DOKU TASLAĞI) OLUŞTURMA ===
             let ubo_layout_binding = vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::VERTEX);
 
@@ -1057,72 +1145,23 @@ impl ApplicationHandler for VoxelEngineApp {
             println!("Komut Havuzu ve Arabelleği başarıyla oluşturuldu! GPU emir bekliyor.");
             // ============================================
 
-            // === RAM -> VRAM VERİ OTOBANI (VERTEX BUFFER) ===
-            let buffer_size = std::mem::size_of_val(&VERTICES) as u64;
-           // === RAM -> VRAM İKİNCİ OTOBAN (INDEX BUFFER) ===
-            let index_buffer_size = std::mem::size_of_val(&INDICES) as u64;
+            // === DİNAMİK MESH BELLEĞİ OLUŞTURMA ===
+            // Her karede yeni ağlar (mesh) geleceği için doğrudan işlemcinin yazabileceği (HOST_VISIBLE) devasa bir alan açıyoruz.
+            let max_vertices_size = (500_000 * std::mem::size_of::<Vertex>()) as u64;
+            let max_indices_size = (500_000 * std::mem::size_of::<u32>()) as u64; // DİKKAT u32!
 
-            let (index_staging_buffer, index_staging_memory) = create_buffer(
-                &instance, &device, chosen_device, index_buffer_size,
-                vk::BufferUsageFlags::TRANSFER_SRC,
+            let (vertex_buffer, vertex_buffer_memory) = create_buffer(
+                &instance, &device, chosen_device, max_vertices_size,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
-
-            unsafe {
-                let data_ptr = device.map_memory(index_staging_memory, 0, index_buffer_size, vk::MemoryMapFlags::empty()).unwrap();
-                std::ptr::copy_nonoverlapping(INDICES.as_ptr(), data_ptr.cast(), INDICES.len());
-                device.unmap_memory(index_staging_memory);
-            }
 
             let (index_buffer, index_buffer_memory) = create_buffer(
-                &instance, &device, chosen_device, index_buffer_size,
-                vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::INDEX_BUFFER,
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            );
-
-            // GÜNCELLEME: Kuyruğu (Queue) doğrudan burada, kopyalamadan hemen önce güvenli bir şekilde çekiyoruz
-            let graphics_queue = unsafe { device.get_device_queue(graphics_queue_index, 0) };
-            
-            // Şimdi kuryemiz (graphics_queue) bu kapsamda (scope) kesinlikle mevcut!
-            copy_buffer(&device, command_pool, graphics_queue, index_staging_buffer, index_buffer, index_buffer_size);
-
-            unsafe {
-                device.destroy_buffer(index_staging_buffer, None);
-                device.free_memory(index_staging_memory, None);
-            }
-            println!("Index Buffer, VRAM'e başarıyla kopyalandı!");
-
-            // 1. RAM'de (Host Visible) Geçici Kutu (Staging Buffer) Yarat
-            let (staging_buffer, staging_memory) = create_buffer(
-                &instance, &device, chosen_device, buffer_size,
-                vk::BufferUsageFlags::TRANSFER_SRC, // Bu kutudan veri kopyalanacak
+                &instance, &device, chosen_device, max_indices_size,
+                vk::BufferUsageFlags::INDEX_BUFFER,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
-
-            // 2. İşlemci ile RAM'e Veriyi Bizzat Biz Yazıyoruz (Pointer kopyalaması)
-            unsafe {
-                let data_ptr = device.map_memory(staging_memory, 0, buffer_size, vk::MemoryMapFlags::empty()).unwrap();
-                std::ptr::copy_nonoverlapping(VERTICES.as_ptr(), data_ptr.cast(), VERTICES.len());
-                device.unmap_memory(staging_memory);
-            }
-
-            // 3. VRAM'de (Device Local) Asıl Kutuyu Yarat
-            let (vertex_buffer, vertex_buffer_memory) = create_buffer(
-                &instance, &device, chosen_device, buffer_size,
-                vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::VERTEX_BUFFER, // Buraya veri gelecek ve okunacak
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            );
-
-            // 4. Veri Otobanını Aç: RAM'den VRAM'e kopyala
-            let graphics_queue = unsafe { device.get_device_queue(graphics_queue_index, 0) };
-            copy_buffer(&device, command_pool, graphics_queue, staging_buffer, vertex_buffer, buffer_size);
-
-            // 5. İşimiz bitti, RAM'deki geçici kutuyu siliyoruz! Sadece VRAM'deki asıl kutu kalıyor.
-            unsafe {
-                device.destroy_buffer(staging_buffer, None);
-                device.free_memory(staging_memory, None);
-            }
-            println!("Vertex Buffer, PCIe üzerinden VRAM'e başarıyla kopyalandı!");
+            println!("500.000 Köşelik Dinamik Mesh Belleği Hazır!");
 
             // === SENKRONİZASYON (TRAFİK IŞIKLARI) OLUŞTURMA ===
             
@@ -1219,7 +1258,7 @@ impl ApplicationHandler for VoxelEngineApp {
             for _ in 0..swapchain_images_count {
                 let (buffer, memory) = create_buffer(
                     &instance, &device, chosen_device, ubo_size,
-                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    vk::BufferUsageFlags::UNIFORM_BUFFER,
                     // Bu sefer DEVICE_LOCAL değil! CPU her karede buraya veri yazacağı için
                     // RAM'de (HOST_VISIBLE) tutuyoruz ki sürekli PCIe kopyalaması ile uğraşmayalım.
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
@@ -1231,7 +1270,7 @@ impl ApplicationHandler for VoxelEngineApp {
             // Descriptor Pool (Havuz) Yaratımı
             let pool_sizes = [
                 vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::STORAGE_BUFFER)
+                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(swapchain_images_count as u32),
                 // YENİ: Doku için havuzda yer açıyoruz
                 vk::DescriptorPoolSize::default()
@@ -1292,7 +1331,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         .dst_set(descriptor_sets[i]) // DÜZELTME: Başındaki 'self.' silindi!
                         .dst_binding(0)
                         .dst_array_element(0)
-                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                         .buffer_info(&buffer_infos),
                     // Dokuyu Binding 1'e yaz
                     vk::WriteDescriptorSet::default()
@@ -1456,7 +1495,8 @@ impl ApplicationHandler for VoxelEngineApp {
                                         if button == winit::event::MouseButton::Left {
                                             println!("💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}", map_x, map_y, map_z);
                                             // Hafızayı doğrudan değiştiriyoruz. Render döngüsü cache'i okuduğu için ekran anında güncellenir!
-                                            chunk_data[array_idx] &= !(0xFF << byte_shift); 
+                                            chunk_data[array_idx] &= !(0xFF << byte_shift);
+                                            self.mesh_dirty = true;
                                         } 
                                         // SAĞ TIK: KOY (Önceki boşluğa)
                                         else if button == winit::event::MouseButton::Right {
@@ -1475,7 +1515,8 @@ impl ApplicationHandler for VoxelEngineApp {
                                                     let p_byte_shift = (p_index % 4) * 8;
                                                     
                                                     // 2 (Toprak) ID'sini byte'a yazdır
-                                                    p_chunk_data[p_array_idx] |= 2 << p_byte_shift; 
+                                                    p_chunk_data[p_array_idx] |= 2 << p_byte_shift;
+                                                    self.mesh_dirty = true;
                                                 }
                                             }
                                         }
@@ -1540,42 +1581,84 @@ impl ApplicationHandler for VoxelEngineApp {
 
                     let current_extent = self.swapchain_extent.unwrap();
 
-// === 3X3 RADAR VE SSBO HAZIRLIĞI ===
+                    // === 7X7 RADAR VE DINAMIK MESH BIRLESTIRME ===
                     let player_chunk_x = (cam_pos.x / 16.0).floor() as i32;
                     let player_chunk_y = (cam_pos.y / 16.0).floor() as i32;
-                    self.current_chunk = (player_chunk_x, player_chunk_y);
-
-                    // 9 Chunk'ı dolduracağımız boş paket
-                    let mut chunks_data = [ChunkData {
-                        offset: cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0),
-                        blocks: [0; 1024],
-                    }; 9];
-
-                    let mut index = 0;
-                    // Oyuncunun 1 solundan 1 sağına, 1 altından 1 üstüne (3x3 Izgara)
-                    for dy in -1..=1 {
-                        for dx in -1..=1 {
-                            let target_x = player_chunk_x + dx;
-                            let target_y = player_chunk_y + dy;
-
-                            // Cache Kontrolü: Bu chunk önceden üretilmiş mi?
-                            let data = if let Some(cached) = self.chunk_cache.get(&(target_x, target_y)) {
-                                *cached
-                            } else {
-                                let new_data = self.generate_chunk_data(target_x, target_y);
-                                self.chunk_cache.insert((target_x, target_y), new_data);
-                                new_data
-                            };
-
-                            chunks_data[index] = ChunkData {
-                                offset: cgmath::Vector4::new((target_x * 16) as f32, (target_y * 16) as f32, 0.0, 0.0),
-                                blocks: data,
-                            };
-                            index += 1;
-                        }
+                    let player_chunk = (player_chunk_x, player_chunk_y);
+                    if self.current_chunk != player_chunk {
+                        self.current_chunk = player_chunk;
+                        self.mesh_dirty = true;
                     }
 
-                    // UBO/SSBO GÜNCELLEMESİ
+                    if self.mesh_dirty {
+                        let mut combined_vertices = Vec::new();
+                        let mut combined_indices: Vec<u32> = Vec::new();
+                        let mut vertex_offset = 0u32; // Indekslerin karismamasi icin kaydirma degeri
+
+                       // ... (yukarısı aynı)
+                        for dy in -3..=3 {
+                            for dx in -3..=3 {
+                                let target_x = player_chunk_x + dx;
+                                let target_y = player_chunk_y + dy;
+
+                                // Cache'ten veriyi al veya yeni üret
+                                let data = if let Some(cached) = self.chunk_cache.get(&(target_x, target_y)) {
+                                    *cached
+                                } else {
+                                    let new_data = self.generate_chunk_data(target_x, target_y);
+                                    self.chunk_cache.insert((target_x, target_y), new_data);
+                                    new_data
+                                };
+
+                                // DİKKAT: Veriyi artık 'data' değişkeni ile çağırıyoruz ve scope sorunu bitti!
+                                let mesh = self.build_chunk_mesh(target_x, target_y, &data);
+                                
+                                let chunk_world_x = (target_x * 16) as f32;
+                                let chunk_world_y = (target_y * 16) as f32;
+
+                                let vertex_count = mesh.vertices.len() as u32;
+                                for mut v in mesh.vertices {
+                                    v.pos[0] += chunk_world_x;
+                                    v.pos[1] += chunk_world_y;
+                                    combined_vertices.push(v);
+                                }
+
+                                for i in mesh.indices {
+                                    combined_indices.push(i + vertex_offset);
+                                }
+                                vertex_offset += vertex_count;
+                            }
+                        }
+
+                        // EKRAN KARTINA (RAM'DEN VRAM'E) ANINDA KOPYALAMA!
+                        let vert_size = (combined_vertices.len() * std::mem::size_of::<Vertex>()) as u64;
+                        let ind_size = (combined_indices.len() * std::mem::size_of::<u32>()) as u64;
+
+                        let draw_stats = (combined_vertices.len(), combined_indices.len());
+                        if self.last_draw_stats != Some(draw_stats) {
+                            println!(
+                                "Draw stats -> vertices: {}, indices: {}",
+                                draw_stats.0,
+                                draw_stats.1
+                            );
+                            self.last_draw_stats = Some(draw_stats);
+                        }
+
+                        if vert_size > 0 && ind_size > 0 {
+                            let v_ptr = device.map_memory(self.vertex_buffer_memory.unwrap(), 0, vert_size, vk::MemoryMapFlags::empty()).unwrap();
+                            std::ptr::copy_nonoverlapping(combined_vertices.as_ptr(), v_ptr.cast(), combined_vertices.len());
+                            device.unmap_memory(self.vertex_buffer_memory.unwrap());
+
+                            let i_ptr = device.map_memory(self.index_buffer_memory.unwrap(), 0, ind_size, vk::MemoryMapFlags::empty()).unwrap();
+                            std::ptr::copy_nonoverlapping(combined_indices.as_ptr(), i_ptr.cast(), combined_indices.len());
+                            device.unmap_memory(self.index_buffer_memory.unwrap());
+                        }
+
+                        self.cached_index_count = combined_indices.len() as u32;
+                        self.mesh_dirty = false;
+                    }
+
+                    // UBO GUNCELLEMESI
                     let ubo = UniformBufferObject {
                         model: Matrix4::from_scale(1.0),
                         view: Matrix4::look_at_rh(cam_pos, cam_pos + cam_front, cam_up),
@@ -1584,7 +1667,6 @@ impl ApplicationHandler for VoxelEngineApp {
                             p[1][1] *= -1.0; 
                             p
                         },
-                        chunks: chunks_data, // Toplanan 9 Chunk GPU'ya gidiyor!
                     };
                     
                     // Hesaplanan matrisi RAM'e yaz
@@ -1620,7 +1702,8 @@ impl ApplicationHandler for VoxelEngineApp {
                     // 5. BORU HATTINI VE BUFFER'LARI BAĞLA
                     device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.graphics_pipeline.unwrap());
                     device.cmd_bind_vertex_buffers(command_buffer, 0, &[self.vertex_buffer.unwrap()], &[0]);
-                    device.cmd_bind_index_buffer(command_buffer, self.index_buffer.unwrap(), 0, vk::IndexType::UINT16);
+                    // DIKKAT: Indekslerimiz artik devasa oldugu icin UINT16 degil UINT32 kullaniliyor
+                    device.cmd_bind_index_buffer(command_buffer, self.index_buffer.unwrap(), 0, vk::IndexType::UINT32);
  
                     // YENİ: UBO setlerini bağla!
                     device.cmd_bind_descriptor_sets(
@@ -1632,8 +1715,8 @@ impl ApplicationHandler for VoxelEngineApp {
                         &[],
                     );
 
-                   // 9 Chunk * 4096 Blok = 36.864 Küp tek hamlede çizilecek!
-                    device.cmd_draw_indexed(command_buffer, INDICES.len() as u32, 4096 * 9, 0, 0, 0);
+                    // Artik Instance (4096 kopya) yok. Tum dunyayi tek bir butun ag (mesh) olarak ciziyoruz!
+                    device.cmd_draw_indexed(command_buffer, self.cached_index_count, 1, 0, 0, 0);
 
                     // 6. Kaydı Bitir
                     device.cmd_end_render_pass(command_buffer);
