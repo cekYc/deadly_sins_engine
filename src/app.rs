@@ -1,0 +1,3058 @@
+use ash::vk;
+use cgmath::InnerSpace; // Vektörleri normalize etmek için gerekli
+use cgmath::{Matrix4, Point3, Vector3};
+use noise::NoiseFn;
+use sysinfo::System;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::ffi::CString;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::sync::mpsc;
+use std::time::{Duration, Instant}; // Dönüş hızı için zaman tutucu
+use winit::event::DeviceEvent; // Saf fare girdisi için!
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::{
+    application::ApplicationHandler,
+    event::WindowEvent,
+    event_loop::ActiveEventLoop,
+    window::{Window, WindowId},
+};
+
+use crate::vulkan::helpers::{
+    copy_buffer_to_image, create_buffer, create_image, create_shader_module,
+    transition_image_layout,
+};
+use crate::vulkan::types::{UniformBufferObject, Vertex};
+use crate::world::mesh::{ChunkMesh, worker_build_chunk_mesh};
+use crate::world::terrain::worker_generate_chunk;
+
+pub struct VoxelEngineApp {
+    window: Option<Window>,
+    entry: Option<ash::Entry>,
+    instance: Option<ash::Instance>,
+    surface_loader: Option<ash::khr::surface::Instance>,
+    surface: Option<vk::SurfaceKHR>,
+    physical_device: Option<vk::PhysicalDevice>,
+    device: Option<ash::Device>,
+    graphics_queue_index: Option<u32>,
+    swapchain_loader: Option<ash::khr::swapchain::Device>,
+    swapchain: Option<vk::SwapchainKHR>,
+    swapchain_images: Vec<vk::Image>,
+    swapchain_image_views: Vec<vk::ImageView>,
+    render_pass: Option<vk::RenderPass>,
+    pipeline_layout: Option<vk::PipelineLayout>,
+    opaque_pipeline: Option<vk::Pipeline>,
+    transparent_pipeline: Option<vk::Pipeline>,
+
+    // Güneş ve Zaman Sistemi
+    day_time: f32,
+    sun_vertex_buffer: Option<vk::Buffer>,
+    sun_vertex_buffer_memory: Option<vk::DeviceMemory>,
+
+    framebuffers: Vec<vk::Framebuffer>,
+    command_pool: Option<vk::CommandPool>,
+    command_buffer: Option<vk::CommandBuffer>,
+    swapchain_extent: Option<vk::Extent2D>,
+    image_available_semaphore: Option<vk::Semaphore>,
+    render_finished_semaphore: Option<vk::Semaphore>,
+    in_flight_fence: Option<vk::Fence>,
+    vertex_buffer: Option<vk::Buffer>,
+    vertex_buffer_memory: Option<vk::DeviceMemory>,
+    index_buffer: Option<vk::Buffer>,
+    index_buffer_memory: Option<vk::DeviceMemory>,
+    uniform_buffers: Vec<vk::Buffer>,
+    uniform_buffers_memory: Vec<vk::DeviceMemory>,
+    descriptor_set_layout: Option<vk::DescriptorSetLayout>,
+    descriptor_pool: Option<vk::DescriptorPool>,
+    descriptor_sets: Vec<vk::DescriptorSet>,
+    start_time: Option<Instant>,
+    depth_image: Option<vk::Image>,
+    depth_image_memory: Option<vk::DeviceMemory>,
+    depth_image_view: Option<vk::ImageView>,
+    texture_image: Option<vk::Image>,
+    texture_image_memory: Option<vk::DeviceMemory>,
+    texture_image_view: Option<vk::ImageView>,
+    texture_sampler: Option<vk::Sampler>,
+    // YENİ: FPS Kamera Sistemleri
+    camera_pos: Option<Point3<f32>>,
+    camera_front: Option<Vector3<f32>>,
+    camera_up: Option<Vector3<f32>>,
+    yaw: f32,
+    pitch: f32,
+    keys_down: HashSet<KeyCode>,
+    last_frame_time: Option<Instant>,
+    last_mesh_rebuild: Option<Instant>,
+    mouse_sensitivity: f32,
+    movement_speed: f32,
+    mesh_dirty: bool,
+    urgent_gpu_upload: bool,
+    dirty_meshes: HashSet<(i32, i32, i32)>,
+    urgent_upload_chunks: HashSet<(i32, i32, i32)>,
+    cached_opaque_index_count: u32,
+    cached_transparent_index_count: u32,
+    chunk_cache: HashMap<(i32, i32, i32), [u32; 1024]>,
+    current_chunk_data: [u32; 1024],
+    current_chunk: (i32, i32, i32),
+    mesh_cache: HashMap<(i32, i32, i32), ChunkMesh>,
+    player_velocity: Vector3<f32>,
+    is_grounded: bool,
+    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u32; 1024])>>,
+    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u32; 1024])>>,
+    generating_chunks: HashSet<(i32, i32, i32)>,
+    mesh_receiver: Option<mpsc::Receiver<((i32, i32, i32), ChunkMesh)>>,
+    mesh_sender: Option<mpsc::Sender<((i32, i32, i32), ChunkMesh)>>,
+    generating_meshes: HashSet<(i32, i32, i32)>,
+    block_update_queue: VecDeque<(i32, i32, i32)>,
+    last_tick_time: Option<Instant>,
+    selected_block: u32,
+    
+    // Noktasal Işık Kaynakları (Meşale, Işık Taşı vb.)
+    light_sources: HashSet<(i32, i32, i32)>,
+
+    // Debug ve Noclip
+    is_noclip: bool,
+    show_debug_menu: bool,
+    sys: System,
+    engine_vram_usage: u64,
+    last_debug_update: Option<Instant>,
+}
+
+impl Default for VoxelEngineApp {
+    fn default() -> Self {
+        Self {
+            window: None,
+            entry: None,
+            instance: None,
+            surface_loader: None,
+            surface: None,
+            physical_device: None,
+            device: None,
+            graphics_queue_index: None,
+            swapchain_loader: None,
+            swapchain: None,
+            swapchain_images: Vec::new(),
+            swapchain_image_views: Vec::new(),
+            render_pass: None,
+            pipeline_layout: None,
+            opaque_pipeline: None,
+            transparent_pipeline: None,
+
+            day_time: 0.25, // Öğlen vakti başla
+            sun_vertex_buffer: None,
+            sun_vertex_buffer_memory: None,
+
+            framebuffers: Vec::new(),
+            command_pool: None,
+            command_buffer: None,
+            swapchain_extent: None,
+            image_available_semaphore: None,
+            render_finished_semaphore: None,
+            in_flight_fence: None,
+            vertex_buffer: None,
+            vertex_buffer_memory: None,
+            index_buffer: None,
+            index_buffer_memory: None,
+            uniform_buffers: Vec::new(),
+            uniform_buffers_memory: Vec::new(),
+            descriptor_set_layout: None,
+            descriptor_pool: None,
+            descriptor_sets: Vec::new(),
+            start_time: None,
+            depth_image: None,
+            depth_image_memory: None,
+            depth_image_view: None,
+            texture_image: None,
+            texture_image_memory: None,
+            texture_image_view: None,
+            texture_sampler: None,
+            camera_pos: None,
+            camera_front: None,
+            camera_up: None,
+            yaw: 0.0,
+            pitch: 0.0,
+            keys_down: HashSet::new(),
+            last_frame_time: None,
+            last_mesh_rebuild: None,
+            mouse_sensitivity: 0.0,
+            movement_speed: 0.0,
+            mesh_dirty: true,
+            urgent_gpu_upload: false,
+            dirty_meshes: HashSet::new(),
+            urgent_upload_chunks: HashSet::new(),
+            cached_opaque_index_count: 0,
+            cached_transparent_index_count: 0,
+            chunk_cache: HashMap::new(),
+            current_chunk_data: [0; 1024],
+            current_chunk: (0, 0, 0),
+            mesh_cache: HashMap::new(),
+            player_velocity: Vector3::new(0.0, 0.0, 0.0),
+            is_grounded: false,
+            chunk_receiver: None,
+            chunk_sender: None,
+            generating_chunks: HashSet::new(),
+            mesh_receiver: None,
+            mesh_sender: None,
+            generating_meshes: HashSet::new(),
+            block_update_queue: VecDeque::new(),
+            last_tick_time: None,
+            selected_block: 2, // Varsayılan: Toprak (Dirt)
+            light_sources: HashSet::new(),
+            is_noclip: false,
+            show_debug_menu: false,
+            sys: System::new_all(),
+            engine_vram_usage: 0,
+            last_debug_update: None,
+        }
+    }
+}
+
+// BAĞIMSIZ FONKSİYONLARIMIZ BURADA YAŞAR
+impl VoxelEngineApp {
+    // DÜNYAYI KAYDET (İkili / Binary Format)
+    fn save_world(&self) {
+        println!("💾 Dünya diske kaydediliyor...");
+        if let Ok(mut file) = File::create("world.bin") {
+            for (&(cx, cy, cz), data) in &self.chunk_cache {
+                // cz eklendi
+                // Koordinatları 4'er bayta çevir (Little Endian)
+                file.write_all(&cx.to_le_bytes()).unwrap();
+                file.write_all(&cy.to_le_bytes()).unwrap();
+                file.write_all(&cz.to_le_bytes()).unwrap();
+
+                // 1024 adet u32'yi (4096 Bayt) doğrudan RAM'den diske dök (Sıfır kopyalama, Max hız!)
+                let data_bytes: &[u8] = unsafe {
+                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4)
+                };
+                file.write_all(data_bytes).unwrap();
+            }
+            println!(
+                "✅ Dünya başarıyla kaydedildi! (Aktif Chunk: {})",
+                self.chunk_cache.len()
+            );
+        } else {
+            println!("❌ Dosya oluşturulamadı!");
+        }
+    }
+
+    // DÜNYAYI YÜKLE
+    fn load_world(&mut self) {
+        if let Ok(mut file) = File::open("world.bin") {
+            println!("📂 Kayıtlı dünya bulundu, yükleniyor...");
+            let mut buffer = Vec::new();
+            file.read_to_end(&mut buffer).unwrap();
+
+            let chunk_size = 4 + 4 + 4 + 4096; // X + Y + Z Veri
+            let mut offset = 0;
+
+            while offset + chunk_size <= buffer.len() {
+                let cx = i32::from_le_bytes(buffer[offset..offset + 4].try_into().unwrap());
+                let cy = i32::from_le_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
+                let cz = i32::from_le_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
+
+                let mut data = [0u32; 1024];
+                let data_bytes = &buffer[offset + 12..offset + chunk_size];
+
+                // Diskteki baytları doğrudan u32 dizimize (RAM'e) yapıştırıyoruz
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        data_bytes.as_ptr(),
+                        data.as_mut_ptr() as *mut u8,
+                        4096,
+                    );
+                }
+
+                self.chunk_cache.insert((cx, cy, cz), data);
+                offset += chunk_size;
+            }
+            println!(
+                "✅ {} Chunk başarıyla belleğe yüklendi!",
+                self.chunk_cache.len()
+            );
+        } else {
+            println!("🌱 Kayıtlı dünya yok, sıfırdan oluşturulacak.");
+        }
+    }
+    // impl VoxelEngineApp içindeki fonksiyonlar:
+    fn check_collision(&self, pos: Point3<f32>, width: f32, height: f32) -> bool {
+        let min_x = (pos.x - width / 2.0).floor() as i32;
+        let max_x = (pos.x + width / 2.0).floor() as i32;
+        let min_y = (pos.y - width / 2.0).floor() as i32;
+        let max_y = (pos.y + width / 2.0).floor() as i32;
+        let min_z = (pos.z - height).floor() as i32;
+        let max_z = (pos.z + 0.2).floor() as i32;
+
+        for x in min_x..=max_x {
+            for y in min_y..=max_y {
+                for z in min_z..=max_z {
+                    let chunk_x = (x as f32 / 16.0).floor() as i32;
+                    let chunk_y = (y as f32 / 16.0).floor() as i32;
+                    let chunk_z = (z as f32 / 16.0).floor() as i32;
+                    let local_x = x.rem_euclid(16);
+                    let local_y = y.rem_euclid(16);
+                    let local_z = z.rem_euclid(16);
+
+                    let block_type =
+                        self.get_block_type(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
+                    // 0: Hava, Su is passable
+                    let is_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
+                    if block_type != 0 && !is_water {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn invalidate_mesh_cache_for_block(
+        &mut self,
+        chunk_x: i32,
+        chunk_y: i32,
+        chunk_z: i32,
+        local_x: i32,
+        local_y: i32,
+        local_z: i32,
+    ) {
+        self.dirty_meshes.insert((chunk_x, chunk_y, chunk_z));
+        self.urgent_upload_chunks
+            .insert((chunk_x, chunk_y, chunk_z));
+
+        if local_x == 0 {
+            self.dirty_meshes.insert((chunk_x - 1, chunk_y, chunk_z));
+            self.urgent_upload_chunks
+                .insert((chunk_x - 1, chunk_y, chunk_z));
+        } else if local_x == 15 {
+            self.dirty_meshes.insert((chunk_x + 1, chunk_y, chunk_z));
+            self.urgent_upload_chunks
+                .insert((chunk_x + 1, chunk_y, chunk_z));
+        }
+
+        if local_y == 0 {
+            self.dirty_meshes.insert((chunk_x, chunk_y - 1, chunk_z));
+            self.urgent_upload_chunks
+                .insert((chunk_x, chunk_y - 1, chunk_z));
+        } else if local_y == 15 {
+            self.dirty_meshes.insert((chunk_x, chunk_y + 1, chunk_z));
+            self.urgent_upload_chunks
+                .insert((chunk_x, chunk_y + 1, chunk_z));
+        }
+
+        if local_z == 0 {
+            self.dirty_meshes.insert((chunk_x, chunk_y, chunk_z - 1));
+            self.urgent_upload_chunks
+                .insert((chunk_x, chunk_y, chunk_z - 1));
+        } else if local_z == 15 {
+            self.dirty_meshes.insert((chunk_x, chunk_y, chunk_z + 1));
+            self.urgent_upload_chunks
+                .insert((chunk_x, chunk_y, chunk_z + 1));
+        }
+    }
+
+    // Güvenli blok okuma aracı (Sınır dışına çıkarsa 'Hava' döner)
+    fn get_block_type(
+        &self,
+        chunk_x: i32,
+        chunk_y: i32,
+        chunk_z: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> u32 {
+        let mut target_cx = chunk_x;
+        let mut target_cy = chunk_y;
+        let mut target_cz = chunk_z;
+        let mut lx = x;
+        let mut ly = y;
+        let mut lz = z;
+
+        if lx < 0 {
+            lx = 15;
+            target_cx -= 1;
+        } else if lx > 15 {
+            lx = 0;
+            target_cx += 1;
+        }
+        if ly < 0 {
+            ly = 15;
+            target_cy -= 1;
+        } else if ly > 15 {
+            ly = 0;
+            target_cy += 1;
+        }
+        if lz < 0 {
+            lz = 15;
+            target_cz -= 1;
+        } else if lz > 15 {
+            lz = 0;
+            target_cz += 1;
+        }
+
+        // Dünyanın dikey sınırları (-128 ile 384)
+        if target_cz < -8 || target_cz > 23 {
+            return 0;
+        }
+
+        if let Some(data) = self.chunk_cache.get(&(target_cx, target_cy, target_cz)) {
+            let idx = (lz * 256) + (ly * 16) + lx;
+            (data[(idx / 4) as usize] >> ((idx % 4) * 8)) & 0xFF
+        } else {
+            0
+        }
+    }
+
+    fn get_block_global(&self, x: i32, y: i32, z: i32) -> u32 {
+        let chunk_x = (x as f32 / 16.0).floor() as i32;
+        let chunk_y = (y as f32 / 16.0).floor() as i32;
+        let chunk_z = (z as f32 / 16.0).floor() as i32;
+        let local_x = x.rem_euclid(16);
+        let local_y = y.rem_euclid(16);
+        let local_z = z.rem_euclid(16);
+        self.get_block_type(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z)
+    }
+
+    fn get_water_level(block_type: u32) -> i32 {
+        if block_type == 6 {
+            7
+        } else if block_type >= 100 && block_type <= 106 {
+            (block_type - 100) as i32
+        } else {
+            -1
+        }
+    }
+
+    fn set_block(&mut self, x: i32, y: i32, z: i32, block_type: u32) {
+        let chunk_x = (x as f32 / 16.0).floor() as i32;
+        let chunk_y = (y as f32 / 16.0).floor() as i32;
+        let chunk_z = (z as f32 / 16.0).floor() as i32;
+        let local_x = x.rem_euclid(16);
+        let local_y = y.rem_euclid(16);
+        let local_z = z.rem_euclid(16);
+
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let idx = (local_z * 256) + (local_y * 16) + local_x;
+            let array_idx = (idx / 4) as usize;
+            let byte_shift = (idx % 4) * 8;
+
+            chunk_data[array_idx] &= !(0xFF << byte_shift);
+            chunk_data[array_idx] |= block_type << byte_shift;
+            
+            if block_type == 9 {
+                self.light_sources.insert((x, y, z));
+            } else {
+                self.light_sources.remove(&(x, y, z));
+            }
+
+            self.invalidate_mesh_cache_for_block(
+                chunk_x, chunk_y, chunk_z, local_x, local_y, local_z,
+            );
+            self.mesh_dirty = true;
+            self.queue_surrounding_blocks(x, y, z);
+            self.queue_block_update(x, y, z); // Kendimizi de tekrar kuyruğa alalım
+        }
+    }
+
+    fn queue_block_update(&mut self, x: i32, y: i32, z: i32) {
+        if !self.block_update_queue.contains(&(x, y, z)) {
+            self.block_update_queue.push_back((x, y, z));
+        }
+    }
+
+    fn queue_surrounding_blocks(&mut self, x: i32, y: i32, z: i32) {
+        self.queue_block_update(x, y, z);
+        self.queue_block_update(x + 1, y, z);
+        self.queue_block_update(x - 1, y, z);
+        self.queue_block_update(x, y + 1, z);
+        self.queue_block_update(x, y - 1, z);
+        self.queue_block_update(x, y, z + 1);
+        self.queue_block_update(x, y, z - 1);
+    }
+
+    fn process_block_ticks(&mut self) {
+        let now = Instant::now();
+        if let Some(last) = self.last_tick_time {
+            if now.duration_since(last).as_millis() < 150 {
+                return; // 150ms gecikme (suyu yavaslatmak icin)
+            }
+        }
+        self.last_tick_time = Some(now);
+
+        // Maksimum 100 bloğu işle
+        let mut process_count = 0;
+        while let Some((x, y, z)) = self.block_update_queue.pop_front() {
+            process_count += 1;
+            if process_count > 100 {
+                // Kalanını bir sonraki tick'e bırak
+                self.block_update_queue.push_front((x, y, z));
+                break;
+            }
+
+            // Bloğu Oku
+            let block_type = self.get_block_global(x, y, z);
+
+            // Su Yayılma ve Kuruma Mantığı
+            let is_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
+
+            if is_water {
+                let mut current_level = Self::get_water_level(block_type);
+
+                // 1. Akarsu (100-106) isek Seviyemizi Kontrol Et (Kuruma Mekaniği)
+                if block_type != 6 {
+                    let mut max_neighbor_level = -1;
+
+                    // Üstümüzdeki blok su ise, seviyemiz her zaman 6'dır (Akan şelale)
+                    let above_type = self.get_block_global(x, y, z + 1);
+                    if Self::get_water_level(above_type) >= 0 {
+                        max_neighbor_level = 7;
+                    } else {
+                        // Yanlara bak
+                        let n_types = [
+                            self.get_block_global(x + 1, y, z),
+                            self.get_block_global(x - 1, y, z),
+                            self.get_block_global(x, y + 1, z),
+                            self.get_block_global(x, y - 1, z),
+                        ];
+                        for &nt in &n_types {
+                            let nl = Self::get_water_level(nt);
+                            if nl > max_neighbor_level {
+                                max_neighbor_level = nl;
+                            }
+                        }
+                    }
+
+                    let expected_level = max_neighbor_level - 1;
+                    if expected_level < 0 {
+                        // Kuruduk! Havaya dönüş
+                        self.set_block(x, y, z, 0);
+                        continue; // Bu blok kuruduğu için yayılma kontrolü yapmıyoruz
+                    } else if expected_level != current_level {
+                        // Seviyemiz değişti (Kaynağa uzaklaştık/yakınlaştık)
+                        let new_type = 100 + expected_level as u32;
+                        self.set_block(x, y, z, new_type);
+                        current_level = expected_level; // Yeni gücümüz
+                    }
+                }
+
+                // 2. Yayılma (Aşağı veya Yanlara)
+                if current_level >= 0 {
+                    let below_type = self.get_block_global(x, y, z - 1);
+                    if below_type == 0
+                        || (Self::get_water_level(below_type) >= 0
+                            && Self::get_water_level(below_type) < 6)
+                    {
+                        // Altı boşsa doğrudan aşağı ak (Şelale, gücü hep 6)
+                        self.set_block(x, y, z - 1, 106);
+                    } else if below_type != 0 && Self::get_water_level(below_type) < 0 {
+                        // Altı KATI (Su değil, Hava değil). Yanlara yayıl.
+                        if current_level > 0 {
+                            let spread_level = current_level - 1;
+                            let neighbors =
+                                [(x + 1, y, z), (x - 1, y, z), (x, y + 1, z), (x, y - 1, z)];
+                            for (nx, ny, nz) in neighbors {
+                                let nt = self.get_block_global(nx, ny, nz);
+                                if nt == 0
+                                    || (Self::get_water_level(nt) >= 0
+                                        && Self::get_water_level(nt) < spread_level)
+                                {
+                                    self.set_block(nx, ny, nz, 100 + spread_level as u32);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for VoxelEngineApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none() {
+            let window_attributes = Window::default_attributes()
+                .with_title("Voxel Engine - Saf Performans")
+                .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
+
+            let window = event_loop
+                .create_window(window_attributes)
+                .expect("Pencere oluşturulamadı!");
+
+            // === VULKAN BAŞLANGIÇ ===
+
+            // 1. Vulkan kütüphanesini dinamik olarak yüklüyoruz
+            let entry = unsafe {
+                ash::Entry::load().expect("Vulkan kütüphanesi yüklenemedi! Sürücüler güncel mi?")
+            };
+
+            // 2. Motorumuzun kimlik kartını (Application Info) hazırlıyoruz
+            // Vulkan, C tabanlı bir API olduğu için string'leri CString'e çevirmemiz gerekiyor.
+            let app_name = CString::new("Voxel Engine").unwrap();
+            let engine_name = CString::new("No Engine").unwrap();
+
+            let app_info = vk::ApplicationInfo::default()
+                .application_name(&app_name)
+                .application_version(vk::make_api_version(0, 1, 0, 0))
+                .engine_name(&engine_name)
+                .engine_version(vk::make_api_version(0, 1, 0, 0))
+                .api_version(vk::API_VERSION_1_3); // En güncel sürümlerden birini hedefliyoruz
+
+            // 3. winit'in oluşturduğu pencere ile Vulkan'ın konuşabilmesi için işletim sisteminden
+            // (Windows/Linux) gereken eklentilerin listesini çekiyoruz.
+            let display_handle = event_loop
+                .display_handle()
+                .expect("Display handle alınamadı!")
+                .as_raw();
+            let required_extensions = ash_window::enumerate_required_extensions(display_handle)
+                .expect("Gerekli Vulkan eklentileri bulunamadı!");
+
+            // 4. Instance yaratma ayarlarını paketliyoruz
+            let create_info = vk::InstanceCreateInfo::default()
+                .application_info(&app_info)
+                .enabled_extension_names(required_extensions);
+
+            // 5. Ve nihayet... Sürücüye komutu gönderip Instance'ı yaratıyoruz!
+            // Vulkan'da nesne yaratmak her zaman 'unsafe' bir işlemdir çünkü kontrol tamamen bizdedir.
+            let instance = unsafe {
+                entry
+                    .create_instance(&create_info, None)
+                    .expect("Vulkan Instance oluşturulamadı!")
+            };
+
+            println!("Vulkan Instance başarıyla ayağa kalktı! Sürücüyle el sıkışıldı.");
+
+            // === VULKAN SURFACE (YÜZEY) OLUŞTURMA ===
+
+            // winit penceresinin Windows 11'deki fiziksel adreslerini (Handle) alıyoruz
+            let display_handle = window
+                .display_handle()
+                .expect("Display handle alınamadı!")
+                .as_raw();
+            let window_handle = window
+                .window_handle()
+                .expect("Window handle alınamadı!")
+                .as_raw();
+
+            let surface = unsafe {
+                ash_window::create_surface(&entry, &instance, display_handle, window_handle, None)
+                    .expect("Vulkan Surface oluşturulamadı!")
+            };
+
+            // Surface üzerindeki işlemleri (format sorgulama vs.) yapabilmek için gerekli aracı yükleyici
+            let surface_loader = ash::khr::surface::Instance::new(&entry, &instance);
+
+            println!("Vulkan Surface (Köprü) başarıyla kuruldu!");
+
+            // === DONANIM TARAMA VE SEÇİMİ ===
+
+            // Sistemdeki Vulkan destekli tüm fiziksel cihazları (GPU'ları) çekiyoruz
+            let physical_devices = unsafe {
+                instance
+                    .enumerate_physical_devices()
+                    .expect("Fiziksel cihazlar bulunamadı!")
+            };
+
+            let mut chosen_device = vk::PhysicalDevice::null();
+
+            println!("\nSistemdeki Ekran Kartları Taranıyor...");
+            for &device in &physical_devices {
+                // Cihazın özelliklerini (adını, tipini, limitlerini) donanımdan sorguluyoruz
+                let properties = unsafe { instance.get_physical_device_properties(device) };
+
+                // C tabanlı donanım ismini, Rust'ın okuyabileceği formata çeviriyoruz
+                let device_name =
+                    unsafe { std::ffi::CStr::from_ptr(properties.device_name.as_ptr()) }
+                        .to_str()
+                        .unwrap_or("Bilinmeyen Cihaz");
+
+                let device_type = properties.device_type;
+                println!("- Bulunan: {} (Tip: {:?})", device_name, device_type);
+
+                // Motorumuz için her zaman Harici (Discrete) GPU'yu önceliklendiriyoruz
+                if device_type == vk::PhysicalDeviceType::DISCRETE_GPU {
+                    chosen_device = device;
+                }
+            }
+
+            // Eğer sistemde sadece işlemci içi (Integrated) GPU varsa mecbur onu seçeceğiz
+            if chosen_device == vk::PhysicalDevice::null() && !physical_devices.is_empty() {
+                chosen_device = physical_devices[0];
+            }
+
+            let chosen_properties =
+                unsafe { instance.get_physical_device_properties(chosen_device) };
+            let chosen_name =
+                unsafe { std::ffi::CStr::from_ptr(chosen_properties.device_name.as_ptr()) }
+                    .to_str()
+                    .unwrap();
+
+            println!(">>> Motor İçin Seçilen Donanım: {}\n", chosen_name);
+
+            // === KUYRUKLARI BULMA VE MANTIKSAL CİHAZ YARATMA ===
+
+            // 1. Seçilen ekran kartının hangi kuyruk ailelerine sahip olduğunu öğreniyoruz
+            let queue_families =
+                unsafe { instance.get_physical_device_queue_family_properties(chosen_device) };
+
+            let mut graphics_queue_index = None;
+            for (index, info) in queue_families.iter().enumerate() {
+                // Grafik işlemlerini destekleyen ilk kuyruğu buluyoruz
+                if info.queue_flags.contains(vk::QueueFlags::GRAPHICS) {
+                    graphics_queue_index = Some(index as u32);
+                    break;
+                }
+            }
+
+            let graphics_queue_index =
+                graphics_queue_index.expect("Bu ekran kartında grafik kuyruğu bulunamadı!");
+            println!(
+                "Grafik Kuyruğu (Queue Family Index) Bulundu: {}",
+                graphics_queue_index
+            );
+
+            // 2. Mantıksal cihazı yaratırken sürücüye vereceğimiz kuyruk ayarları
+            let queue_priorities = [1.0]; // Kuyruğun önceliği (0.0 ile 1.0 arası)
+            let queue_create_info = vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(graphics_queue_index)
+                .queue_priorities(&queue_priorities);
+            let queue_create_infos = [queue_create_info];
+
+            // 3. Ekrana çizim yapacağımız için "Swapchain" (Takas Zinciri) eklentisini talep ediyoruz
+            // YENİ GÜNCEL KULLANIM: ash::khr::swapchain
+            let device_extension_names_raw = [ash::khr::swapchain::NAME.as_ptr()];
+
+            // 4. Şimdilik ekran kartından özel bir donanım yeteneği (örneğin geometri shader) istemiyoruz
+            let features = vk::PhysicalDeviceFeatures::default();
+
+            let device_create_info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queue_create_infos)
+                .enabled_extension_names(&device_extension_names_raw)
+                .enabled_features(&features);
+
+            // 5. Mantıksal cihazı yaratıyoruz!
+            let device = unsafe {
+                instance
+                    .create_device(chosen_device, &device_create_info, None)
+                    .expect("Mantıksal cihaz oluşturulamadı!")
+            };
+
+            println!("Mantıksal Cihaz (Logical Device) başarıyla oluşturuldu!");
+
+            // ===================================================
+
+            // === SWAPCHAIN (TAKAS ZİNCİRİ) OLUŞTURMA ===
+
+            // 1. Surface Yeteneklerini ve Formatlarını Sorgulama
+            let surface_capabilities = unsafe {
+                surface_loader
+                    .get_physical_device_surface_capabilities(chosen_device, surface)
+                    .expect("Surface yetenekleri alınamadı!")
+            };
+
+            let surface_formats = unsafe {
+                surface_loader
+                    .get_physical_device_surface_formats(chosen_device, surface)
+                    .expect("Surface formatları alınamadı!")
+            };
+
+            let present_modes = unsafe {
+                surface_loader
+                    .get_physical_device_surface_present_modes(chosen_device, surface)
+                    .expect("Sunum modları alınamadı!")
+            };
+
+            // 2. Renk Formatı: En standart 32-bit renk uzayını (SRGB) arıyoruz
+            let format = surface_formats
+                .iter()
+                .find(|f| {
+                    f.format == vk::Format::B8G8R8A8_SRGB
+                        && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                })
+                .unwrap_or(&surface_formats[0]);
+
+            // 3. Sunum Modu: Minimum gecikme için önce MAILBOX arıyoruz, yoksa standart FIFO'ya dönüyoruz
+            let present_mode = present_modes
+                .iter()
+                .cloned()
+                .find(|&mode| mode == vk::PresentModeKHR::MAILBOX)
+                .unwrap_or(vk::PresentModeKHR::FIFO);
+
+            // 4. Çözünürlük ve Görüntü Sayısı (Buffer Sayısı)
+            let extent = surface_capabilities.current_extent; // Pencerenin anlık boyutları
+
+            // Çökmeyi önlemek için güvenli bir buffer sayısı belirliyoruz (Minimum + 1)
+            let mut image_count = surface_capabilities.min_image_count + 1;
+            if surface_capabilities.max_image_count > 0
+                && image_count > surface_capabilities.max_image_count
+            {
+                image_count = surface_capabilities.max_image_count;
+            }
+
+            // 5. Swapchain'in paketlenmesi
+            let swapchain_create_info = vk::SwapchainCreateInfoKHR::default()
+                .surface(surface)
+                .min_image_count(image_count)
+                .image_format(format.format)
+                .image_color_space(format.color_space)
+                .image_extent(extent)
+                .image_array_layers(1)
+                .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT) // Buraya renk çizeceğiz
+                .image_sharing_mode(vk::SharingMode::EXCLUSIVE) // Sadece grafik kuyruğu kullanacak
+                .pre_transform(surface_capabilities.current_transform)
+                .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE) // Pencere saydam olmasın
+                .present_mode(present_mode)
+                .clipped(true); // Başka bir pencere motorun üstünü kapatırsa o pikselleri çizmeyi bırak
+
+            // Swapchain_loader device seviyesinde çalışır, khr modülünden çağırılır
+            let swapchain_loader = ash::khr::swapchain::Device::new(&instance, &device);
+
+            let swapchain = unsafe {
+                swapchain_loader
+                    .create_swapchain(&swapchain_create_info, None)
+                    .expect("Swapchain oluşturulamadı!")
+            };
+
+            println!(
+                "Swapchain başarıyla kuruldu! (Hedeflenen Mod: {:?})",
+                present_mode
+            );
+
+            // === IMAGE VIEWS OLUŞTURMA ===
+
+            // 1. Swapchain'in bizim için arka planda yarattığı ham resimleri (Images) çekiyoruz
+            let swapchain_images = unsafe {
+                swapchain_loader
+                    .get_swapchain_images(swapchain)
+                    .expect("Swapchain resimleri alınamadı!")
+            };
+
+            let mut swapchain_image_views = Vec::new();
+
+            // 2. Her bir resim için bir Image View oluşturuyoruz
+            for &image in &swapchain_images {
+                let create_info = vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D) // 2 Boyutlu standart bir resim
+                    .format(format.format) // Swapchain'i kurarken seçtiğimiz SRGB renk formatı
+                    // Renk kanallarının yerini değiştirmek istemiyoruz (Kırmızı kırmızı kalsın)
+                    .components(vk::ComponentMapping {
+                        r: vk::ComponentSwizzle::IDENTITY,
+                        g: vk::ComponentSwizzle::IDENTITY,
+                        b: vk::ComponentSwizzle::IDENTITY,
+                        a: vk::ComponentSwizzle::IDENTITY,
+                    })
+                    // Resmin hangi kısmına çizim yapacağımızı belirtiyoruz (Renk katmanı, tek seviye)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    });
+
+                let image_view = unsafe {
+                    device
+                        .create_image_view(&create_info, None)
+                        .expect("Image View oluşturulamadı!")
+                };
+                swapchain_image_views.push(image_view);
+            }
+
+            println!(
+                "{} adet Swapchain Image View başarıyla oluşturuldu!",
+                swapchain_image_views.len()
+            );
+
+            // === RENDER PASS (ÇİZİM TASLAĞI) OLUŞTURMA ===
+
+            // 1. Renk Eklentisi (Color Attachment) Tanımı
+            let color_attachment = vk::AttachmentDescription::default()
+                .format(format.format) // Swapchain'deki resimlerle aynı formatı kullan
+                .samples(vk::SampleCountFlags::TYPE_1) // Kenar yumuşatma (MSAA) şimdilik kapalı
+                .load_op(vk::AttachmentLoadOp::CLEAR) // Çizime başlamadan önce ekranı temizle (Siyah yap)
+                .store_op(vk::AttachmentStoreOp::STORE) // Çizim bitince resmi monitöre göndermek için sakla
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED) // Çizim başlarken resmin eski hali umurumuzda değil
+                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR); // Çizim bitince resim "Sunum" formatına geçsin
+
+            // YENİ: Derinlik Eklentisi (Siyah-Beyaz derinlik haritası)
+            let depth_attachment = vk::AttachmentDescription::default()
+                .format(vk::Format::D32_SFLOAT) // 32-bit küsuratlı derinlik formatı
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .load_op(vk::AttachmentLoadOp::CLEAR) // Her karede derinliği sıfırla (temizle)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE) // Çizim bitince RAM'de tutmaya gerek yok
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            let color_attachment_ref = vk::AttachmentReference::default()
+                .attachment(0)
+                .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+
+            // YENİ: Derinlik Referansı (1. İndeks)
+            let depth_attachment_ref = vk::AttachmentReference::default()
+                .attachment(1)
+                .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            let color_attachments = [color_attachment_ref];
+            let subpass = vk::SubpassDescription::default()
+                .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+                .color_attachments(&color_attachments)
+                .depth_stencil_attachment(&depth_attachment_ref); // Subpass'e derinliği bağladık!
+
+            // 4. Senkronizasyon (Subpass Dependency)
+            // Çizime başlamadan önce resmin Swapchain tarafından hazır edildiğinden emin oluyoruz
+            let dependency = vk::SubpassDependency::default()
+                .src_subpass(vk::SUBPASS_EXTERNAL)
+                .dst_subpass(0)
+                .src_stage_mask(
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                )
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_stage_mask(
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+                )
+                .dst_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                );
+
+            // 5. Render Pass'i Paketleme ve Sürücüye Gönderme
+            let attachments = [color_attachment, depth_attachment];
+            let subpasses = [subpass];
+            let dependencies = [dependency];
+
+            let render_pass_info = vk::RenderPassCreateInfo::default()
+                .attachments(&attachments)
+                .subpasses(&subpasses)
+                .dependencies(&dependencies);
+
+            let render_pass = unsafe {
+                device
+                    .create_render_pass(&render_pass_info, None)
+                    .expect("Render Pass oluşturulamadı!")
+            };
+
+            println!("Render Pass (Çizim Taslağı) başarıyla oluşturuldu!");
+            // ============================================
+
+            // === DESCRIPTOR SET LAYOUT (UBO VE DOKU TASLAĞI) OLUŞTURMA ===
+            let ubo_layout_binding = vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                .descriptor_count(1)
+                // DİKKAT: Buradaki sadece VERTEX olan izne, FRAGMENT iznini de ekliyoruz!
+                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT);
+
+            // YENİ: Doku Okuyucusu (Binding 1)
+            let sampler_layout_binding = vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT); // Doku pikselleri (Fragment) boyar!
+
+            let bindings = [ubo_layout_binding, sampler_layout_binding];
+            let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+
+            let descriptor_set_layout = unsafe {
+                device
+                    .create_descriptor_set_layout(&layout_info, None)
+                    .expect("Descriptor Set Layout oluşturulamadı!")
+            };
+
+            // === GRAPHICS PIPELINE (GRAFİK BORU HATTI) OLUŞTURMA ===
+
+            // 1. Shader kodlarını .exe'nin içine gömüp GPU modüllerine çeviriyoruz
+            // Not: ../ diyerek src klasöründen bir üst dizine çıkıp shaders klasörünü buluyoruz
+            let vert_shader_code = include_bytes!("shaders/vert.spv");
+            let frag_shader_code = include_bytes!("shaders/frag.spv");
+
+            let vert_shader_module = create_shader_module(&device, vert_shader_code);
+            let frag_shader_module = create_shader_module(&device, frag_shader_code);
+
+            let main_function_name = std::ffi::CString::new("main").unwrap();
+
+            let vert_shader_stage_info = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(vert_shader_module)
+                .name(&main_function_name);
+
+            let frag_shader_stage_info = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(frag_shader_module)
+                .name(&main_function_name);
+
+            let shader_stages = [vert_shader_stage_info, frag_shader_stage_info];
+
+            // 2. Vertex Input: Veriler artık dışarıdan (Vertex Buffer'dan) gelecek!
+            let binding_descriptions = [vk::VertexInputBindingDescription::default()
+                .binding(0)
+                .stride(std::mem::size_of::<Vertex>() as u32)
+                .input_rate(vk::VertexInputRate::VERTEX)];
+
+            let attribute_descriptions = [
+                vk::VertexInputAttributeDescription::default() // Pozisyon [f32; 3]
+                    .binding(0)
+                    .location(0)
+                    .format(vk::Format::R32G32B32_SFLOAT)
+                    .offset(0),
+                vk::VertexInputAttributeDescription::default() // UV Koordinatı [f32; 2]
+                    .binding(0)
+                    .location(1)
+                    .format(vk::Format::R32G32_SFLOAT)
+                    .offset(12),
+                vk::VertexInputAttributeDescription::default() // isiklendirme (float)
+                    .binding(0)
+                    .location(2)
+                    .format(vk::Format::R32_SFLOAT)
+                    .offset(20),
+            ];
+
+            let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
+                .vertex_binding_descriptions(&binding_descriptions)
+                .vertex_attribute_descriptions(&attribute_descriptions);
+
+            // 3. Input Assembly: Gelen noktaları neye çevireceğiz? (Üçgenlere)
+            let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+                .topology(vk::PrimitiveTopology::TRIANGLE_LIST)
+                .primitive_restart_enable(false);
+
+            // 4. Viewport (Kamera) ve Scissor (Kırpma Alanı)
+            let viewport = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: extent.width as f32,
+                height: extent.height as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            let viewports = [viewport];
+
+            let scissor = vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent,
+            };
+            let scissors = [scissor];
+
+            let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+                .viewports(&viewports)
+                .scissors(&scissors);
+
+            // 5. Rasterizer: Çizilen o 3D uzaydaki sınırların içini piksellerle nasıl dolduracağız?
+            let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
+                .depth_clamp_enable(false)
+                .rasterizer_discard_enable(false)
+                .polygon_mode(vk::PolygonMode::FILL)
+                .line_width(1.0)
+                .cull_mode(vk::CullModeFlags::NONE) // Debug: Culling kapali, gorunmezlik kontrolu
+                // DÜZELTME: Ekranı kamerada ters çevirdiğimiz için artık ön yüzeyimiz saat yönünün tersi!
+                .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+                .depth_bias_enable(false);
+
+            // 6. Multisampling: Kenar Yumuşatma (Performans için şimdilik kapalı tutuyoruz)
+            let multisampling = vk::PipelineMultisampleStateCreateInfo::default()
+                .sample_shading_enable(false)
+                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+
+            // 7. Color Blending: Alfa (Saydamlık) kanalı ve renk karışımları
+            let color_blend_attachment = vk::PipelineColorBlendAttachmentState::default()
+                .color_write_mask(vk::ColorComponentFlags::RGBA)
+                .blend_enable(false);
+            let attachments = [color_blend_attachment];
+
+            let color_blending = vk::PipelineColorBlendStateCreateInfo::default()
+                .logic_op_enable(false)
+                .attachments(&attachments);
+
+            // YENİ: Derinlik Testini (Z-Test) Aktif Et
+            let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
+                .depth_test_enable(true) // Pikselin derinliğini test et
+                .depth_write_enable(true) // Kendi derinliğini Z-Buffer'a yaz
+                .depth_compare_op(vk::CompareOp::LESS) // Eğer daha "küçükse" (kameraya yakınsa) çiz
+                .depth_bounds_test_enable(false)
+                .stencil_test_enable(false);
+
+            // 8. Pipeline Layout: Artık UBO taslağımızı Pipeline'a bağlıyoruz!
+            let set_layouts = [descriptor_set_layout];
+            let pipeline_layout_info =
+                vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+
+            let pipeline_layout = unsafe {
+                device
+                    .create_pipeline_layout(&pipeline_layout_info, None)
+                    .expect("Pipeline Layout oluşturulamadı!")
+            };
+            // 9. NİHAYET! Tüm bu kuralları birleştirip Ekran Kartı için Nihai Boru Hattını yaratıyoruz!
+            let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&shader_stages)
+                .vertex_input_state(&vertex_input_info)
+                .input_assembly_state(&input_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&rasterizer)
+                .multisample_state(&multisampling)
+                .color_blend_state(&color_blending)
+                .depth_stencil_state(&depth_stencil)
+                .layout(pipeline_layout)
+                .render_pass(render_pass)
+                .subpass(0);
+
+            let graphics_pipelines = unsafe {
+                device
+                    .create_graphics_pipelines(vk::PipelineCache::null(), &[pipeline_info], None)
+                    .expect("Opaque Pipeline oluşturulamadı!")
+            };
+            let opaque_pipeline = graphics_pipelines[0];
+
+            let mut transparent_blending = color_blend_attachment;
+            transparent_blending.blend_enable = vk::TRUE;
+            transparent_blending.src_color_blend_factor = vk::BlendFactor::SRC_ALPHA;
+            transparent_blending.dst_color_blend_factor = vk::BlendFactor::ONE_MINUS_SRC_ALPHA;
+            transparent_blending.color_blend_op = vk::BlendOp::ADD;
+            transparent_blending.src_alpha_blend_factor = vk::BlendFactor::ONE;
+            transparent_blending.dst_alpha_blend_factor = vk::BlendFactor::ZERO;
+            transparent_blending.alpha_blend_op = vk::BlendOp::ADD;
+
+            let transparent_attachments = [transparent_blending];
+            let transparent_color_blending = vk::PipelineColorBlendStateCreateInfo::default()
+                .logic_op_enable(false)
+                .attachments(&transparent_attachments);
+
+            let mut transparent_depth = depth_stencil;
+            transparent_depth.depth_write_enable = vk::FALSE;
+
+            let transparent_pipeline_info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&shader_stages)
+                .vertex_input_state(&vertex_input_info)
+                .input_assembly_state(&input_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&rasterizer)
+                .multisample_state(&multisampling)
+                .color_blend_state(&transparent_color_blending)
+                .depth_stencil_state(&transparent_depth)
+                .layout(pipeline_layout)
+                .render_pass(render_pass)
+                .subpass(0);
+
+            let transparent_pipelines = unsafe {
+                device
+                    .create_graphics_pipelines(
+                        vk::PipelineCache::null(),
+                        &[transparent_pipeline_info],
+                        None,
+                    )
+                    .expect("Transparent Pipeline oluşturulamadı!")
+            };
+            let transparent_pipeline = transparent_pipelines[0];
+
+            // ÇOK KRİTİK: Pipeline yaratıldıktan sonra, makine kodları doğrudan Pipeline'ın
+            // içine kopyalanır. Artık geçici Shader Modüllerine ihtiyacımız yok, çöpe atıyoruz!
+            unsafe {
+                device.destroy_shader_module(vert_shader_module, None);
+                device.destroy_shader_module(frag_shader_module, None);
+            }
+
+            println!(
+                "Grafik Boru Hattı (Graphics Pipeline) ve Makine Kodları başarıyla GPU'ya işlendi!"
+            );
+            // ============================================
+
+            // === Z-BUFFER OLUŞTURMA ===
+            let (depth_image, depth_image_memory) = create_image(
+                &instance,
+                &device,
+                chosen_device,
+                extent.width,
+                extent.height,
+                vk::Format::D32_SFLOAT,
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            );
+
+            let view_info = vk::ImageViewCreateInfo::default()
+                .image(depth_image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::D32_SFLOAT)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::DEPTH,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+
+            let depth_image_view = unsafe { device.create_image_view(&view_info, None).unwrap() };
+
+            // Atamaları kaydet (Bu blok resumed sonundaki atamalarda olmalı)
+
+            // === FRAMEBUFFERS (KARE ARABELLEKLERİ) OLUŞTURMA ===
+
+            let mut framebuffers = Vec::new();
+
+            // Swapchain'den gelen her bir Image View için bir Framebuffer üretiyoruz
+            for &image_view in &swapchain_image_views {
+                let attachments = [image_view, depth_image_view];
+
+                let framebuffer_info = vk::FramebufferCreateInfo::default()
+                    .render_pass(render_pass) // Hangi taslağı kullanacağız?
+                    .attachments(&attachments) // O taslağa hangi resmi bağlayacağız?
+                    .width(extent.width)
+                    .height(extent.height)
+                    .layers(1);
+
+                let framebuffer = unsafe {
+                    device
+                        .create_framebuffer(&framebuffer_info, None)
+                        .expect("Framebuffer oluşturulamadı!")
+                };
+                framebuffers.push(framebuffer);
+            }
+
+            println!(
+                "{} adet Framebuffer başarıyla oluşturuldu!",
+                framebuffers.len()
+            );
+            // ============================================
+
+            // === KOMUT HAVUZU VE ARABELLEĞİ OLUŞTURMA ===
+
+            // 1. Komut Havuzunu Kuruyoruz
+            let pool_info = vk::CommandPoolCreateInfo::default()
+                .queue_family_index(graphics_queue_index) // RTX 3060'ın o en başta bulduğumuz Grafik Kuyruğu
+                // Bu bayrak (flag) çok kritik: Her karede (frame) defteri silip baştan yazmamıza izin verir
+                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+
+            let command_pool = unsafe {
+                device
+                    .create_command_pool(&pool_info, None)
+                    .expect("Komut Havuzu oluşturulamadı!")
+            };
+
+            // 2. Havuzdan 1 adet Komut Arabelleği (Defter) talep ediyoruz
+            let alloc_info = vk::CommandBufferAllocateInfo::default()
+                .command_pool(command_pool)
+                .level(vk::CommandBufferLevel::PRIMARY) // Birincil seviye defter (Doğrudan GPU'ya gidecek)
+                .command_buffer_count(1);
+
+            let command_buffers = unsafe {
+                device
+                    .allocate_command_buffers(&alloc_info)
+                    .expect("Komut Arabelleği oluşturulamadı!")
+            };
+
+            // Sadece 1 tane istediğimiz için dizinin ilk elemanını alıyoruz
+            let command_buffer = command_buffers[0];
+
+            println!("Komut Havuzu ve Arabelleği başarıyla oluşturuldu! GPU emir bekliyor.");
+            // ============================================
+
+            // === DİNAMİK MESH BELLEĞİ OLUŞTURMA ===
+            let max_vertices_size = (15_000_000 * std::mem::size_of::<Vertex>()) as u64;
+            let max_indices_size = (15_000_000 * std::mem::size_of::<u32>()) as u64;
+
+            let (vertex_buffer, vertex_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                max_vertices_size,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
+            let (index_buffer, index_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                max_indices_size,
+                vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+            println!("500.000 Köşelik Dinamik Mesh Belleği Hazır!");
+
+            // === SENKRONİZASYON (TRAFİK IŞIKLARI) OLUŞTURMA ===
+
+            let semaphore_info = vk::SemaphoreCreateInfo::default();
+            // Fence'i "Signaled" (Yeşil Işık) olarak başlatıyoruz ki, motor çalışır çalışmaz
+            // işlemci ilk karenin çizilmesi için boşuna beklemeyip hemen komut göndersin.
+            let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
+
+            let image_available_semaphore =
+                unsafe { device.create_semaphore(&semaphore_info, None).unwrap() };
+            let render_finished_semaphore =
+                unsafe { device.create_semaphore(&semaphore_info, None).unwrap() };
+            let in_flight_fence = unsafe { device.create_fence(&fence_info, None).unwrap() };
+            // ============================================
+
+            let (sun_vertex_buffer, sun_vertex_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                (6 * std::mem::size_of::<Vertex>()) as u64, // Güneş için 6 köşe (2 üçgen)
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
+            // === TEXTURE ATLAS YÜKLEME ===VE VRAM'E KOPYALAMA ===
+
+            // 1. Resmi Diskten Okuma (CPU)
+            // Resmi klasörden aç, RGB formatındaysa bile zorla RGBA (4 Kanal) yap ki bayt hizalaması GPU ile uyumlu olsun.
+            let image_object = image::open("textures/block.png")
+                .expect("Resim bulunamadı! textures/block.png dosyasını kontrol et.")
+                .to_rgba8();
+            let (tex_width, tex_height) = image_object.dimensions();
+            let image_size = (tex_width * tex_height * 4) as u64; // 4 bayt = R, G, B, A
+            let pixels = image_object.into_raw();
+
+            // 2. RAM'de Geçici Kutu (Staging Buffer) Yaratma
+            let (staging_buffer, staging_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                image_size,
+                vk::BufferUsageFlags::TRANSFER_SRC, // Veri buradan kopyalanacak
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
+            // 3. CPU ile Pikselleri RAM'e Yazma
+            unsafe {
+                let data_ptr = device
+                    .map_memory(
+                        staging_buffer_memory,
+                        0,
+                        image_size,
+                        vk::MemoryMapFlags::empty(),
+                    )
+                    .unwrap();
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), data_ptr.cast(), pixels.len());
+                device.unmap_memory(staging_buffer_memory);
+            }
+
+            // 4. VRAM'de Asıl Resmi (Image) Yaratma
+            let (texture_image, texture_image_memory) = create_image(
+                &instance,
+                &device,
+                chosen_device,
+                tex_width,
+                tex_height,
+                vk::Format::R8G8B8A8_SRGB, // Piksellerimiz RGBA formatında
+                vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED, // Buraya kopyalanacak ve Shader okuyacak
+            );
+
+            let graphics_queue = unsafe { device.get_device_queue(graphics_queue_index, 0) };
+
+            // 5. Trafik Işığı: Resmi "Boş" durumdan "Kopyalanabilir" duruma geçir
+            transition_image_layout(
+                &device,
+                command_pool,
+                graphics_queue,
+                texture_image,
+                vk::Format::R8G8B8A8_SRGB,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            );
+            // 6. Kurye: RAM'deki Pikselleri VRAM'e Kopyala
+            copy_buffer_to_image(
+                &device,
+                command_pool,
+                graphics_queue,
+                staging_buffer,
+                texture_image,
+                tex_width,
+                tex_height,
+            );
+
+            // 7. Trafik Işığı: Resmi "Kopyalanabilir" durumdan "Shader Okuyabilir" duruma geçir
+            transition_image_layout(
+                &device,
+                command_pool,
+                graphics_queue,
+                texture_image,
+                vk::Format::R8G8B8A8_SRGB,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            );
+            // 8. İşimiz bitti, RAM'deki geçici kutuyu siliyoruz
+            unsafe {
+                device.destroy_buffer(staging_buffer, None);
+                device.free_memory(staging_buffer_memory, None);
+            }
+            println!("16x16 Doku, VRAM'e başarıyla kopyalandı ve Shader için hazır!");
+
+            // === IMAGE VIEW VE SAMPLER OLUŞTURMA ===
+
+            let view_info = vk::ImageViewCreateInfo::default()
+                .image(texture_image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::R8G8B8A8_SRGB)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+            let texture_image_view = unsafe { device.create_image_view(&view_info, None).unwrap() };
+
+            // O efsanevi Voxel/Retro merceği! (Pikselleri bulanıklaştırmadan sipsivri gösterir)
+            let sampler_info = vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::NEAREST) // Yakınlaşınca pikselleri KESKİN tut (Linear yaparsan bulanıklaşır)
+                .min_filter(vk::Filter::NEAREST) // Uzaklaşınca pikselleri KESKİN tut
+                .address_mode_u(vk::SamplerAddressMode::REPEAT) // Kaplama sınırları aşarsa resmi tekrarla
+                .address_mode_v(vk::SamplerAddressMode::REPEAT)
+                .address_mode_w(vk::SamplerAddressMode::REPEAT)
+                .anisotropy_enable(false)
+                .unnormalized_coordinates(false)
+                .compare_enable(false)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR);
+
+            let texture_sampler = unsafe { device.create_sampler(&sampler_info, None).unwrap() };
+
+            // === UNIFORM BUFFERS VE DESCRIPTORS OLUŞTURMA ===
+            // Swapchain'de kaç tuval (Image) varsa o kadar UBO yaratıyoruz (Her kare için ayrı bellek)
+            let swapchain_images_count = swapchain_image_views.len();
+            let ubo_size = std::mem::size_of::<UniformBufferObject>() as u64;
+
+            let mut uniform_buffers = Vec::new();
+            let mut uniform_buffers_memory = Vec::new();
+
+            for _ in 0..swapchain_images_count {
+                let (buffer, memory) = create_buffer(
+                    &instance,
+                    &device,
+                    chosen_device,
+                    ubo_size,
+                    vk::BufferUsageFlags::UNIFORM_BUFFER,
+                    // Bu sefer DEVICE_LOCAL değil! CPU her karede buraya veri yazacağı için
+                    // RAM'de (HOST_VISIBLE) tutuyoruz ki sürekli PCIe kopyalaması ile uğraşmayalım.
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                );
+                uniform_buffers.push(buffer);
+                uniform_buffers_memory.push(memory);
+            }
+
+            // Descriptor Pool (Havuz) Yaratımı
+            let pool_sizes = [
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_count(swapchain_images_count as u32),
+                // YENİ: Doku için havuzda yer açıyoruz
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(swapchain_images_count as u32),
+            ];
+
+            let pool_info = vk::DescriptorPoolCreateInfo::default()
+                .pool_sizes(&pool_sizes)
+                .max_sets(swapchain_images_count as u32);
+
+            let descriptor_pool = unsafe {
+                device
+                    .create_descriptor_pool(&pool_info, None)
+                    .expect("Descriptor Havuzu yaratılamadı!")
+            };
+            // Descriptor Sets (Setler) Yaratımı
+            let mut layouts = Vec::new();
+            for _ in 0..swapchain_images_count {
+                layouts.push(descriptor_set_layout);
+            }
+
+            let alloc_info = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(descriptor_pool)
+                .set_layouts(&layouts);
+
+            let descriptor_sets = unsafe {
+                device
+                    .allocate_descriptor_sets(&alloc_info)
+                    .expect("Descriptor Setleri yaratılamadı!")
+            };
+
+            // === DESCRIPTOR SET'LERİ GÜNCELLEME (MATRİS + DOKU) ===
+
+            // 1. ÖNCE KAYIT: Nesneleri döngüden hemen önce güvenle motorun (self) içine kaydediyoruz
+            // (Not: Eğer bu atamaları resumed fonksiyonunun en altına da yazdıysan, oradakileri silebilirsin)
+            self.texture_image = Some(texture_image);
+            self.texture_image_memory = Some(texture_image_memory);
+            self.texture_image_view = Some(texture_image_view);
+            self.texture_sampler = Some(texture_sampler);
+
+            // 2. SONRA GÜNCELLEME: Artık scope (kapsam) sorunu yok, her şeyi self üzerinden çekeceğiz!
+            let swapchain_images_count = swapchain_image_views.len();
+            let ubo_size = std::mem::size_of::<UniformBufferObject>() as u64;
+
+            for i in 0..swapchain_images_count {
+                // 1. Matris (UBO) Bilgisi
+                let buffer_info = vk::DescriptorBufferInfo::default()
+                    .buffer(uniform_buffers[i]) // DÜZELTME: Başındaki 'self.' silindi!
+                    .offset(0)
+                    .range(ubo_size);
+                let buffer_infos = [buffer_info];
+
+                // 2. Doku (Texture/Sampler) Bilgisi
+                let image_info = vk::DescriptorImageInfo::default()
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .image_view(self.texture_image_view.unwrap()) // DİKKAT: Bunlar kalıyor, çünkü bunları üste kaydetmiştik!
+                    .sampler(self.texture_sampler.unwrap()); // DİKKAT: Bu da kalıyor!
+                let image_infos = [image_info];
+
+                let descriptor_writes = [
+                    // UBO'yu Binding 0'a yaz
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(descriptor_sets[i]) // DÜZELTME: Başındaki 'self.' silindi!
+                        .dst_binding(0)
+                        .dst_array_element(0)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .buffer_info(&buffer_infos),
+                    // Dokuyu Binding 1'e yaz
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(descriptor_sets[i]) // DÜZELTME: Başındaki 'self.' silindi!
+                        .dst_binding(1)
+                        .dst_array_element(0)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(&image_infos),
+                ];
+
+                unsafe {
+                    device.update_descriptor_sets(&descriptor_writes, &[]);
+                }
+            }
+
+            // Fareyi pencerenin içine kilitle ve gizle (Gerçek FPS modu)
+            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
+            window.set_cursor_visible(false);
+
+            // ... (diğer atamalar)
+            self.camera_up = Some(Vector3::new(0.0, 0.0, 1.0)); // Z ekseni yukarı
+            self.yaw = -135.0; // Merkeze doğru bak
+            self.pitch = -45.0;
+            let initial_front = Vector3::new(
+                self.pitch.to_radians().cos() * self.yaw.to_radians().cos(),
+                self.pitch.to_radians().cos() * self.yaw.to_radians().sin(),
+                self.pitch.to_radians().sin(),
+            )
+            .normalize();
+            self.camera_front = Some(initial_front);
+            self.keys_down = HashSet::new();
+            let (tx, rx) = mpsc::channel();
+            self.chunk_sender = Some(tx);
+            self.chunk_receiver = Some(rx);
+
+            let (mtx, mrx) = mpsc::channel();
+            self.mesh_sender = Some(mtx);
+            self.mesh_receiver = Some(mrx);
+            self.last_frame_time = Some(Instant::now());
+            self.last_mesh_rebuild = Some(Instant::now());
+            self.mouse_sensitivity = 0.1; // Fare hassasiyetin (eDPI çarpanı gibi düşünebilirsin)
+            self.movement_speed = 5.0; // Yürüme hızı
+            // === DÜNYAYI YÜKLE (VEYA BAŞLANGIÇ CHUNK'INI ÜRET) ===
+            self.current_chunk = (0, 0, 0);
+
+            // 1. Varsa eski dünyayı diskten çek
+            self.load_world();
+
+            let mut world_has_blocks = false;
+            if !self.chunk_cache.is_empty() {
+                for data in self.chunk_cache.values() {
+                    if data.iter().any(|&d| d != 0) {
+                        world_has_blocks = true;
+                        break;
+                    }
+                }
+
+                if !world_has_blocks {
+                    println!("Warning: loaded world is empty or invalid, rebuilding.");
+                    self.chunk_cache.clear();
+                }
+            }
+
+            // 2. Eğer kayıtlı dünya yoksa veya merkez chunk (0,0,0) kayıtta yoksa, sıfırdan üret
+            if !self.chunk_cache.contains_key(&(0, 0, 0)) {
+                let start_data = worker_generate_chunk(0, 0, 0, 1);
+                self.chunk_cache.insert((0, 0, 0), start_data);
+            }
+            // Başlangıç noktasındaki blok verisini güncelle
+            self.current_chunk_data = *self.chunk_cache.get(&(0, 0, 0)).unwrap();
+
+            let spawn_x = 8.0_f32;
+            let spawn_y = 8.0_f32;
+            let perlin = noise::Perlin::new(1);
+            let base_scale = 0.008_f64;
+            let detail_scale = 0.03_f64;
+            let base_noise = perlin.get([spawn_x as f64 * base_scale, spawn_y as f64 * base_scale]);
+            let detail_noise =
+                perlin.get([spawn_x as f64 * detail_scale, spawn_y as f64 * detail_scale]);
+            let expected_z = (base_noise * 50.0 + detail_noise * 15.0).floor() as f32 + 80.0;
+            self.camera_pos = Some(Point3::new(spawn_x, spawn_y, expected_z + 8.0));
+
+            // === EN SON ADIM: STATE (DURUM) KAYDI ===
+            // Artık instance ve diğer tüm değişkenlerle "kurulum" işimiz bitti.
+            // Hepsini güvenle motorumuzun kalıcı durumuna (state) taşıyabiliriz.
+            self.window = Some(window);
+            self.command_pool = Some(command_pool);
+            self.command_buffer = Some(command_buffer);
+            self.framebuffers = framebuffers;
+            self.entry = Some(entry);
+            self.instance = Some(instance);
+            self.physical_device = Some(chosen_device);
+            self.device = Some(device);
+            self.graphics_queue_index = Some(graphics_queue_index);
+            self.surface_loader = Some(surface_loader);
+            self.surface = Some(surface);
+            self.swapchain_loader = Some(swapchain_loader);
+            self.swapchain = Some(swapchain);
+            self.swapchain_images = swapchain_images;
+            self.swapchain_image_views = swapchain_image_views;
+            self.render_pass = Some(render_pass);
+            self.pipeline_layout = Some(pipeline_layout);
+            self.opaque_pipeline = Some(opaque_pipeline);
+            self.transparent_pipeline = Some(transparent_pipeline);
+            self.swapchain_extent = Some(extent);
+            self.image_available_semaphore = Some(image_available_semaphore);
+            self.render_finished_semaphore = Some(render_finished_semaphore);
+            self.in_flight_fence = Some(in_flight_fence);
+            self.vertex_buffer = Some(vertex_buffer);
+            self.vertex_buffer_memory = Some(vertex_buffer_memory);
+
+            self.sun_vertex_buffer = Some(sun_vertex_buffer);
+            self.sun_vertex_buffer_memory = Some(sun_vertex_buffer_memory);
+
+            self.index_buffer = Some(index_buffer);
+            self.index_buffer_memory = Some(index_buffer_memory);
+            self.uniform_buffers = uniform_buffers;
+            self.uniform_buffers_memory = uniform_buffers_memory;
+            self.descriptor_set_layout = Some(descriptor_set_layout);
+            self.descriptor_pool = Some(descriptor_pool);
+            self.descriptor_sets = descriptor_sets;
+            self.start_time = Some(Instant::now());
+            self.depth_image = Some(depth_image);
+            self.depth_image_memory = Some(depth_image_memory);
+            self.depth_image_view = Some(depth_image_view);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            // 1. Kapatma İsteği
+            WindowEvent::CloseRequested => {
+                println!("Motor kapatılıyor...");
+                event_loop.exit();
+            }
+
+            // 2. Klavye Girdileri (WASD vb.)
+            WindowEvent::KeyboardInput {
+                event: kb_event, ..
+            } => {
+                if let PhysicalKey::Code(keycode) = kb_event.physical_key {
+                    if kb_event.state.is_pressed() {
+                        self.keys_down.insert(keycode);
+                        
+                        if keycode == KeyCode::KeyV && !kb_event.repeat {
+                            self.is_noclip = !self.is_noclip;
+                            println!("Noclip Modu: {}", if self.is_noclip { "AÇIK" } else { "KAPALI" });
+                        }
+                        if keycode == KeyCode::F3 && !kb_event.repeat {
+                            self.show_debug_menu = !self.show_debug_menu;
+                            if !self.show_debug_menu {
+                                println!("\x1B[2J\x1B[1;1H"); // Temizle
+                            }
+                        }
+                    } else {
+                        self.keys_down.remove(&keycode);
+                    }
+                }
+            }
+            // Farenin sol (Kırma) ve sağ (Koyma) tıkını dinliyoruz.
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let winit::event::MouseScrollDelta::LineDelta(_x, y) = delta {
+                    if y > 0.0 {
+                        self.selected_block += 1;
+                        if self.selected_block > 9 {
+                            self.selected_block = 1;
+                        }
+                    } else if y < 0.0 {
+                        self.selected_block -= 1;
+                        if self.selected_block < 1 {
+                            self.selected_block = 9;
+                        }
+                    }
+
+                    let block_name = match self.selected_block {
+                        1 => "Çimen",
+                        2 => "Toprak",
+                        3 => "Taş",
+                        4 => "Kütük",
+                        5 => "Kum",
+                        6 => "Su",
+                        7 => "Yaprak",
+                        8 => "Cam",
+                        9 => "Işık Taşı",
+                        _ => "Bilinmeyen",
+                    };
+                    println!("Seçilen Blok: {} ({})", block_name, self.selected_block);
+                }
+            }
+
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state.is_pressed()
+                    && (button == winit::event::MouseButton::Left
+                        || button == winit::event::MouseButton::Right)
+                {
+                    if let (Some(cam_pos), Some(cam_front)) = (self.camera_pos, self.camera_front) {
+                        let mut map_x = cam_pos.x.floor() as i32;
+                        let mut map_y = cam_pos.y.floor() as i32;
+                        let mut map_z = cam_pos.z.floor() as i32;
+
+                        let mut prev_map_x = map_x;
+                        let mut prev_map_y = map_y;
+                        let mut prev_map_z = map_z;
+
+                        let delta_dist_x = (1.0 / cam_front.x).abs();
+                        let delta_dist_y = (1.0 / cam_front.y).abs();
+                        let delta_dist_z = (1.0 / cam_front.z).abs();
+
+                        let step_x: i32 = if cam_front.x < 0.0 { -1 } else { 1 };
+                        let step_y: i32 = if cam_front.y < 0.0 { -1 } else { 1 };
+                        let step_z: i32 = if cam_front.z < 0.0 { -1 } else { 1 };
+
+                        let mut side_dist_x = if cam_front.x < 0.0 {
+                            (cam_pos.x - map_x as f32) * delta_dist_x
+                        } else {
+                            ((map_x as f32 + 1.0) - cam_pos.x) * delta_dist_x
+                        };
+                        let mut side_dist_y = if cam_front.y < 0.0 {
+                            (cam_pos.y - map_y as f32) * delta_dist_y
+                        } else {
+                            ((map_y as f32 + 1.0) - cam_pos.y) * delta_dist_y
+                        };
+                        let mut side_dist_z = if cam_front.z < 0.0 {
+                            (cam_pos.z - map_z as f32) * delta_dist_z
+                        } else {
+                            ((map_z as f32 + 1.0) - cam_pos.z) * delta_dist_z
+                        };
+
+                        let max_ray_steps = 50;
+                        let mut hit = false;
+
+                        for _ in 0..max_ray_steps {
+                            if side_dist_x < side_dist_y && side_dist_x < side_dist_z {
+                                side_dist_x += delta_dist_x;
+                                map_x += step_x;
+                            } else if side_dist_y < side_dist_x && side_dist_y < side_dist_z {
+                                side_dist_y += delta_dist_y;
+                                map_y += step_y;
+                            } else {
+                                side_dist_z += delta_dist_z;
+                                map_z += step_z;
+                            }
+
+                            // === GLOBAL IŞIN (RAYCAST) SİSTEMİ ===
+                            // Z ekseni hala 0 ile 15 arasında sınırlı (Çünkü dağlarımız sadece 16 blok yüksekliğinde)
+                            if map_z >= -128 && map_z < 384 {
+                                let hit_chunk_x = (map_x as f32 / 16.0).floor() as i32;
+                                let hit_chunk_y = (map_y as f32 / 16.0).floor() as i32;
+                                let hit_chunk_z = (map_z as f32 / 16.0).floor() as i32; // YENİ
+
+                                let local_x = map_x.rem_euclid(16);
+                                let local_y = map_y.rem_euclid(16);
+                                let local_z = map_z.rem_euclid(16); // YENİ
+
+                                // 3. O Chunk hafızamızda (Cache) yüklü mü? (get_mut ile alıyoruz ki bloğu anında silebilelim)
+                                if let Some(chunk_data) = self.chunk_cache.get_mut(&(
+                                    hit_chunk_x,
+                                    hit_chunk_y,
+                                    hit_chunk_z,
+                                )) {
+                                    let block_index = (local_z * 256) + (local_y * 16) + local_x;
+                                    let array_idx = (block_index / 4) as usize;
+                                    let byte_shift = (block_index % 4) * 8;
+                                    let block_type = (chunk_data[array_idx] >> byte_shift) & 0xFF;
+
+                                    let is_water =
+                                        block_type == 6 || (block_type >= 100 && block_type <= 106);
+
+                                    // VURDUK MU?
+                                    if block_type != 0 && !is_water {
+                                        // SOL TIK: KIR
+                                        if button == winit::event::MouseButton::Left {
+                                            println!(
+                                                "💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}",
+                                                map_x, map_y, map_z
+                                            );
+                                            // Hafızayı doğrudan değiştiriyoruz. Render döngüsü cache'i okuduğu için ekran anında güncellenir!
+                                            chunk_data[array_idx] &= !(0xFF << byte_shift);
+                                            self.light_sources.remove(&(map_x, map_y, map_z));
+                                            // KIRMA İÇİNDEKİ CACHE TEMİZLİĞİ:
+                                            self.invalidate_mesh_cache_for_block(
+                                                hit_chunk_x,
+                                                hit_chunk_y,
+                                                hit_chunk_z,
+                                                local_x,
+                                                local_y,
+                                                local_z,
+                                            );
+                                            self.queue_surrounding_blocks(map_x, map_y, map_z);
+                                        }
+                                        // SAĞ TIK: KOY (Önceki boşluğa)
+                                        // SAĞ TIK: KOY (Önceki boşluğa)
+                                        else if button == winit::event::MouseButton::Right {
+                                            if prev_map_z >= -128 && prev_map_z < 384 {
+                                                // === YENİ: KENDİ İÇİMİZE BLOK KOYMAYI ENGELLE ===
+                                                // Oyuncunun o anki hacim sınırlarını hesapla
+                                                let min_x = (cam_pos.x - 0.4).floor() as i32; // p_width / 2 = 0.4
+                                                let max_x = (cam_pos.x + 0.4).floor() as i32;
+                                                let min_y = (cam_pos.y - 0.4).floor() as i32;
+                                                let max_y = (cam_pos.y + 0.4).floor() as i32;
+                                                let min_z = (cam_pos.z - 1.6).floor() as i32; // p_height = 1.6
+                                                let max_z = (cam_pos.z + 0.2).floor() as i32;
+
+                                                // Koyacağımız blok, oyuncunun hacmi ile kesişiyor mu?
+                                                let is_inside_player = prev_map_x >= min_x
+                                                    && prev_map_x <= max_x
+                                                    && prev_map_y >= min_y
+                                                    && prev_map_y <= max_y
+                                                    && prev_map_z >= min_z
+                                                    && prev_map_z <= max_z;
+
+                                                if !is_inside_player {
+                                                    // Kesişmiyorsa güvenle koy!
+                                                    let p_chunk_x =
+                                                        (prev_map_x as f32 / 16.0).floor() as i32;
+                                                    let p_chunk_y =
+                                                        (prev_map_y as f32 / 16.0).floor() as i32;
+                                                    let p_chunk_z =
+                                                        (prev_map_z as f32 / 16.0).floor() as i32; // YENİ
+                                                    let p_local_x = prev_map_x.rem_euclid(16);
+                                                    let p_local_y = prev_map_y.rem_euclid(16);
+                                                    let p_local_z = prev_map_z.rem_euclid(16); // YENİ
+
+                                                    if let Some(p_chunk_data) = self
+                                                        .chunk_cache
+                                                        .get_mut(&(p_chunk_x, p_chunk_y, p_chunk_z))
+                                                    {
+                                                        let p_index = (p_local_z * 256)
+                                                            + (p_local_y * 16)
+                                                            + p_local_x;
+                                                        let p_array_idx = (p_index / 4) as usize;
+                                                        let p_byte_shift = (p_index % 4) * 8;
+
+                                                        let existing_block = (p_chunk_data
+                                                            [p_array_idx]
+                                                            >> p_byte_shift)
+                                                            & 0xFF;
+                                                        let is_water = existing_block == 6
+                                                            || (existing_block >= 100
+                                                                && existing_block <= 106);
+                                                        if existing_block == 0 || is_water {
+                                                            p_chunk_data[p_array_idx] &=
+                                                                !(0xFF << p_byte_shift);
+                                                            p_chunk_data[p_array_idx] |=
+                                                                self.selected_block << p_byte_shift;
+
+                                                            if self.selected_block == 9 {
+                                                                self.light_sources.insert((prev_map_x, prev_map_y, prev_map_z));
+                                                            } else {
+                                                                self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
+                                                            }
+
+                                                            // KOYMA İÇİNDEKİ CACHE TEMİZLİĞİ:
+                                                            self.invalidate_mesh_cache_for_block(
+                                                                p_chunk_x, p_chunk_y, p_chunk_z,
+                                                                p_local_x, p_local_y, p_local_z,
+                                                            );
+                                                            self.mesh_dirty = true;
+                                                            self.queue_surrounding_blocks(
+                                                                prev_map_x, prev_map_y, prev_map_z,
+                                                            );
+                                                        }
+                                                    }
+                                                } else {
+                                                    println!("🚫 Oyuncunun içine blok koyulamaz!");
+                                                }
+                                            }
+                                        }
+                                        hit = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            prev_map_x = map_x;
+                            prev_map_y = map_y;
+                            prev_map_z = map_z;
+                        }
+                        if !hit {
+                            println!("Işın boşluğa gitti.");
+                        }
+                    }
+                }
+            }
+
+            // Oyun motorunun asıl kalbi (Frame çizimi) burada atacak
+            WindowEvent::RedrawRequested => {
+                self.process_block_ticks();
+                unsafe {
+                    // Güvenli referanslarımızı açıyoruz
+                    let device = self.device.as_ref().unwrap();
+                    let swapchain_loader = self.swapchain_loader.as_ref().unwrap();
+                    let swapchain = self.swapchain.unwrap();
+                    let command_buffer = self.command_buffer.unwrap();
+                    let in_flight_fence = self.in_flight_fence.unwrap();
+                    let image_available_sem = self.image_available_semaphore.unwrap();
+                    let render_finished_sem = self.render_finished_semaphore.unwrap();
+
+                    // 1. İşlemciyi bekleterek önceki karenin GPU tarafından çizilmesinin bitmesini sağlıyoruz
+                    device
+                        .wait_for_fences(&[in_flight_fence], true, std::u64::MAX)
+                        .unwrap();
+                    device.reset_fences(&[in_flight_fence]).unwrap(); // Kırmızı ışık yaktık
+
+                    // 2. Swapchain'den sıradaki boş tuvalin (Image) indeksini istiyoruz
+                    let (image_index, _is_suboptimal) = swapchain_loader
+                        .acquire_next_image(
+                            swapchain,
+                            std::u64::MAX,
+                            image_available_sem,
+                            vk::Fence::null(),
+                        )
+                        .unwrap();
+
+                    // === FPS KAMERA FİZİĞİ VE MATRİSLER ===
+
+                    let now = Instant::now();
+                    let delta_time = now
+                        .duration_since(self.last_frame_time.unwrap())
+                        .as_secs_f32()
+                        .min(0.05);
+                    self.last_frame_time = Some(now);
+
+                    // === AABB FİZİK VE HAREKET MOTORU ===
+
+                    let mut cam_pos = self.camera_pos.unwrap();
+                    let cam_front = self.camera_front.unwrap();
+                    let cam_up = self.camera_up.unwrap();
+
+                    // 1. Girdi Hesaplama (Klavyeden gelen yönleri düz bir zeminde hesaplıyoruz)
+                    let mut input_dir = Vector3::new(0.0, 0.0, 0.0);
+
+                    // Yere bakarken yavaşlamamak için Z eksenini sıfırlayıp vektörü düzeltiyoruz
+                    let mut flat_front = cam_front;
+                    flat_front.z = 0.0;
+                    if flat_front.magnitude2() > 0.0 {
+                        flat_front = flat_front.normalize();
+                    }
+                    let right = flat_front.cross(Vector3::new(0.0, 0.0, 1.0)).normalize();
+
+                    if self.keys_down.contains(&KeyCode::KeyW) {
+                        input_dir += flat_front;
+                    }
+                    if self.keys_down.contains(&KeyCode::KeyS) {
+                        input_dir -= flat_front;
+                    }
+                    if self.keys_down.contains(&KeyCode::KeyA) {
+                        input_dir -= right;
+                    }
+                    if self.keys_down.contains(&KeyCode::KeyD) {
+                        input_dir += right;
+                    }
+
+                    if input_dir.magnitude2() > 0.0 {
+                        input_dir = input_dir.normalize();
+                    }
+
+                    let is_sneaking = self.keys_down.contains(&KeyCode::ControlLeft);
+                    let is_sprinting = self.keys_down.contains(&KeyCode::ShiftLeft);
+
+                    let mut current_speed = self.movement_speed;
+                    if is_sprinting {
+                        current_speed = 10.0;
+                    } else if is_sneaking {
+                        current_speed = 2.5;
+                    }
+
+                    // 2. İvme Uygulama (Hızı belirle)
+                    self.player_velocity.x = input_dir.x * current_speed;
+                    self.player_velocity.y = input_dir.y * current_speed;
+
+                    // 3. Su ve Yerçekimi Uygulama
+                    let p_cx = (cam_pos.x / 16.0).floor() as i32;
+                    let p_cy = (cam_pos.y / 16.0).floor() as i32;
+                    let p_cz = ((cam_pos.z - 1.6) / 16.0).floor() as i32;
+                    let l_x = (cam_pos.x.floor() as i32).rem_euclid(16);
+                    let l_y = (cam_pos.y.floor() as i32).rem_euclid(16);
+                    let l_z = ((cam_pos.z - 1.6).floor() as i32).rem_euclid(16);
+                    let block_type = self.get_block_type(p_cx, p_cy, p_cz, l_x, l_y, l_z);
+                    let in_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
+
+                    if in_water {
+                        // Suda hareket yavaşlar
+                        self.player_velocity.x *= 0.6;
+                        self.player_velocity.y *= 0.6;
+                        self.player_velocity.z *= 0.9;
+
+                        if self.keys_down.contains(&KeyCode::Space) {
+                            self.player_velocity.z += 100.0 * delta_time; // Yüzme gücü (Hızlandırıldı)
+                        } else {
+                            self.player_velocity.z -= 50.0 * delta_time; // Yavaşça batma (Hızlandırıldı)
+                        }
+                    } else {
+                        let feet_chunk_x = (cam_pos.x / 16.0).floor() as i32;
+                        let feet_chunk_y = (cam_pos.y / 16.0).floor() as i32;
+                        let feet_chunk_z = ((cam_pos.z - 2.0) / 16.0).floor() as i32;
+                        let in_world_bounds = feet_chunk_z >= -8 && feet_chunk_z <= 23;
+
+                        if in_world_bounds {
+                            if self.chunk_cache.contains_key(&(
+                                feet_chunk_x,
+                                feet_chunk_y,
+                                feet_chunk_z,
+                            )) {
+                                self.player_velocity.z -= 25.0 * delta_time;
+                            } else {
+                                self.player_velocity.z = 0.0;
+                            }
+                        } else {
+                            self.player_velocity.z -= 25.0 * delta_time;
+                        }
+                    }
+
+                    // Dünya sınırı güvenlik ağı: En alt noktanın altına düşmeyi engelle
+                    if cam_pos.z < -128.0 {
+                        cam_pos.z = -128.0;
+                        self.player_velocity.z = 0.0;
+                        self.is_grounded = true;
+                    }
+
+                    // 4. Zıplama (Sadece yerdeyse, suda değilse ve boşluğa basıldıysa)
+                    if self.keys_down.contains(&KeyCode::Space) && self.is_grounded && !in_water {
+                        self.player_velocity.z = 8.5; // Zıplama gücü
+                        self.is_grounded = false;
+                    }
+
+                    // Fiziksel Karakter Boyutları (0.6 genişlik, 1.6 boy)
+                    let p_width = 0.8;
+                    let p_height = 1.6;
+
+                    // YENİ: Noclip Modu Kontrolü
+                    if self.is_noclip {
+                        // Serbest uçuş kamerası (Gravity yok, collision yok)
+                        let speed = self.movement_speed * delta_time * 2.0; // Uçuşta daha hızlı
+                        use cgmath::InnerSpace;
+                        let cam_right = cam_front.cross(cam_up).normalize();
+                        if self.keys_down.contains(&KeyCode::KeyW) { cam_pos += cam_front * speed; }
+                        if self.keys_down.contains(&KeyCode::KeyS) { cam_pos -= cam_front * speed; }
+                        if self.keys_down.contains(&KeyCode::KeyA) { cam_pos -= cam_right * speed; }
+                        if self.keys_down.contains(&KeyCode::KeyD) { cam_pos += cam_right * speed; }
+                        if self.keys_down.contains(&KeyCode::Space) { cam_pos += cam_up * speed; }
+                        if self.keys_down.contains(&KeyCode::ShiftLeft) { cam_pos -= cam_up * speed; }
+                        self.player_velocity = Vector3::new(0.0, 0.0, 0.0);
+                    } else {
+                        // 5. X Ekseninde Çarpışma Testi
+                        let next_x = Point3::new(
+                            cam_pos.x + self.player_velocity.x * delta_time,
+                            cam_pos.y,
+                            cam_pos.z,
+                        );
+                        let mut can_move_x = !self.check_collision(next_x, p_width, p_height);
+                        if can_move_x && is_sneaking && self.is_grounded && !in_water {
+                            let check_z = cam_pos.z - p_height - 0.1;
+                            let cx = (next_x.x / 16.0).floor() as i32;
+                            let cy = (next_x.y / 16.0).floor() as i32;
+                            let cz = (check_z / 16.0).floor() as i32;
+                            let lx = (next_x.x.floor() as i32).rem_euclid(16);
+                            let ly = (next_x.y.floor() as i32).rem_euclid(16);
+                            let lz = (check_z.floor() as i32).rem_euclid(16);
+                            if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
+                                can_move_x = false;
+                            }
+                        }
+                        if can_move_x {
+                            cam_pos.x = next_x.x;
+                        } else {
+                            self.player_velocity.x = 0.0;
+                        }
+
+                        // 6. Y Ekseninde Çarpışma Testi
+                        let next_y = Point3::new(
+                            cam_pos.x,
+                            cam_pos.y + self.player_velocity.y * delta_time,
+                            cam_pos.z,
+                        );
+                        let mut can_move_y = !self.check_collision(next_y, p_width, p_height);
+                        if can_move_y && is_sneaking && self.is_grounded && !in_water {
+                            let check_z = cam_pos.z - p_height - 0.1;
+                            let cx = (next_y.x / 16.0).floor() as i32;
+                            let cy = (next_y.y / 16.0).floor() as i32;
+                            let cz = (check_z / 16.0).floor() as i32;
+                            let lx = (next_y.x.floor() as i32).rem_euclid(16);
+                            let ly = (next_y.y.floor() as i32).rem_euclid(16);
+                            let lz = (check_z.floor() as i32).rem_euclid(16);
+                            if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
+                                can_move_y = false;
+                            }
+                        }
+                        if can_move_y {
+                            cam_pos.y = next_y.y;
+                        } else {
+                            self.player_velocity.y = 0.0;
+                        }
+
+                        // 7. Z Ekseninde Çarpışma Testi (Yerçekimi / Tavan)
+                        self.is_grounded = false; // Her karede yere değmediğimizi varsayıyoruz
+                        let next_z = Point3::new(
+                            cam_pos.x,
+                            cam_pos.y,
+                            cam_pos.z + self.player_velocity.z * delta_time,
+                        );
+                        if !self.check_collision(next_z, p_width, p_height) {
+                            cam_pos.z = next_z.z; // Düşmeye / Yükselmeye devam et
+                        } else {
+                            if self.player_velocity.z < 0.0 {
+                                // Eğer aşağı düşerken çarptıysak, yere ayak basmışız demektir!
+                                self.is_grounded = true;
+                            }
+                            self.player_velocity.z = 0.0; // Düşmeyi durdur
+                        }
+                    }
+
+                    // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
+                    self.camera_pos = Some(cam_pos);
+                    // ============================================
+
+                    let current_extent = self.swapchain_extent.unwrap();
+
+                    // === 1. MPSC KANALINDAN GELEN PAKETLERİ OKU ===
+                    let mut new_chunks_arrived = false;
+                    if let Some(rx) = &self.chunk_receiver {
+                        while let Ok((coords, data)) = rx.try_recv() {
+                            self.chunk_cache.insert(coords, data);
+                            self.generating_chunks.remove(&coords);
+                            new_chunks_arrived = true;
+
+                            let (cx, cy, cz) = coords;
+                            // Işık Kaynaklarını (9) Tara ve Ekle
+                            for z in 0..16 {
+                                for y in 0..16 {
+                                    for x in 0..16 {
+                                        let block_index = (z * 256) + (y * 16) + x;
+                                        let array_idx = (block_index / 4) as usize;
+                                        let byte_shift = (block_index % 4) * 8;
+                                        let block_type = (data[array_idx] >> byte_shift) & 0xFF;
+                                        if block_type == 9 {
+                                            self.light_sources.insert((
+                                                cx * 16 + x,
+                                                cy * 16 + y,
+                                                cz * 16 + z,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+
+                            // YENİ: Akıllı Komşu Temizliği (Smart Neighbor Invalidation)
+                            // Yerin altındaki bloklar artık birbirini "hava" sanmayacak,
+                            // duvarlar silinecek ve Vertex sayımız milyonlardan binlere düşecek!
+                            let (cx, cy, cz) = coords;
+                            self.mesh_cache.remove(&(cx - 1, cy, cz));
+                            self.mesh_cache.remove(&(cx + 1, cy, cz));
+                            self.mesh_cache.remove(&(cx, cy - 1, cz));
+                            self.mesh_cache.remove(&(cx, cy + 1, cz));
+                            self.mesh_cache.remove(&(cx, cy, cz - 1));
+                            self.mesh_cache.remove(&(cx, cy, cz + 1));
+                        }
+                    }
+
+                    let mut new_meshes_arrived = false;
+                    if let Some(mrx) = &self.mesh_receiver {
+                        while let Ok((coords, mesh)) = mrx.try_recv() {
+                            self.mesh_cache.insert(coords, mesh);
+                            self.generating_meshes.remove(&coords);
+                            new_meshes_arrived = true;
+
+                            if self.urgent_upload_chunks.contains(&coords) {
+                                self.urgent_upload_chunks.remove(&coords);
+                                self.urgent_gpu_upload = true;
+                            }
+                        }
+                    }
+
+                    if new_chunks_arrived || new_meshes_arrived {
+                        self.mesh_dirty = true;
+                    }
+
+                    // === 2. RADAR VE İŞÇİ ATAMASI (ASENKRON ÜRETİM) ===
+                    let player_chunk_x = (cam_pos.x / 16.0).floor() as i32;
+                    let player_chunk_y = (cam_pos.y / 16.0).floor() as i32;
+                    let player_chunk_z = (cam_pos.z / 16.0).floor() as i32;
+                    let clamped_chunk_z = player_chunk_z.clamp(-8, 23);
+                    let player_chunk = (player_chunk_x, player_chunk_y, clamped_chunk_z);
+
+                    if self.current_chunk != player_chunk {
+                        self.current_chunk = player_chunk;
+                        self.mesh_dirty = true;
+
+                        let retention_radius_h = 6; // Yatay tutma yarıçapı
+                        let retention_radius_v = 6; // Dikey tutma yarıçapı
+                        self.mesh_cache.retain(|&(cx, cy, cz), _| {
+                            (cx - player_chunk_x).abs() <= retention_radius_h
+                                && (cy - player_chunk_y).abs() <= retention_radius_h
+                                && (cz - clamped_chunk_z).abs() <= retention_radius_v
+                        });
+                        self.chunk_cache.retain(|&(cx, cy, cz), _| {
+                            (cx - player_chunk_x).abs() <= retention_radius_h
+                                && (cy - player_chunk_y).abs() <= retention_radius_h
+                                && (cz - clamped_chunk_z).abs() <= retention_radius_v
+                        });
+                        self.generating_chunks.retain(|&(cx, cy, cz)| {
+                            (cx - player_chunk_x).abs() <= retention_radius_h
+                                && (cy - player_chunk_y).abs() <= retention_radius_h
+                                && (cz - clamped_chunk_z).abs() <= retention_radius_v
+                        });
+                    }
+
+                    // İşçilere mesafe-sıralı dikey sütunları ata!
+                    let spawn_budget = 8_usize; // Boğulmayı önlemek için frame başına 8 chunk
+
+                    // Mesafe-bazlı öncelikli spawn: Oyuncuya yakın chunk'lar önce üretilir
+                    let mut spawn_targets: Vec<(i32, i32, i32)> = Vec::new();
+                    for dy in -4..=4 {
+                        for dx in -4..=4 {
+                            let target_x = player_chunk_x + dx;
+                            let target_y = player_chunk_y + dy;
+                            for target_z in -8..=23 {
+                                if !self
+                                    .chunk_cache
+                                    .contains_key(&(target_x, target_y, target_z))
+                                    && !self
+                                        .generating_chunks
+                                        .contains(&(target_x, target_y, target_z))
+                                {
+                                    spawn_targets.push((target_x, target_y, target_z));
+                                }
+                            }
+                        }
+                    }
+                    // Oyuncuya en yakın chunk'ları önce sırala
+                    spawn_targets.sort_by_key(|&(tx, ty, tz)| {
+                        let dx = tx - player_chunk_x;
+                        let dy = ty - player_chunk_y;
+                        let dz = tz - clamped_chunk_z;
+                        dx * dx + dy * dy + dz * dz
+                    });
+
+                    for (target_x, target_y, target_z) in
+                        spawn_targets.into_iter().take(spawn_budget)
+                    {
+                        self.generating_chunks
+                            .insert((target_x, target_y, target_z));
+                        let tx = self.chunk_sender.as_ref().unwrap().clone();
+                        rayon::spawn(move || {
+                            let data = worker_generate_chunk(target_x, target_y, target_z, 1);
+                            let _ = tx.send(((target_x, target_y, target_z), data));
+                        });
+                    }
+
+                    // === 3. MESH (AĞ) ÖRÜMÜ VE EKRAN KARTINA KOPYALAMA ===
+                    let mut meshes_spawned_this_frame = 0;
+                    let max_meshes_to_spawn = 4; // Her frame en fazla 4 mesh görevini arka plana at
+                    let mut new_mesh_tasks_sent = false;
+
+                    let mesh_z_min = (clamped_chunk_z - 4).max(-8);
+                    let mesh_z_max = (clamped_chunk_z + 4).min(23);
+
+                    for dy in -4..=4 {
+                        for dx in -4..=4 {
+                            let target_x = player_chunk_x + dx;
+                            let target_y = player_chunk_y + dy;
+
+                            for target_z in mesh_z_min..=mesh_z_max {
+                                let coords = (target_x, target_y, target_z);
+                                if self.chunk_cache.contains_key(&coords) {
+                                    let is_missing = !self.mesh_cache.contains_key(&coords);
+                                    let is_dirty = self.dirty_meshes.contains(&coords);
+
+                                    if (is_missing || is_dirty)
+                                        && !self.generating_meshes.contains(&coords)
+                                    {
+                                        if meshes_spawned_this_frame < max_meshes_to_spawn {
+                                            self.dirty_meshes.remove(&coords);
+                                            // Verileri arka plan işçisine kopyala
+                                            let center = *self.chunk_cache.get(&coords).unwrap();
+                                            let mut is_empty = true;
+                                            for &d in &center {
+                                                if d != 0 {
+                                                    is_empty = false;
+                                                    break;
+                                                }
+                                            }
+
+                                            if is_empty {
+                                                // Boşsa hemen boş mesh ekle
+                                                self.mesh_cache.insert(
+                                                    coords,
+                                                    ChunkMesh {
+                                                        vertices: Vec::new(),
+                                                        indices: Vec::new(),
+                                                        transparent_indices: Vec::new(),
+                                                    },
+                                                );
+                                                if self.urgent_upload_chunks.contains(&coords) {
+                                                    self.urgent_upload_chunks.remove(&coords);
+                                                    self.urgent_gpu_upload = true;
+                                                }
+                                            } else {
+                                                let nx = self
+                                                    .chunk_cache
+                                                    .get(&(target_x - 1, target_y, target_z))
+                                                    .copied();
+                                                let px = self
+                                                    .chunk_cache
+                                                    .get(&(target_x + 1, target_y, target_z))
+                                                    .copied();
+                                                let ny = self
+                                                    .chunk_cache
+                                                    .get(&(target_x, target_y - 1, target_z))
+                                                    .copied();
+                                                let py = self
+                                                    .chunk_cache
+                                                    .get(&(target_x, target_y + 1, target_z))
+                                                    .copied();
+                                                let nz = self
+                                                    .chunk_cache
+                                                    .get(&(target_x, target_y, target_z - 1))
+                                                    .copied();
+                                                let pz = self
+                                                    .chunk_cache
+                                                    .get(&(target_x, target_y, target_z + 1))
+                                                    .copied();
+
+                                                self.generating_meshes.insert(coords);
+                                                let tx = self.mesh_sender.as_ref().unwrap().clone();
+
+                                                // Rayon ile tüm CPU çekirdeklerini kullan!
+                                                rayon::spawn(move || {
+                                                    let mesh = worker_build_chunk_mesh(
+                                                        target_x, target_y, target_z, center, nx,
+                                                        px, ny, py, nz, pz,
+                                                    );
+                                                    let _ = tx.send((coords, mesh));
+                                                });
+                                                meshes_spawned_this_frame += 1;
+                                                new_mesh_tasks_sent = true;
+                                            }
+                                        } else {
+                                            self.mesh_dirty = true; // Hepsini yapamadık, sonra devam et
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Sadece düzenleme yapıldıysa VEYA 500ms geçip tüm meshler bittiyse GPU'yu güncelle
+                    let mut should_upload_to_gpu = false;
+
+                    if self.urgent_gpu_upload {
+                        should_upload_to_gpu = true;
+                    } else if self.mesh_dirty && self.generating_meshes.is_empty() {
+                        let ready = self.last_mesh_rebuild.map_or(true, |t| {
+                            now.duration_since(t) >= Duration::from_millis(500)
+                        });
+                        if ready && !new_mesh_tasks_sent {
+                            should_upload_to_gpu = true;
+                        }
+                    }
+
+                    if should_upload_to_gpu {
+                        let mut combined_vertices = Vec::new();
+                        let mut combined_opaque_indices = Vec::new();
+                        let mut combined_transparent_indices = Vec::new();
+                        let mut vertex_offset = 0u32;
+
+                        let expected_verts = self.mesh_cache.len() * 1000;
+                        combined_vertices.reserve(expected_verts);
+                        combined_opaque_indices.reserve(expected_verts * 3);
+                        combined_transparent_indices.reserve(expected_verts);
+
+                        for dy in -4..=4 {
+                            for dx in -4..=4 {
+                                let target_x = player_chunk_x + dx;
+                                let target_y = player_chunk_y + dy;
+                                for target_z in mesh_z_min..=mesh_z_max {
+                                    if let Some(mesh) =
+                                        self.mesh_cache.get(&(target_x, target_y, target_z))
+                                    {
+                                        let vertex_count = mesh.vertices.len() as u32;
+                                        if vertex_count > 0 {
+                                            combined_vertices.extend_from_slice(&mesh.vertices);
+                                            for i in &mesh.indices {
+                                                combined_opaque_indices.push(*i + vertex_offset);
+                                            }
+                                            for i in &mesh.transparent_indices {
+                                                combined_transparent_indices
+                                                    .push(*i + vertex_offset);
+                                            }
+                                            vertex_offset += vertex_count;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        let vert_size =
+                            (combined_vertices.len() * std::mem::size_of::<Vertex>()) as u64;
+                        let opaque_ind_size =
+                            (combined_opaque_indices.len() * std::mem::size_of::<u32>()) as u64;
+                        let transparent_ind_size = (combined_transparent_indices.len()
+                            * std::mem::size_of::<u32>())
+                            as u64;
+                        let total_ind_size = opaque_ind_size + transparent_ind_size;
+
+                        if vert_size > 0 && total_ind_size > 0 {
+                            if combined_vertices.len() > 15_000_000
+                                || (combined_opaque_indices.len()
+                                    + combined_transparent_indices.len())
+                                    > 15_000_000
+                            {
+                                println!(
+                                    "⚠️ VRAM SINIRI AŞILDI! ({} köşe). Yükleme bekleniyor...",
+                                    combined_vertices.len()
+                                );
+                            } else {
+                                let v_ptr = device
+                                    .map_memory(
+                                        self.vertex_buffer_memory.unwrap(),
+                                        0,
+                                        vert_size,
+                                        vk::MemoryMapFlags::empty(),
+                                    )
+                                    .unwrap();
+                                std::ptr::copy_nonoverlapping(
+                                    combined_vertices.as_ptr(),
+                                    v_ptr.cast(),
+                                    combined_vertices.len(),
+                                );
+                                device.unmap_memory(self.vertex_buffer_memory.unwrap());
+
+                                let i_ptr = device
+                                    .map_memory(
+                                        self.index_buffer_memory.unwrap(),
+                                        0,
+                                        total_ind_size,
+                                        vk::MemoryMapFlags::empty(),
+                                    )
+                                    .unwrap();
+                                let i_ptr_u32 = i_ptr as *mut u32;
+
+                                std::ptr::copy_nonoverlapping(
+                                    combined_opaque_indices.as_ptr(),
+                                    i_ptr_u32,
+                                    combined_opaque_indices.len(),
+                                );
+                                std::ptr::copy_nonoverlapping(
+                                    combined_transparent_indices.as_ptr(),
+                                    i_ptr_u32.add(combined_opaque_indices.len()),
+                                    combined_transparent_indices.len(),
+                                );
+
+                                device.unmap_memory(self.index_buffer_memory.unwrap());
+
+                                self.cached_opaque_index_count =
+                                    combined_opaque_indices.len() as u32;
+                                self.cached_transparent_index_count =
+                                    combined_transparent_indices.len() as u32;
+                            }
+                        } else {
+                            self.cached_opaque_index_count = 0;
+                            self.cached_transparent_index_count = 0;
+                        }
+
+                        self.mesh_dirty = false;
+                        self.urgent_gpu_upload = false;
+                        self.last_mesh_rebuild = Some(now);
+                    }
+
+                    // === GERÇEK ZAMANLI HEDEFLEME (RAYCAST) ===
+                    let mut hit_block = cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0);
+
+                    let mut map_x = cam_pos.x.floor() as i32;
+                    let mut map_y = cam_pos.y.floor() as i32;
+                    let mut map_z = cam_pos.z.floor() as i32;
+
+                    let delta_dist_x = (1.0 / cam_front.x).abs();
+                    let delta_dist_y = (1.0 / cam_front.y).abs();
+                    let delta_dist_z = (1.0 / cam_front.z).abs();
+
+                    let step_x: i32 = if cam_front.x < 0.0 { -1 } else { 1 };
+                    let step_y: i32 = if cam_front.y < 0.0 { -1 } else { 1 };
+                    let step_z: i32 = if cam_front.z < 0.0 { -1 } else { 1 };
+
+                    let mut side_dist_x = if cam_front.x < 0.0 {
+                        (cam_pos.x - map_x as f32) * delta_dist_x
+                    } else {
+                        ((map_x as f32 + 1.0) - cam_pos.x) * delta_dist_x
+                    };
+                    let mut side_dist_y = if cam_front.y < 0.0 {
+                        (cam_pos.y - map_y as f32) * delta_dist_y
+                    } else {
+                        ((map_y as f32 + 1.0) - cam_pos.y) * delta_dist_y
+                    };
+                    let mut side_dist_z = if cam_front.z < 0.0 {
+                        (cam_pos.z - map_z as f32) * delta_dist_z
+                    } else {
+                        ((map_z as f32 + 1.0) - cam_pos.z) * delta_dist_z
+                    };
+
+                    for _ in 0..10 {
+                        // 10 blokluk (metre) menzil yeterli
+                        if side_dist_x < side_dist_y && side_dist_x < side_dist_z {
+                            side_dist_x += delta_dist_x;
+                            map_x += step_x;
+                        } else if side_dist_y < side_dist_x && side_dist_y < side_dist_z {
+                            side_dist_y += delta_dist_y;
+                            map_y += step_y;
+                        } else {
+                            side_dist_z += delta_dist_z;
+                            map_z += step_z;
+                        }
+
+                        if map_z >= -128 && map_z < 384 {
+                            let hit_chunk_x = (map_x as f32 / 16.0).floor() as i32;
+                            let hit_chunk_y = (map_y as f32 / 16.0).floor() as i32;
+                            let hit_chunk_z = (map_z as f32 / 16.0).floor() as i32;
+                            let local_x = map_x.rem_euclid(16);
+                            let local_y = map_y.rem_euclid(16);
+                            let local_z = map_z.rem_euclid(16);
+
+                            if let Some(chunk_data) =
+                                self.chunk_cache
+                                    .get_mut(&(hit_chunk_x, hit_chunk_y, hit_chunk_z))
+                            {
+                                let block_index = (local_z * 256) + (local_y * 16) + local_x;
+                                let block_type = (chunk_data[(block_index / 4) as usize]
+                                    >> ((block_index % 4) * 8))
+                                    & 0xFF;
+                                if block_type != 0 && block_type != 6 {
+                                    // Vurduk! Koordinatı ve '1.0' (vurdum) sinyalini GPU'ya yolla
+                                    hit_block = cgmath::Vector4::new(
+                                        map_x as f32,
+                                        map_y as f32,
+                                        map_z as f32,
+                                        1.0,
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    // === GÜNDÜZ/GECE DÖNGÜSÜ ===
+                    self.day_time += delta_time * (1.0 / 1800.0); // 30 Dakikada bir tam tur (1800 saniye)
+                    if self.day_time > 1.0 {
+                        self.day_time -= 1.0;
+                    }
+
+                    let pi2 = std::f32::consts::PI * 2.0;
+                    let angle = self.day_time * pi2;
+                    let sun_dir = cgmath::Vector3::new(angle.cos(), 0.0, angle.sin());
+
+                    // Gökyüzü renkleri
+                    let day_color = cgmath::Vector3::new(0.4, 0.6, 1.0);
+                    let sunset_color = cgmath::Vector3::new(0.8, 0.4, 0.2);
+                    let night_color = cgmath::Vector3::new(0.01, 0.01, 0.05);
+
+                    let mut sky_color = night_color;
+                    let mut sun_intensity = 0.1;
+
+                    if sun_dir.z > 0.1 {
+                        // Gündüz
+                        sky_color = day_color;
+                        sun_intensity = 1.0;
+                    } else if sun_dir.z > -0.1 {
+                        // Gün doğumu / Gün batımı (Geçiş)
+                        let t = (sun_dir.z + 0.1) / 0.2; // 0.0 to 1.0
+                        sky_color = night_color + (sunset_color - night_color) * t;
+                        if sun_dir.z > 0.0 {
+                            sky_color =
+                                sunset_color + (day_color - sunset_color) * (sun_dir.z / 0.1);
+                        }
+                        sun_intensity = 0.1 + 0.9 * t;
+                    }
+
+                    // UBO GUNCELLEMESI
+                    let mut render_cam_pos = cam_pos;
+                    if self.keys_down.contains(&KeyCode::ControlLeft) {
+                        render_cam_pos.z -= 0.4; // Eğilirken kamera aşağı iner
+                    }
+
+                    let ubo = UniformBufferObject {
+                        model: Matrix4::from_scale(1.0),
+                        view: Matrix4::look_at_rh(
+                            render_cam_pos,
+                            render_cam_pos + cam_front,
+                            cam_up,
+                        ),
+                        proj: {
+                            let mut p = cgmath::perspective(
+                                cgmath::Deg(90.0),
+                                current_extent.width as f32 / current_extent.height as f32,
+                                0.01,
+                                1000.0,
+                            );
+                            p[1][1] *= -1.0;
+                            p
+                        },
+                        screen_res: cgmath::Vector4::new(
+                            current_extent.width as f32,
+                            current_extent.height as f32,
+                            0.0,
+                            0.0,
+                        ),
+                        hit_block,
+                        sky_color: cgmath::Vector4::new(sky_color.x, sky_color.y, sky_color.z, 1.0),
+                        sun_intensity: cgmath::Vector4::new(sun_intensity, 0.0, 0.0, 0.0),
+                        point_lights: {
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 16];
+                            use cgmath::InnerSpace;
+                            let mut lights: Vec<_> = self.light_sources.iter().map(|&(x, y, z)| {
+                                let p = cgmath::Point3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                                let dist = (p - render_cam_pos).magnitude2();
+                                (p, dist)
+                            }).collect();
+                            lights.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                            for (i, l) in lights.iter().take(16).enumerate() {
+                                arr[i] = cgmath::Vector4::new(l.0.x, l.0.y, l.0.z, 1.0); // 1.0 = Parlaklık
+                            }
+                            arr
+                        }
+                    };
+
+                    // === GÜNEŞ MESH'İNİ GÜNCELLE (BILLBOARD) ===
+                    let cam_right = cam_front.cross(cam_up).normalize();
+                    let cam_up_actual = cam_right.cross(cam_front).normalize();
+                    let sun_dist = 400.0;
+                    let sun_size = 20.0;
+                    let sun_center = render_cam_pos + sun_dir * sun_dist;
+
+                    let p1 = sun_center + (cam_right + cam_up_actual) * sun_size;
+                    let p2 = sun_center + (cam_right - cam_up_actual) * sun_size;
+                    let p3 = sun_center + (-cam_right - cam_up_actual) * sun_size;
+                    let p4 = sun_center + (-cam_right + cam_up_actual) * sun_size;
+
+                    let sun_vertices = [
+                        Vertex {
+                            pos: [p1.x, p1.y, p1.z],
+                            tex_coord: [0.0, 0.0],
+                            light: -1.0,
+                        },
+                        Vertex {
+                            pos: [p2.x, p2.y, p2.z],
+                            tex_coord: [1.0, 0.0],
+                            light: -1.0,
+                        },
+                        Vertex {
+                            pos: [p3.x, p3.y, p3.z],
+                            tex_coord: [1.0, 1.0],
+                            light: -1.0,
+                        },
+                        Vertex {
+                            pos: [p3.x, p3.y, p3.z],
+                            tex_coord: [1.0, 1.0],
+                            light: -1.0,
+                        },
+                        Vertex {
+                            pos: [p4.x, p4.y, p4.z],
+                            tex_coord: [0.0, 1.0],
+                            light: -1.0,
+                        },
+                        Vertex {
+                            pos: [p1.x, p1.y, p1.z],
+                            tex_coord: [0.0, 0.0],
+                            light: -1.0,
+                        },
+                    ];
+
+                    let sun_v_size = (6 * std::mem::size_of::<Vertex>()) as u64;
+                    let sun_ptr = device
+                        .map_memory(
+                            self.sun_vertex_buffer_memory.unwrap(),
+                            0,
+                            sun_v_size,
+                            vk::MemoryMapFlags::empty(),
+                        )
+                        .unwrap();
+                    std::ptr::copy_nonoverlapping(sun_vertices.as_ptr(), sun_ptr.cast(), 6);
+                    device.unmap_memory(self.sun_vertex_buffer_memory.unwrap());
+
+                    // Hesaplanan matrisi RAM'e yaz
+                    let ubo_size = std::mem::size_of::<UniformBufferObject>() as u64;
+                    let data_ptr = device
+                        .map_memory(
+                            self.uniform_buffers_memory[image_index as usize],
+                            0,
+                            ubo_size,
+                            vk::MemoryMapFlags::empty(),
+                        )
+                        .unwrap();
+                    std::ptr::copy_nonoverlapping(&ubo, data_ptr.cast(), 1);
+                    device.unmap_memory(self.uniform_buffers_memory[image_index as usize]);
+                    // ====================================================================================
+
+                    // 3. Geçen kareden kalan komut defterini siliyoruz ve yeni kayıt için açıyoruz
+                    device
+                        .reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::empty())
+                        .unwrap();
+                    let begin_info = vk::CommandBufferBeginInfo::default();
+                    device
+                        .begin_command_buffer(command_buffer, &begin_info)
+                        .unwrap();
+
+                    // 4. Render Pass Taslağını Başlat
+                    let clear_values = [
+                        vk::ClearValue {
+                            color: vk::ClearColorValue {
+                                float32: [sky_color.x, sky_color.y, sky_color.z, 1.0],
+                            },
+                        },
+                        // YENİ: Z-Buffer'ı en uzak mesafe (1.0) ile temizle
+                        vk::ClearValue {
+                            depth_stencil: vk::ClearDepthStencilValue {
+                                depth: 1.0,
+                                stencil: 0,
+                            },
+                        },
+                    ];
+                    let render_area = vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent: self.swapchain_extent.unwrap(),
+                    };
+                    let render_pass_begin_info = vk::RenderPassBeginInfo::default()
+                        .render_pass(self.render_pass.unwrap())
+                        .framebuffer(self.framebuffers[image_index as usize])
+                        .render_area(render_area)
+                        .clear_values(&clear_values);
+
+                    device.cmd_begin_render_pass(
+                        command_buffer,
+                        &render_pass_begin_info,
+                        vk::SubpassContents::INLINE,
+                    );
+
+                    // 5. BORU HATTINI VE BUFFER'LARI BAĞLA
+
+                    device.cmd_bind_vertex_buffers(
+                        command_buffer,
+                        0,
+                        &[self.vertex_buffer.unwrap()],
+                        &[0],
+                    );
+                    // DIKKAT: Indekslerimiz artik devasa oldugu icin UINT16 degil UINT32 kullaniliyor
+                    device.cmd_bind_index_buffer(
+                        command_buffer,
+                        self.index_buffer.unwrap(),
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+
+                    // UBO setlerini bağla!
+                    device.cmd_bind_descriptor_sets(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout.unwrap(),
+                        0,
+                        &[self.descriptor_sets[image_index as usize]],
+                        &[],
+                    );
+
+                    // 1. OPAQUE PASS
+                    if self.cached_opaque_index_count > 0 {
+                        device.cmd_bind_pipeline(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.opaque_pipeline.unwrap(),
+                        );
+                        device.cmd_draw_indexed(
+                            command_buffer,
+                            self.cached_opaque_index_count,
+                            1,
+                            0,
+                            0,
+                            0,
+                        );
+                    }
+
+                    // 2. TRANSPARENT PASS
+                    if self.cached_transparent_index_count > 0 {
+                        device.cmd_bind_pipeline(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.transparent_pipeline.unwrap(),
+                        );
+                        device.cmd_draw_indexed(
+                            command_buffer,
+                            self.cached_transparent_index_count,
+                            1,
+                            self.cached_opaque_index_count,
+                            0,
+                            0,
+                        );
+                    }
+
+                    // 3. SUN PASS
+                    device.cmd_bind_pipeline(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.opaque_pipeline.unwrap(),
+                    );
+                    device.cmd_bind_vertex_buffers(
+                        command_buffer,
+                        0,
+                        &[self.sun_vertex_buffer.unwrap()],
+                        &[0],
+                    );
+                    device.cmd_draw(command_buffer, 6, 1, 0, 0);
+
+                    // 6. Kaydı Bitir
+                    device.cmd_end_render_pass(command_buffer);
+                    device.end_command_buffer(command_buffer).unwrap();
+
+                    // 7. GPU'ya Gönder (Submit)
+                    let submit_info = vk::SubmitInfo::default()
+                        .wait_semaphores(std::slice::from_ref(&image_available_sem))
+                        .wait_dst_stage_mask(&[vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT])
+                        .command_buffers(std::slice::from_ref(&command_buffer))
+                        .signal_semaphores(std::slice::from_ref(&render_finished_sem));
+
+                    // İşlemi Grafik Kuyruğuna (RTX 3060) fırlatıyoruz ve bittiğinde Fence'i yeşil yakmasını söylüyoruz
+                    let graphics_queue =
+                        device.get_device_queue(self.graphics_queue_index.unwrap(), 0);
+                    device
+                        .queue_submit(graphics_queue, &[submit_info], in_flight_fence)
+                        .unwrap();
+
+                    // 8. Ekrana Sun (Present)
+                    let present_info = vk::PresentInfoKHR::default()
+                        .wait_semaphores(std::slice::from_ref(&render_finished_sem))
+                        .swapchains(std::slice::from_ref(&swapchain))
+                        .image_indices(std::slice::from_ref(&image_index));
+
+                    swapchain_loader
+                        .queue_present(graphics_queue, &present_info)
+                        .unwrap();
+                }
+
+                // === CANLI DASHBOARD (F3 EKRANI) ===
+                let now = Instant::now();
+                if self.show_debug_menu {
+                    let should_update = match self.last_debug_update {
+                        Some(t) => now.duration_since(t).as_millis() >= 500, // Yarım saniyede bir
+                        None => true,
+                    };
+                    if should_update {
+                        self.last_debug_update = Some(now);
+                        self.sys.refresh_memory();
+                        self.sys.refresh_cpu_usage();
+                        let total_ram = self.sys.total_memory() / 1048576; // MB
+                        let used_ram = self.sys.used_memory() / 1048576; // MB
+                        let cpu_usage = self.sys.global_cpu_usage();
+                        
+                        let block_name = match self.selected_block {
+                            1 => "Çimen", 2 => "Toprak", 3 => "Taş", 4 => "Kütük",
+                            5 => "Kum", 6 => "Su", 7 => "Yaprak", 8 => "Cam",
+                            9 => "Işık Taşı", _ => "Bilinmeyen",
+                        };
+
+                        println!("\x1B[2J\x1B[1;1H"); // Terminali Temizle
+                        println!("========================================");
+                        println!("        CEKY ENGINE - F3 METRİKLERİ     ");
+                        println!("========================================");
+                        println!("Kamera       : X:{:.1} Y:{:.1} Z:{:.1}", self.camera_pos.unwrap().x, self.camera_pos.unwrap().y, self.camera_pos.unwrap().z);
+                        println!("Yön (Yaw/Pt) : {:.1} / {:.1}", self.yaw, self.pitch);
+                        println!("Seçili Blok  : {} (ID:{})", block_name, self.selected_block);
+                        println!("Noclip Modu  : {}", if self.is_noclip { "AÇIK" } else { "KAPALI" });
+                        println!("----------------------------------------");
+                        println!("Aktif Chunk  : {}", self.chunk_cache.len());
+                        println!("Sıradaki Ağ  : {}", self.dirty_meshes.len());
+                        println!("----------------------------------------");
+                        println!("CPU Kullanımı: %{:.1}", cpu_usage);
+                        println!("Sistem RAM   : {} MB / {} MB", used_ram, total_ram);
+                        println!("Motor VRAM   : ~600 MB (Statik Ayırılmış)"); // Sabit Vertex+Index+UBO ayırımı
+                        println!("========================================");
+                    }
+                }
+
+                // Döngünün hiç durmadan, sürekli bir sonraki kareyi çizmesini talep et
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            _ => (),
+        }
+    }
+    // Fare sensöründen gelen ham (raw) veriyi okuyan bölüm
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            let x_offset = delta.0 as f32 * self.mouse_sensitivity;
+            let y_offset = delta.1 as f32 * self.mouse_sensitivity;
+
+            self.yaw -= x_offset;
+            // Fareyi yukarı kaydırınca ekranın da yukarı gitmesi için eksi(-) kullanıyoruz
+            self.pitch -= y_offset;
+
+            // Boynumuz kırılmasın diye yukarı/aşağı bakış açısını sınırla
+            if self.pitch > 89.0 {
+                self.pitch = 89.0;
+            }
+            if self.pitch < -89.0 {
+                self.pitch = -89.0;
+            }
+
+            // Trigonometri büyüsü: Euler açılarını 3D yön vektörüne çeviriyoruz
+            let front = Vector3::new(
+                self.pitch.to_radians().cos() * self.yaw.to_radians().cos(),
+                self.pitch.to_radians().cos() * self.yaw.to_radians().sin(),
+                self.pitch.to_radians().sin(),
+            );
+            self.camera_front = Some(front.normalize());
+        }
+    }
+}
+
+// VULKAN'IN ALTIN KURALI: Temizliği sen yaparsın!
+// Rust'ın Drop özelliği sayesinde uygulama kapanırken Vulkan nesnelerimiz otomatik ve güvenli bir şekilde silinir.
+impl Drop for VoxelEngineApp {
+    fn drop(&mut self) {
+        self.save_world();
+        unsafe {
+            // YENİ: Swapchain'den hemen ÖNCE Image View'ları siliyoruz
+            if let Some(device) = &self.device {
+                // YENİ: Pipeline ve Layout temizliği
+                if let Some(pipeline) = &self.opaque_pipeline {
+                    device.destroy_pipeline(*pipeline, None);
+                    println!("Opaque Boru Hattı yıkıldı.");
+                }
+                if let Some(pipeline) = &self.transparent_pipeline {
+                    device.destroy_pipeline(*pipeline, None);
+                    println!("Transparent Boru Hattı yıkıldı.");
+                }
+                if let Some(layout) = &self.pipeline_layout {
+                    device.destroy_pipeline_layout(*layout, None);
+                }
+                // YENİ: VRAM'deki Vertex Buffer temizliği
+                if let Some(buffer) = self.sun_vertex_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.sun_vertex_buffer_memory {
+                    device.free_memory(memory, None);
+                }
+
+                if let Some(buffer) = self.vertex_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.vertex_buffer_memory {
+                    device.free_memory(memory, None);
+                    println!("Vertex Buffer bellekten temizlendi.");
+                }
+                if let Some(buffer) = self.index_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.index_buffer_memory {
+                    device.free_memory(memory, None);
+                    println!("Index Buffer temizlendi.");
+                }
+                // YENİ: Senkronizasyon nesneleri temizleniyor
+                if let Some(fence) = self.in_flight_fence {
+                    device.destroy_fence(fence, None);
+                }
+                if let Some(sem) = self.render_finished_semaphore {
+                    device.destroy_semaphore(sem, None);
+                }
+                if let Some(sem) = self.image_available_semaphore {
+                    device.destroy_semaphore(sem, None);
+                }
+                // YENİ: Havuz temizliği (İçindeki arabellekler otomatik silinir)
+                if let Some(command_pool) = &self.command_pool {
+                    device.destroy_command_pool(*command_pool, None);
+                    println!("Komut Havuzu bellekten temizlendi.");
+                }
+                // YENİ: Framebuffer'ları döngüyle siliyoruz
+                for &framebuffer in &self.framebuffers {
+                    device.destroy_framebuffer(framebuffer, None);
+                }
+                if !self.framebuffers.is_empty() {
+                    println!("Framebuffer'lar bellekten temizlendi.");
+                }
+                if let Some(pool) = self.descriptor_pool {
+                    device.destroy_descriptor_pool(pool, None);
+                }
+                if let Some(layout) = self.descriptor_set_layout {
+                    device.destroy_descriptor_set_layout(layout, None);
+                }
+                // Z-Buffer temizliği
+                if let Some(view) = self.depth_image_view {
+                    device.destroy_image_view(view, None);
+                }
+                if let Some(image) = self.depth_image {
+                    device.destroy_image(image, None);
+                }
+                if let Some(memory) = self.depth_image_memory {
+                    device.free_memory(memory, None);
+                }
+                if let Some(sampler) = self.texture_sampler {
+                    device.destroy_sampler(sampler, None);
+                }
+                if let Some(view) = self.texture_image_view {
+                    device.destroy_image_view(view, None);
+                }
+                if let Some(image) = self.texture_image {
+                    device.destroy_image(image, None);
+                }
+                if let Some(memory) = self.texture_image_memory {
+                    device.free_memory(memory, None);
+                }
+                for i in 0..self.uniform_buffers.len() {
+                    device.destroy_buffer(self.uniform_buffers[i], None);
+                    device.free_memory(self.uniform_buffers_memory[i], None);
+                }
+                // YENİ: Image View'lardan önce Render Pass silinir
+                if let Some(render_pass) = &self.render_pass {
+                    device.destroy_render_pass(*render_pass, None);
+                    println!("Render Pass bellekten temizlendi.");
+                }
+                for &image_view in &self.swapchain_image_views {
+                    device.destroy_image_view(image_view, None);
+                }
+                if !self.swapchain_image_views.is_empty() {
+                    println!("Image View'lar bellekten temizlendi.");
+                }
+            }
+            // YENİ: Mantıksal cihazdan önce Swapchain sökülür
+            if let (Some(swapchain_loader), Some(swapchain)) =
+                (&self.swapchain_loader, &self.swapchain)
+            {
+                swapchain_loader.destroy_swapchain(*swapchain, None);
+                println!("Swapchain bellekten temizlendi.");
+            }
+
+            if let Some(device) = &self.device {
+                device.destroy_device(None);
+                println!("Mantıksal Cihaz bellekten temizlendi.");
+            }
+
+            // YENİ: Instance'dan hemen önce Surface'ı siliyoruz
+            if let (Some(surface_loader), Some(surface)) = (&self.surface_loader, &self.surface) {
+                surface_loader.destroy_surface(*surface, None);
+                println!("Vulkan Surface köprüsü yıkıldı.");
+            }
+
+            if let Some(instance) = &self.instance {
+                instance.destroy_instance(None);
+                println!("Vulkan Instance bellekten temizlendi.");
+            }
+        }
+    }
+}

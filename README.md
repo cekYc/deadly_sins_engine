@@ -1,52 +1,56 @@
-# Deadly Sins Engine (Voxel Prototype)
+# Ceky Engine (Vulkan Voxel Engine)
 
-A Vulkan + Rust voxel engine prototype focused on chunked terrain rendering, FPS camera controls, and basic block interaction. This is a tech demo / engine prototype (not a full game).
+Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, yüksek performanslı ve modern bir Voxel oyun motorudur. 
 
-## Features
-- Vulkan rendering pipeline (swapchain, depth, descriptor sets)
-- Chunked voxel data (16x16x16 blocks per chunk)
-- Perlin-based terrain generation
-- FPS camera movement + mouse look
-- Block interaction (break/place)
-- Texture atlas sampling
-- Render radius: 7x7 chunk grid around the player (tunable in `src/main.rs`)
+## 🌟 Yeni Eklenen Özellikler
+Motorumuz basit bir prototipten, gerçek bir oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile eklenen özellikler:
 
-## Requirements
-- Rust (2024 edition)
-- Vulkan-capable GPU + drivers
-- Vulkan SDK (only required if you want to recompile shaders with `glslc`)
+- **Gelişmiş Çok Kanallı (Multi-threaded) Mimari:** Chunk üretimi ve Mesh (ağ) oluşturma işlemleri `rayon` ve `mpsc` kanalları kullanılarak arka planda asenkron olarak yapılır. Ana oyun döngüsü (Render Loop) hiçbir zaman takılmaz.
+- **Fizik ve Çarpışma Sistemi:**
+  - Karakter için AABB (Axis-Aligned Bounding Box) çarpışma testleri.
+  - Yerçekimi, zıplama ve blokların üzerinde yürüme mekanikleri.
+  - Suda yüzme (hareket yavaşlaması ve itme kuvveti).
+  - Eğilme (Sneak) mekaniği (Shift tuşuna basıldığında blok kenarlarından düşmeme).
+- **Saydamlık ve Su Sistemi:** Opaque (katı) ve Transparent (saydam) bloklar için iki ayrı Vulkan Render Pass oluşturulmuştur. Su ve Cam blokları arkasını gösterir.
+- **Dinamik Işıklandırma (Shader Bazlı):**
+  - **Gündüz/Gece Döngüsü:** Gökyüzü rengi zamanla değişir, Güneş objesi ufukta döner.
+  - **Derinlik Gölgelendirmesi:** Yerin altına veya mağaralara inildikçe ortam zifiri karanlığa bürünür.
+  - **Noktasal Işıklar:** Işık Taşı (Lightstone) gibi bloklar çevrelerine pürüzsüz (Per-Pixel) turuncu bir ışık yayar. Binlerce ışık kaynağı CPU'da optimizeli bir şekilde hesaplanıp sadece en yakın 16 tanesi GPU'ya yollanır.
+- **Nişangah ve Hedefleme:**
+  - Ortada dinamik bir nişangah (Crosshair).
+  - Bakılan bloğun (Raycasting) etrafında siyah tel kafes (Wireframe) çizimi.
+- **Noclip Modu:** Duvarların içinden geçme, serbest uçuş kamerası.
+- **Terminal Gösterge Paneli (F3 Dashboard):** Oyun oynarken arka plandaki terminalde saniyede iki kez yenilenen FPS, CPU, RAM kullanımı, aktif chunk sayısı ve kamera koordinatlarını gösteren canlı bir panel.
+- **Blok Seçimi:** Fare tekerleği (Scroll) ile 9 farklı blok arasında geçiş.
 
-## Build and Run
+## 🛠️ Sistem Gereksinimleri
+- Rust (2024 Edition)
+- Vulkan destekli bir Ekran Kartı (GPU)
+- Vulkan SDK (Sadece Shader'ları `glslc` ile yeniden derlemek isterseniz)
+
+## 🚀 Kurulum ve Çalıştırma
+Projeyi derleyip maksimum performansla çalıştırmak için:
 ```bash
-cargo run
+cargo run --release
 ```
+*(Debug modunda (`cargo run`) çok fazla arka plan işlemi çalıştığı için FPS düşük olabilir, her zaman `--release` kullanılması tavsiye edilir).*
 
-## Benchmark (local machine, release build)
-- Before optimization (3x3): ~95% GPU, 2000-3000 FPS
-- After optimization (3x3): ~60% GPU, 3200-3700 FPS
+## 🎮 Kontroller
+- **W, A, S, D:** Hareket Etme
+- **Space:** Zıplama / Suda Yükselme
+- **Sol Shift:** Eğilme (Sneak) / Aşağı İnme
+- **Sol Tık:** Blok Kırma
+- **Sağ Tık:** Blok Koyma (Fare tekerleği ile seçilen blok)
+- **Fare Tekerleği:** Envanter blok seçimi (1: Çimen, 3: Taş, 6: Su, 8: Cam, 9: Işık Taşı vb.)
+- **V Tuşu:** Noclip (Duvarlardan geçme) Modu Aç/Kapat
+- **F3 Tuşu:** Gelişmiş Metrikler ve Gösterge Panelini Aç/Kapat (Terminalde görünür)
 
-Note: Results vary by hardware, drivers, and settings.
+## 📂 Dünyayı Kaydetme
+Oyun kapatılırken (Pencere çarpısına basıldığında) dünya üzerinde yaptığınız tüm değişiklikler otomatik olarak `save_data.bin` dosyasına diske kaydedilir ve bir sonraki açılışta kalınan yerden yüklenir.
 
-## Controls
-- WASD: move
-- Space: up
-- Left Shift: down
-- Mouse: look
-- Left click: break block
-- Right click: place block
-
-## Texture Atlas
-The current atlas is `textures/block.png` and is expected to be **48x16** (3x1 tiles).
-If you change the atlas layout, update `ATLAS_COLS` and `ATLAS_ROWS` in:
-- `src/shaders/shader.vert`
-
-## Shaders
-SPIR-V binaries are committed in `src/shaders/*.spv`.
-If you edit the GLSL shader, recompile with:
+## ⚙️ Shader Güncelleme
+Eğer `src/shaders/` altındaki `.vert` veya `.frag` kodlarında değişiklik yaparsanız, bu kodları Vulkan'ın anlayacağı SPIR-V formatına derlemeniz gerekir:
 ```bash
 glslc src/shaders/shader.vert -o src/shaders/vert.spv
 glslc src/shaders/shader.frag -o src/shaders/frag.spv
 ```
-
-## Project Status
-Prototype / tech demo. Core rendering and interaction are in place; gameplay systems are not implemented.
