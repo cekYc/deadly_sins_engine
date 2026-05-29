@@ -95,7 +95,7 @@ void main() {
 
     // Derinlik Sisi (Fog)
     float depth = gl_FragCoord.z / gl_FragCoord.w; 
-    float fog_density = 0.015;
+    float fog_density = 0.010;
     float fog_factor = clamp(exp(-pow(depth * fog_density, 2.0)), 0.0, 1.0); 
     vec3 final_rgb = mix(ubo.sky_color.rgb, lit_color, fog_factor);
     
@@ -105,15 +105,4 @@ void main() {
     }
     
     outColor = vec4(final_rgb, final_alpha);
-    
-    // === 2. CROSSHAIR (NİŞANGAH) ===
-    vec2 center = ubo.screen_res.xy / 2.0;
-    float dist_x = abs(gl_FragCoord.x - center.x);
-    float dist_y = abs(gl_FragCoord.y - center.y);
-    
-    // Ekranın tam ortasına 2px kalınlığında, 16px uzunluğunda bir artı (+) çiz
-    if ((dist_x < 1.5 && dist_y < 8.0) || (dist_y < 1.5 && dist_x < 8.0)) {
-        // Sisten veya aydınlatmadan etkilenmemesi için en son saf beyaz basıyoruz
-        outColor = vec4(1.0, 1.0, 1.0, 1.0); 
-    }
 }

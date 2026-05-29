@@ -46,6 +46,7 @@ pub struct VoxelEngineApp {
     pipeline_layout: Option<vk::PipelineLayout>,
     opaque_pipeline: Option<vk::Pipeline>,
     transparent_pipeline: Option<vk::Pipeline>,
+    ui_pipeline: Option<vk::Pipeline>,
 
     // Güneş ve Zaman Sistemi
     day_time: f32,
@@ -118,6 +119,7 @@ pub struct VoxelEngineApp {
     sys: System,
     engine_vram_usage: u64,
     last_debug_update: Option<Instant>,
+    window_resized: bool,
 }
 
 impl Default for VoxelEngineApp {
@@ -139,6 +141,7 @@ impl Default for VoxelEngineApp {
             pipeline_layout: None,
             opaque_pipeline: None,
             transparent_pipeline: None,
+            ui_pipeline: None,
 
             day_time: 0.25, // Öğlen vakti başla
             sun_vertex_buffer: None,
@@ -205,6 +208,7 @@ impl Default for VoxelEngineApp {
             sys: System::new_all(),
             engine_vram_usage: 0,
             last_debug_update: None,
+            window_resized: false,
         }
     }
 }
@@ -296,9 +300,10 @@ impl VoxelEngineApp {
 
                     let block_type =
                         self.get_block_type(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
-                    // 0: Hava, Su is passable
+                    // 0: Hava, Su ve Bitkiler is passable
                     let is_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
-                    if block_type != 0 && !is_water {
+                    let is_plant = block_type >= 26 && block_type <= 32;
+                    if block_type != 0 && !is_water && !is_plant {
                         return true;
                     }
                 }
@@ -565,9 +570,173 @@ impl VoxelEngineApp {
             }
         }
     }
+
+
+    pub fn recreate_swapchain(&mut self) {
+        println!("recreate_swapchain ÇAĞRILDI!");
+        let (width, height) = {
+            let size = self.window.as_ref().unwrap().inner_size();
+            (size.width, size.height)
+        };
+
+        if width == 0 || height == 0 {
+            self.window_resized = true; // Tekrar denenmesi için işaretle
+            return;
+        }
+
+        unsafe {
+            let device = self.device.as_ref().unwrap();
+            device.device_wait_idle().unwrap();
+
+            // 1. Eski Framebuffer'ları Yok Et
+            for &framebuffer in &self.framebuffers {
+                device.destroy_framebuffer(framebuffer, None);
+            }
+            self.framebuffers.clear();
+
+            // 2. Eski Depth Buffer'ı Yok Et
+            if let Some(view) = self.depth_image_view {
+                device.destroy_image_view(view, None);
+            }
+            if let Some(image) = self.depth_image {
+                device.destroy_image(image, None);
+            }
+            if let Some(mem) = self.depth_image_memory {
+                device.free_memory(mem, None);
+            }
+
+            // 3. Eski Image View'ları Yok Et
+            for &view in &self.swapchain_image_views {
+                device.destroy_image_view(view, None);
+            }
+            self.swapchain_image_views.clear();
+
+            // 4. Yeni Swapchain Oluştur
+            let surface_loader = self.surface_loader.as_ref().unwrap();
+            let surface = self.surface.unwrap();
+            let physical_device = self.physical_device.unwrap();
+            let swapchain_loader = self.swapchain_loader.as_ref().unwrap();
+
+            let surface_capabilities = surface_loader
+                .get_physical_device_surface_capabilities(physical_device, surface)
+                .unwrap();
+            
+            let mut extent = vk::Extent2D { width, height };
+            if surface_capabilities.current_extent.width != std::u32::MAX {
+                extent = surface_capabilities.current_extent;
+            } else {
+                extent.width = extent.width.clamp(
+                    surface_capabilities.min_image_extent.width,
+                    surface_capabilities.max_image_extent.width,
+                );
+                extent.height = extent.height.clamp(
+                    surface_capabilities.min_image_extent.height,
+                    surface_capabilities.max_image_extent.height,
+                );
+            }
+
+            let min_image_count = surface_capabilities.min_image_count + 1;
+            let image_count = if surface_capabilities.max_image_count > 0 && min_image_count > surface_capabilities.max_image_count {
+                surface_capabilities.max_image_count
+            } else {
+                min_image_count
+            };
+
+            let swapchain_create_info = vk::SwapchainCreateInfoKHR::default()
+                .surface(surface)
+                .min_image_count(image_count)
+                .image_format(vk::Format::B8G8R8A8_SRGB)
+                .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+                .image_extent(extent)
+                .image_array_layers(1)
+                .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .pre_transform(surface_capabilities.current_transform)
+                .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+                .present_mode(vk::PresentModeKHR::MAILBOX)
+                .clipped(true)
+                .old_swapchain(self.swapchain.unwrap());
+
+            let new_swapchain = swapchain_loader
+                .create_swapchain(&swapchain_create_info, None)
+                .expect("Yeni Swapchain oluşturulamadı!");
+
+            swapchain_loader.destroy_swapchain(self.swapchain.unwrap(), None);
+            self.swapchain = Some(new_swapchain);
+            self.swapchain_extent = Some(extent);
+
+            self.swapchain_images = swapchain_loader.get_swapchain_images(new_swapchain).unwrap();
+            
+            for &image in &self.swapchain_images {
+                let create_info = vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::B8G8R8A8_SRGB)
+                    .components(vk::ComponentMapping {
+                        r: vk::ComponentSwizzle::IDENTITY,
+                        g: vk::ComponentSwizzle::IDENTITY,
+                        b: vk::ComponentSwizzle::IDENTITY,
+                        a: vk::ComponentSwizzle::IDENTITY,
+                    })
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    });
+
+                let image_view = device.create_image_view(&create_info, None).unwrap();
+                self.swapchain_image_views.push(image_view);
+            }
+
+            use crate::vulkan::helpers::create_image;
+            let instance = self.instance.as_ref().unwrap();
+            let depth_format = vk::Format::D32_SFLOAT;
+            let (depth_image, depth_image_memory) = create_image(
+                instance,
+                device,
+                physical_device,
+                extent.width,
+                extent.height,
+                depth_format,
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            );
+            
+            let depth_image_view_info = vk::ImageViewCreateInfo::default()
+                .image(depth_image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(depth_format)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::DEPTH,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                });
+            let depth_image_view = device.create_image_view(&depth_image_view_info, None).unwrap();
+            self.depth_image = Some(depth_image);
+            self.depth_image_memory = Some(depth_image_memory);
+            self.depth_image_view = Some(depth_image_view);
+
+            for &image_view in &self.swapchain_image_views {
+                let attachments = [image_view, depth_image_view];
+                let framebuffer_info = vk::FramebufferCreateInfo::default()
+                    .render_pass(self.render_pass.unwrap())
+                    .attachments(&attachments)
+                    .width(extent.width)
+                    .height(extent.height)
+                    .layers(1);
+
+                let framebuffer = device.create_framebuffer(&framebuffer_info, None).unwrap();
+                self.framebuffers.push(framebuffer);
+            }
+        }
+    }
+
 }
 
-impl ApplicationHandler for VoxelEngineApp {
+    impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
@@ -1022,25 +1191,13 @@ impl ApplicationHandler for VoxelEngineApp {
                 .primitive_restart_enable(false);
 
             // 4. Viewport (Kamera) ve Scissor (Kırpma Alanı)
-            let viewport = vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: extent.width as f32,
-                height: extent.height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            };
-            let viewports = [viewport];
-
-            let scissor = vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent,
-            };
-            let scissors = [scissor];
-
             let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-                .viewports(&viewports)
-                .scissors(&scissors);
+                .viewport_count(1)
+                .scissor_count(1);
+            
+            let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            let dynamic_state_info = vk::PipelineDynamicStateCreateInfo::default()
+                .dynamic_states(&dynamic_states);
 
             // 5. Rasterizer: Çizilen o 3D uzaydaki sınırların içini piksellerle nasıl dolduracağız?
             let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
@@ -1096,6 +1253,7 @@ impl ApplicationHandler for VoxelEngineApp {
                 .multisample_state(&multisampling)
                 .color_blend_state(&color_blending)
                 .depth_stencil_state(&depth_stencil)
+                .dynamic_state(&dynamic_state_info)
                 .layout(pipeline_layout)
                 .render_pass(render_pass)
                 .subpass(0);
@@ -1133,6 +1291,7 @@ impl ApplicationHandler for VoxelEngineApp {
                 .multisample_state(&multisampling)
                 .color_blend_state(&transparent_color_blending)
                 .depth_stencil_state(&transparent_depth)
+                .dynamic_state(&dynamic_state_info)
                 .layout(pipeline_layout)
                 .render_pass(render_pass)
                 .subpass(0);
@@ -1148,11 +1307,44 @@ impl ApplicationHandler for VoxelEngineApp {
             };
             let transparent_pipeline = transparent_pipelines[0];
 
+            // === UI PIPELINE OLUŞTURMA ===
+            let ui_vert_code = include_bytes!("shaders/ui_vert.spv");
+            let ui_frag_code = include_bytes!("shaders/ui_frag.spv");
+            let ui_vert_module = create_shader_module(&device, ui_vert_code);
+            let ui_frag_module = create_shader_module(&device, ui_frag_code);
+            let ui_vert_stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(ui_vert_module).name(&main_function_name);
+            let ui_frag_stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(ui_frag_module).name(&main_function_name);
+            let ui_shader_stages = [ui_vert_stage, ui_frag_stage];
+            let empty_vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+            
+            let mut ui_depth = depth_stencil;
+            ui_depth.depth_test_enable = vk::FALSE;
+            ui_depth.depth_write_enable = vk::FALSE;
+            
+            let ui_pipeline_info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&ui_shader_stages)
+                .vertex_input_state(&empty_vertex_input)
+                .input_assembly_state(&input_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&rasterizer)
+                .multisample_state(&multisampling)
+                .color_blend_state(&transparent_color_blending)
+                .depth_stencil_state(&ui_depth)
+                .dynamic_state(&dynamic_state_info)
+                .layout(pipeline_layout)
+                .render_pass(render_pass)
+                .subpass(0);
+                
+            let ui_pipelines = unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[ui_pipeline_info], None).expect("UI Pipeline oluşturulamadı!") };
+            let ui_pipeline = ui_pipelines[0];
+
             // ÇOK KRİTİK: Pipeline yaratıldıktan sonra, makine kodları doğrudan Pipeline'ın
             // içine kopyalanır. Artık geçici Shader Modüllerine ihtiyacımız yok, çöpe atıyoruz!
             unsafe {
                 device.destroy_shader_module(vert_shader_module, None);
                 device.destroy_shader_module(frag_shader_module, None);
+                device.destroy_shader_module(ui_vert_module, None);
+                device.destroy_shader_module(ui_frag_module, None);
             }
 
             println!(
@@ -1607,6 +1799,7 @@ impl ApplicationHandler for VoxelEngineApp {
             self.pipeline_layout = Some(pipeline_layout);
             self.opaque_pipeline = Some(opaque_pipeline);
             self.transparent_pipeline = Some(transparent_pipeline);
+            self.ui_pipeline = Some(ui_pipeline);
             self.swapchain_extent = Some(extent);
             self.image_available_semaphore = Some(image_available_semaphore);
             self.render_finished_semaphore = Some(render_finished_semaphore);
@@ -1638,6 +1831,11 @@ impl ApplicationHandler for VoxelEngineApp {
                 println!("Motor kapatılıyor...");
                 event_loop.exit();
             }
+            
+            // Pencere Boyutlandırma
+            WindowEvent::Resized(_) => {
+                self.window_resized = true;
+            }
 
             // 2. Klavye Girdileri (WASD vb.)
             WindowEvent::KeyboardInput {
@@ -1667,13 +1865,13 @@ impl ApplicationHandler for VoxelEngineApp {
                 if let winit::event::MouseScrollDelta::LineDelta(_x, y) = delta {
                     if y > 0.0 {
                         self.selected_block += 1;
-                        if self.selected_block > 9 {
+                        if self.selected_block > 39 {
                             self.selected_block = 1;
                         }
                     } else if y < 0.0 {
                         self.selected_block -= 1;
                         if self.selected_block < 1 {
-                            self.selected_block = 9;
+                            self.selected_block = 39;
                         }
                     }
 
@@ -1900,21 +2098,38 @@ impl ApplicationHandler for VoxelEngineApp {
                     let image_available_sem = self.image_available_semaphore.unwrap();
                     let render_finished_sem = self.render_finished_semaphore.unwrap();
 
-                    // 1. İşlemciyi bekleterek önceki karenin GPU tarafından çizilmesinin bitmesini sağlıyoruz
                     device
                         .wait_for_fences(&[in_flight_fence], true, std::u64::MAX)
                         .unwrap();
-                    device.reset_fences(&[in_flight_fence]).unwrap(); // Kırmızı ışık yaktık
 
                     // 2. Swapchain'den sıradaki boş tuvalin (Image) indeksini istiyoruz
-                    let (image_index, _is_suboptimal) = swapchain_loader
+                    let acquire_result = swapchain_loader
                         .acquire_next_image(
                             swapchain,
                             std::u64::MAX,
                             image_available_sem,
                             vk::Fence::null(),
-                        )
-                        .unwrap();
+                        );
+
+                    let (image_index, is_suboptimal) = match acquire_result {
+                        Ok(result) => result,
+                        Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                            println!("RedrawRequested: Swapchain güncel değil, yeniden oluşturuluyor.");
+                            self.recreate_swapchain();
+                            if let Some(window) = &self.window { window.request_redraw(); }
+                            return;
+                        }
+                        Err(e) => panic!("Swapchain acquire failed: {:?}", e),
+                    };
+
+                    if self.window_resized {
+                        self.window_resized = false;
+                        self.recreate_swapchain();
+                        if let Some(window) = &self.window { window.request_redraw(); }
+                        return;
+                    }
+                    
+                    device.reset_fences(&[in_flight_fence]).unwrap(); // YENİ YERİ: Early return'lerden sonra!
 
                     // === FPS KAMERA FİZİĞİ VE MATRİSLER ===
 
@@ -2190,8 +2405,8 @@ impl ApplicationHandler for VoxelEngineApp {
                         self.current_chunk = player_chunk;
                         self.mesh_dirty = true;
 
-                        let retention_radius_h = 6; // Yatay tutma yarıçapı
-                        let retention_radius_v = 6; // Dikey tutma yarıçapı
+                        let retention_radius_h = 8; // Yatay tutma yarıçapı
+                        let retention_radius_v = 8; // Dikey tutma yarıçapı
                         self.mesh_cache.retain(|&(cx, cy, cz), _| {
                             (cx - player_chunk_x).abs() <= retention_radius_h
                                 && (cy - player_chunk_y).abs() <= retention_radius_h
@@ -2214,8 +2429,8 @@ impl ApplicationHandler for VoxelEngineApp {
 
                     // Mesafe-bazlı öncelikli spawn: Oyuncuya yakın chunk'lar önce üretilir
                     let mut spawn_targets: Vec<(i32, i32, i32)> = Vec::new();
-                    for dy in -4..=4 {
-                        for dx in -4..=4 {
+                    for dy in -6..=6 {
+                        for dx in -6..=6 {
                             let target_x = player_chunk_x + dx;
                             let target_y = player_chunk_y + dy;
                             for target_z in -8..=23 {
@@ -2259,8 +2474,8 @@ impl ApplicationHandler for VoxelEngineApp {
                     let mesh_z_min = (clamped_chunk_z - 4).max(-8);
                     let mesh_z_max = (clamped_chunk_z + 4).min(23);
 
-                    for dy in -4..=4 {
-                        for dx in -4..=4 {
+                    for dy in -6..=6 {
+                        for dx in -6..=6 {
                             let target_x = player_chunk_x + dx;
                             let target_y = player_chunk_y + dy;
 
@@ -2373,8 +2588,8 @@ impl ApplicationHandler for VoxelEngineApp {
                         combined_opaque_indices.reserve(expected_verts * 3);
                         combined_transparent_indices.reserve(expected_verts);
 
-                        for dy in -4..=4 {
-                            for dx in -4..=4 {
+                        for dy in -6..=6 {
+                            for dx in -6..=6 {
                                 let target_x = player_chunk_x + dx;
                                 let target_y = player_chunk_y + dy;
                                 for target_z in mesh_z_min..=mesh_z_max {
@@ -2604,7 +2819,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         screen_res: cgmath::Vector4::new(
                             current_extent.width as f32,
                             current_extent.height as f32,
-                            0.0,
+                            self.selected_block as f32,
                             0.0,
                         ),
                         hit_block,
@@ -2737,6 +2952,23 @@ impl ApplicationHandler for VoxelEngineApp {
                         vk::SubpassContents::INLINE,
                     );
 
+                    // YENİ: Dinamik Viewport ve Scissor Ayarla
+                    let viewport = vk::Viewport {
+                        x: 0.0,
+                        y: 0.0,
+                        width: current_extent.width as f32,
+                        height: current_extent.height as f32,
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                    };
+                    device.cmd_set_viewport(command_buffer, 0, &[viewport]);
+
+                    let scissor = vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent: current_extent,
+                    };
+                    device.cmd_set_scissor(command_buffer, 0, &[scissor]);
+
                     // 5. BORU HATTINI VE BUFFER'LARI BAĞLA
 
                     device.cmd_bind_vertex_buffers(
@@ -2811,6 +3043,14 @@ impl ApplicationHandler for VoxelEngineApp {
                     );
                     device.cmd_draw(command_buffer, 6, 1, 0, 0);
 
+                    // 4. UI PASS (Envanter ve Crosshair)
+                    device.cmd_bind_pipeline(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.ui_pipeline.unwrap(),
+                    );
+                    device.cmd_draw(command_buffer, 3, 1, 0, 0); // 3 vertex (Tam ekran üçgeni)
+
                     // 6. Kaydı Bitir
                     device.cmd_end_render_pass(command_buffer);
                     device.end_command_buffer(command_buffer).unwrap();
@@ -2835,9 +3075,22 @@ impl ApplicationHandler for VoxelEngineApp {
                         .swapchains(std::slice::from_ref(&swapchain))
                         .image_indices(std::slice::from_ref(&image_index));
 
-                    swapchain_loader
-                        .queue_present(graphics_queue, &present_info)
-                        .unwrap();
+                    let present_result = swapchain_loader
+                        .queue_present(graphics_queue, &present_info);
+                        
+                    match present_result {
+                        Ok(_is_suboptimal) => {
+                            if self.window_resized {
+                                self.window_resized = false;
+                                self.recreate_swapchain();
+                            }
+                        }
+                        Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                            self.window_resized = false;
+                            self.recreate_swapchain();
+                        }
+                        Err(e) => panic!("Queue present failed: {:?}", e),
+                    }
                 }
 
                 // === CANLI DASHBOARD (F3 EKRANI) ===
@@ -2858,7 +3111,17 @@ impl ApplicationHandler for VoxelEngineApp {
                         let block_name = match self.selected_block {
                             1 => "Çimen", 2 => "Toprak", 3 => "Taş", 4 => "Kütük",
                             5 => "Kum", 6 => "Su", 7 => "Yaprak", 8 => "Cam",
-                            9 => "Işık Taşı", _ => "Bilinmeyen",
+                            9 => "Işık Taşı",
+                            10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireçtaşı",
+                            14 => "Kar", 15 => "Buz", 16 => "Kömür Cevheri", 17 => "Bakır Cevheri",
+                            18 => "Demir Cevheri", 19 => "Obsidyen", 20 => "Kerpiç Tuğla",
+                            21 => "Kırık Taş", 22 => "Yontulmuş Taş", 23 => "Meşe Kalas",
+                            24 => "Çam Kalas", 25 => "Huş Kalas", 26 => "Uzun Çimen",
+                            27 => "Eğrelti Otu", 28 => "Çalı", 29 => "Meyve Çalısı",
+                            30 => "Kırmızı Mantar", 31 => "Kahverengi Mantar", 32 => "Sazlık",
+                            33 => "Çam Kütük", 34 => "Huş Kütük", 35 => "Saman Balyası",
+                            36 => "Kamp Ateşi", 37 => "Kil Fırın", 38 => "Kurutma Askısı",
+                            39 => "Sandık", _ => "Bilinmeyen",
                         };
 
                         println!("\x1B[2J\x1B[1;1H"); // Terminali Temizle
