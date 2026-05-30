@@ -15,7 +15,7 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 hit_block;
     vec4 sky_color;
     vec4 sun_intensity;
-    vec4 point_lights[16];
+    vec4 inventory_slots[10]; // point_lights removed
 } ubo;
 
 void main() {
@@ -35,29 +35,11 @@ void main() {
 
     vec3 lit_color = color.rgb * fragLight;
     
-    // Gündüz/Gece aydınlatması (Sun Light)
-    // ubo.sky_color.a değerini "Gökyüzüne açık mı?" (1.0 = açık, 0.0 = kapalı) olarak kullanabiliriz.
-    // Şimdilik sadece sun_intensity kullanıyoruz.
-    vec3 ambient = lit_color * ubo.sun_intensity.x * 0.1; // %10 her zaman var olan ortam ışığı
+    // Gündüz/Gece aydınlatması
+    vec3 ambient = lit_color * ubo.sun_intensity.x * 0.1;
     lit_color = (lit_color * ubo.sun_intensity.x) * fragLight;
 
-    // Noktasal Işıklar (Meşale, Işık Taşı)
-    vec3 point_light_contribution = vec3(0.0);
-    for(int i = 0; i < 16; i++) {
-        if (ubo.point_lights[i].w > 0.0) {
-            float dist = distance(fragWorldPos, ubo.point_lights[i].xyz);
-            if (dist < 15.0) {
-                // Uzaklığa göre azalan ışık (Mesafe karesi ile ters orantılı veya doğrusal)
-                float attenuation = 1.0 - (dist / 15.0);
-                attenuation = max(0.0, attenuation * attenuation); // Daha yumuşak düşüş
-                // Işığı dokunun rengiyle çarparak sıcak bir parlama elde et
-                vec3 light_color = vec3(1.0, 0.8, 0.4) * attenuation * ubo.point_lights[i].w * 1.5;
-                point_light_contribution += color.rgb * light_color;
-            }
-        }
-    }
-    
-    lit_color = min(lit_color + ambient + point_light_contribution, vec3(1.0));
+    lit_color = min(lit_color + ambient, vec3(1.0));
 
     // Işık Taşı (Emissive Block) - texture id 10
     if (tex_id >= 9.9 && tex_id <= 10.1) {

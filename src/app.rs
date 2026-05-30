@@ -2,7 +2,6 @@ use ash::vk;
 use cgmath::InnerSpace; // Vektörleri normalize etmek için gerekli
 use cgmath::{Matrix4, Point3, Vector3};
 use noise::NoiseFn;
-use sysinfo::System;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -12,6 +11,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant}; // Dönüş hızı için zaman tutucu
+use sysinfo::System;
 use winit::event::DeviceEvent; // Saf fare girdisi için!
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::{
@@ -21,6 +21,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+use crate::vulkan::allocator::{ChunkAllocation, MegabufferAllocator};
 use crate::vulkan::helpers::{
     copy_buffer_to_image, create_buffer, create_image, create_shader_module,
     transition_image_layout,
@@ -28,6 +29,84 @@ use crate::vulkan::helpers::{
 use crate::vulkan::types::{UniformBufferObject, Vertex};
 use crate::world::mesh::{ChunkMesh, worker_build_chunk_mesh};
 use crate::world::terrain::worker_generate_chunk;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ItemStack {
+    pub block_id: u32,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Inventory {
+    pub slots: [Option<ItemStack>; 10],
+    pub selected_slot: usize,
+}
+
+impl Inventory {
+    pub fn new() -> Self {
+        Self {
+            slots: [None; 10],
+            selected_slot: 0,
+        }
+    }
+
+    pub fn get_selected_block_id(&self) -> u32 {
+        if let Some(item) = self.slots[self.selected_slot] {
+            item.block_id
+        } else {
+            0
+        }
+    }
+
+    pub fn add_item(&mut self, block_id: u32, count: u32) {
+        if block_id == 0 { return; }
+        
+        let mut remaining = count;
+        
+        // 1. Önce var olan aynı block_id'li ve dolmamış slotlara ekle
+        for slot in self.slots.iter_mut() {
+            if let Some(item) = slot {
+                if item.block_id == block_id && item.count < 128 {
+                    let space = 128 - item.count;
+                    if remaining <= space {
+                        item.count += remaining;
+                        return;
+                    } else {
+                        item.count = 128;
+                        remaining -= space;
+                    }
+                }
+            }
+        }
+        
+        // 2. Eğer hala kalan varsa, boş slotlara yeni yığın olarak ekle
+        for slot in self.slots.iter_mut() {
+            if slot.is_none() {
+                if remaining <= 128 {
+                    *slot = Some(ItemStack { block_id, count: remaining });
+                    return;
+                } else {
+                    *slot = Some(ItemStack { block_id, count: 128 });
+                    remaining -= 128;
+                }
+            }
+        }
+    }
+
+    pub fn consume_selected(&mut self) -> bool {
+        if let Some(mut item) = self.slots[self.selected_slot] {
+            item.count -= 1;
+            if item.count == 0 {
+                self.slots[self.selected_slot] = None;
+            } else {
+                self.slots[self.selected_slot] = Some(item);
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
 
 pub struct VoxelEngineApp {
     window: Option<Window>,
@@ -60,10 +139,17 @@ pub struct VoxelEngineApp {
     image_available_semaphore: Option<vk::Semaphore>,
     render_finished_semaphore: Option<vk::Semaphore>,
     in_flight_fence: Option<vk::Fence>,
-    vertex_buffer: Option<vk::Buffer>,
-    vertex_buffer_memory: Option<vk::DeviceMemory>,
-    index_buffer: Option<vk::Buffer>,
-    index_buffer_memory: Option<vk::DeviceMemory>,
+    vertex_megabuffer: Option<vk::Buffer>,
+    vertex_megabuffer_memory: Option<vk::DeviceMemory>,
+    index_megabuffer: Option<vk::Buffer>,
+    index_megabuffer_memory: Option<vk::DeviceMemory>,
+    indirect_buffer_opaque: Option<vk::Buffer>,
+    indirect_buffer_opaque_memory: Option<vk::DeviceMemory>,
+    indirect_buffer_transparent: Option<vk::Buffer>,
+    indirect_buffer_transparent_memory: Option<vk::DeviceMemory>,
+    chunk_allocations: HashMap<(i32, i32, i32), ChunkAllocation>,
+    vertex_allocator: Option<MegabufferAllocator>,
+    index_allocator: Option<MegabufferAllocator>,
     uniform_buffers: Vec<vk::Buffer>,
     uniform_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_set_layout: Option<vk::DescriptorSetLayout>,
@@ -79,6 +165,7 @@ pub struct VoxelEngineApp {
     texture_sampler: Option<vk::Sampler>,
     // YENİ: FPS Kamera Sistemleri
     camera_pos: Option<Point3<f32>>,
+    prev_camera_pos: Option<Point3<f32>>,
     camera_front: Option<Vector3<f32>>,
     camera_up: Option<Vector3<f32>>,
     yaw: f32,
@@ -94,22 +181,22 @@ pub struct VoxelEngineApp {
     urgent_upload_chunks: HashSet<(i32, i32, i32)>,
     cached_opaque_index_count: u32,
     cached_transparent_index_count: u32,
-    chunk_cache: HashMap<(i32, i32, i32), [u32; 1024]>,
-    current_chunk_data: [u32; 1024],
+    chunk_cache: HashMap<(i32, i32, i32), [u16; 4096]>,
+    current_chunk_data: [u16; 4096],
     current_chunk: (i32, i32, i32),
     mesh_cache: HashMap<(i32, i32, i32), ChunkMesh>,
     player_velocity: Vector3<f32>,
     is_grounded: bool,
-    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u32; 1024])>>,
-    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u32; 1024])>>,
+    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u16; 4096])>>,
+    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u16; 4096])>>,
     generating_chunks: HashSet<(i32, i32, i32)>,
     mesh_receiver: Option<mpsc::Receiver<((i32, i32, i32), ChunkMesh)>>,
     mesh_sender: Option<mpsc::Sender<((i32, i32, i32), ChunkMesh)>>,
     generating_meshes: HashSet<(i32, i32, i32)>,
     block_update_queue: VecDeque<(i32, i32, i32)>,
     last_tick_time: Option<Instant>,
-    selected_block: u32,
-    
+    inventory: Inventory,
+
     // Noktasal Işık Kaynakları (Meşale, Işık Taşı vb.)
     light_sources: HashSet<(i32, i32, i32)>,
 
@@ -120,6 +207,7 @@ pub struct VoxelEngineApp {
     engine_vram_usage: u64,
     last_debug_update: Option<Instant>,
     window_resized: bool,
+    physics_accumulator: f32,
 }
 
 impl Default for VoxelEngineApp {
@@ -154,10 +242,17 @@ impl Default for VoxelEngineApp {
             image_available_semaphore: None,
             render_finished_semaphore: None,
             in_flight_fence: None,
-            vertex_buffer: None,
-            vertex_buffer_memory: None,
-            index_buffer: None,
-            index_buffer_memory: None,
+            vertex_megabuffer: None,
+            vertex_megabuffer_memory: None,
+            index_megabuffer: None,
+            index_megabuffer_memory: None,
+            indirect_buffer_opaque: None,
+            indirect_buffer_opaque_memory: None,
+            indirect_buffer_transparent: None,
+            indirect_buffer_transparent_memory: None,
+            chunk_allocations: HashMap::new(),
+            vertex_allocator: None,
+            index_allocator: None,
             uniform_buffers: Vec::new(),
             uniform_buffers_memory: Vec::new(),
             descriptor_set_layout: None,
@@ -172,6 +267,7 @@ impl Default for VoxelEngineApp {
             texture_image_view: None,
             texture_sampler: None,
             camera_pos: None,
+            prev_camera_pos: None,
             camera_front: None,
             camera_up: None,
             yaw: 0.0,
@@ -188,7 +284,7 @@ impl Default for VoxelEngineApp {
             cached_opaque_index_count: 0,
             cached_transparent_index_count: 0,
             chunk_cache: HashMap::new(),
-            current_chunk_data: [0; 1024],
+            current_chunk_data: [0u16; 4096],
             current_chunk: (0, 0, 0),
             mesh_cache: HashMap::new(),
             player_velocity: Vector3::new(0.0, 0.0, 0.0),
@@ -201,7 +297,7 @@ impl Default for VoxelEngineApp {
             generating_meshes: HashSet::new(),
             block_update_queue: VecDeque::new(),
             last_tick_time: None,
-            selected_block: 2, // Varsayılan: Toprak (Dirt)
+            inventory: Inventory::new(), // Varsayılan: Toprak (Dirt)
             light_sources: HashSet::new(),
             is_noclip: false,
             show_debug_menu: false,
@@ -209,6 +305,7 @@ impl Default for VoxelEngineApp {
             engine_vram_usage: 0,
             last_debug_update: None,
             window_resized: false,
+            physics_accumulator: 0.0,
         }
     }
 }
@@ -226,9 +323,9 @@ impl VoxelEngineApp {
                 file.write_all(&cy.to_le_bytes()).unwrap();
                 file.write_all(&cz.to_le_bytes()).unwrap();
 
-                // 1024 adet u32'yi (4096 Bayt) doğrudan RAM'den diske dök (Sıfır kopyalama, Max hız!)
+                // 4096 adet u16'yı (8192 Bayt) doğrudan RAM'den diske dök (Sıfır kopyalama, Max hız!)
                 let data_bytes: &[u8] = unsafe {
-                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4)
+                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2)
                 };
                 file.write_all(data_bytes).unwrap();
             }
@@ -248,7 +345,7 @@ impl VoxelEngineApp {
             let mut buffer = Vec::new();
             file.read_to_end(&mut buffer).unwrap();
 
-            let chunk_size = 4 + 4 + 4 + 4096; // X + Y + Z Veri
+            let chunk_size = 4 + 4 + 4 + 8192; // X + Y + Z Veri
             let mut offset = 0;
 
             while offset + chunk_size <= buffer.len() {
@@ -256,15 +353,15 @@ impl VoxelEngineApp {
                 let cy = i32::from_le_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
                 let cz = i32::from_le_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
 
-                let mut data = [0u32; 1024];
+                let mut data = [0u16; 4096];
                 let data_bytes = &buffer[offset + 12..offset + chunk_size];
 
-                // Diskteki baytları doğrudan u32 dizimize (RAM'e) yapıştırıyoruz
+                // Diskteki baytları doğrudan u16 dizimize (RAM'e) yapıştırıyoruz
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data_bytes.as_ptr(),
                         data.as_mut_ptr() as *mut u8,
-                        4096,
+                        8192,
                     );
                 }
 
@@ -277,6 +374,90 @@ impl VoxelEngineApp {
             );
         } else {
             println!("🌱 Kayıtlı dünya yok, sıfırdan oluşturulacak.");
+        }
+        
+        // Işık Taşı Hilesi (Slot 1'e 64 adet Işık Taşı ver)
+        self.inventory.slots[1] = Some(ItemStack { block_id: 9, count: 64 });
+        
+        // Başlangıç Güneş Işığı (Sadece Yüzey)
+        self.initialize_sunlight();
+    }
+
+    fn initialize_sunlight(&mut self) {
+        println!("🌞 Güneş ışıkları başlatılıyor...");
+        let mut columns = std::collections::HashSet::new();
+        for &(cx, cy, _) in self.chunk_cache.keys() {
+            columns.insert((cx, cy));
+        }
+
+        let mut queue = std::collections::VecDeque::new();
+
+        for &(cx, cy) in &columns {
+            for lx in 0..16 {
+                for ly in 0..16 {
+                    let world_x = cx * 16 + lx;
+                    let world_y = cy * 16 + ly;
+                    let mut hit_opaque = false;
+                    
+                    // Z'yi yukarıdan aşağıya tara
+                    for world_z in (-128i32..384i32).rev() {
+                        let chunk_z = world_z.div_euclid(16);
+                        let local_z = world_z.rem_euclid(16);
+                        
+                        if let Some(data) = self.chunk_cache.get_mut(&(cx, cy, chunk_z)) {
+                            let idx = (local_z * 256) + (ly * 16) + lx;
+                            let b = data[idx as usize] & 0xFF;
+                            let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                            
+                            if is_transparent && !hit_opaque {
+                                data[idx as usize] = (data[idx as usize] & 0xF0FF) | (15 << 8);
+                                queue.push_back((world_x, world_y, world_z, 15));
+                            } else {
+                                hit_opaque = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        // Yatay yayılım (Sadece 1 adım BFS ile tünel ağızlarını hafif aydınlat)
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0)]; // Sadece yatay
+        while let Some((x, y, z, light)) = queue.pop_front() {
+            if light <= 14 { continue; } // Sadece çok hızlı, 1 birimlik sızma yapalım şimdilik
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                let n_light = self.get_sunlight(nx, ny, nz);
+                if n_light < light - 1 {
+                    let b = self.get_block_at(nx, ny, nz);
+                    let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                    if is_transparent {
+                        self.set_sunlight(nx, ny, nz, light - 1);
+                    }
+                }
+            }
+        }
+        println!("🌞 Güneş ışıkları tamamlandı.");
+    }
+    // Mesh kaldırırken aynı zamanda Megabuffer'daki yerini de serbest bırakmalıyız
+    fn remove_mesh(&mut self, coords: (i32, i32, i32)) {
+        self.mesh_cache.remove(&coords);
+        if let Some(alloc) = self.chunk_allocations.remove(&coords) {
+            if let Some(va) = &mut self.vertex_allocator {
+                va.free(
+                    alloc.vertex_offset as u32 * std::mem::size_of::<Vertex>() as u32,
+                    alloc.vertex_size_bytes,
+                );
+            }
+            if let Some(ia) = &mut self.index_allocator {
+                // Index allocator operates on bytes
+                ia.free(
+                    alloc.index_offset as u32 * std::mem::size_of::<u32>() as u32,
+                    alloc.index_size_bytes,
+                );
+            }
         }
     }
     // impl VoxelEngineApp içindeki fonksiyonlar:
@@ -401,10 +582,279 @@ impl VoxelEngineApp {
         }
 
         if let Some(data) = self.chunk_cache.get(&(target_cx, target_cy, target_cz)) {
-            let idx = (lz * 256) + (ly * 16) + lx;
-            (data[(idx / 4) as usize] >> ((idx % 4) * 8)) & 0xFF
+            let block_index = (lz * 256) + (ly * 16) + lx;
+            (data[block_index as usize] & 0xFF) as u32
         } else {
             0
+        }
+    }
+
+    pub fn get_block_from_cache(&self, target_cx: i32, target_cy: i32, target_cz: i32, local_x: i32, local_y: i32, local_z: i32) -> u32 {
+        if let Some(data) = self.chunk_cache.get(&(target_cx, target_cy, target_cz)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            (data[block_index as usize] & 0xFF) as u32
+        } else {
+            0
+        }
+    }
+
+    pub fn get_torchlight(&self, world_x: i32, world_y: i32, world_z: i32) -> u8 {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            ((data[block_index as usize] >> 12) & 0xF) as u8
+        } else {
+            0
+        }
+    }
+
+    pub fn set_torchlight(&mut self, world_x: i32, world_y: i32, world_z: i32, light: u8) {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFF) | ((light as u16 & 0xF) << 12);
+        }
+    }
+
+    pub fn get_sunlight(&self, world_x: i32, world_y: i32, world_z: i32) -> u8 {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            ((data[block_index as usize] >> 8) & 0xF) as u8
+        } else {
+            0
+        }
+    }
+
+    pub fn get_block_at(&self, world_x: i32, world_y: i32, world_z: i32) -> u32 {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            (data[block_index as usize] & 0xFF) as u32
+        } else {
+            0
+        }
+    }
+
+    pub fn set_sunlight(&mut self, world_x: i32, world_y: i32, world_z: i32, light: u8) {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xF0FF) | ((light as u16 & 0xF) << 8);
+        }
+    }
+
+    pub fn set_block_at(&mut self, world_x: i32, world_y: i32, world_z: i32, block_id: u32) {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            
+            // Mevcut veriyi temizle (sadece ID kısmını 0-255) ve yeni ID'yi ekle
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00) | (block_id as u16 & 0xFF);
+            
+            // Mesh'in yeniden örülmesi için işarete al
+            self.invalidate_mesh_cache_for_block(
+                chunk_x, chunk_y, chunk_z,
+                local_x, local_y, local_z
+            );
+            self.mesh_dirty = true;
+        }
+    }
+
+    pub fn propagate_torchlight(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_light: u8) {
+        let mut queue = std::collections::VecDeque::new();
+        self.set_torchlight(start_x, start_y, start_z, initial_light);
+        queue.push_back((start_x, start_y, start_z, initial_light));
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, light)) = queue.pop_front() {
+            if light <= 1 { continue; }
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                
+                let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
+                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
+                
+                if is_transparent {
+                    let mut drop = 1;
+                    if block_id == 6 { drop = 2; } // Su
+                    
+                    if light > drop {
+                        let new_light = light - drop;
+                        let current_light = self.get_torchlight(nx, ny, nz);
+                        if new_light > current_light {
+                            self.set_torchlight(nx, ny, nz, new_light);
+                            queue.push_back((nx, ny, nz, new_light));
+                            
+                            self.invalidate_mesh_cache_for_block(
+                                nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
+                                nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
+                            );
+                            self.mesh_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_torchlight(&mut self, start_x: i32, start_y: i32, start_z: i32) {
+        let mut queue = std::collections::VecDeque::new();
+        let mut refill_queue = std::collections::VecDeque::new();
+        
+        let val = self.get_torchlight(start_x, start_y, start_z);
+        queue.push_back((start_x, start_y, start_z, val));
+        self.set_torchlight(start_x, start_y, start_z, 0);
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, light)) = queue.pop_front() {
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                let neighbor_light = self.get_torchlight(nx, ny, nz);
+                
+                if neighbor_light != 0 && neighbor_light < light {
+                    self.set_torchlight(nx, ny, nz, 0);
+                    queue.push_back((nx, ny, nz, neighbor_light));
+                    self.invalidate_mesh_cache_for_block(
+                        nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
+                        nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
+                    );
+                    self.mesh_dirty = true;
+                } else if neighbor_light >= light {
+                    refill_queue.push_back((nx, ny, nz, neighbor_light));
+                }
+            }
+        }
+        
+        while let Some((x, y, z, light)) = refill_queue.pop_front() {
+            self.propagate_torchlight(x, y, z, light);
+        }
+    }
+
+    pub fn propagate_sunlight(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_light: u8) {
+        let mut queue = std::collections::VecDeque::new();
+        self.set_sunlight(start_x, start_y, start_z, initial_light);
+        queue.push_back((start_x, start_y, start_z, initial_light));
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, light)) = queue.pop_front() {
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                
+                let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
+                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
+                
+                if is_transparent {
+                    let mut drop = 1;
+                    if block_id == 6 { drop = 2; } // Su
+                    // Sunlight going straight down stays at 15
+                    if dz == -1 && light == 15 && block_id == 0 {
+                        drop = 0;
+                    }
+                    
+                    if light > drop {
+                        let new_light = light - drop;
+                        let current_light = self.get_sunlight(nx, ny, nz);
+                        if new_light > current_light {
+                            self.set_sunlight(nx, ny, nz, new_light);
+                            queue.push_back((nx, ny, nz, new_light));
+                            
+                            self.invalidate_mesh_cache_for_block(
+                                nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
+                                nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
+                            );
+                            self.mesh_dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_sunlight(&mut self, start_x: i32, start_y: i32, start_z: i32) {
+        let mut queue = std::collections::VecDeque::new();
+        let mut refill_queue = std::collections::VecDeque::new();
+        
+        let val = self.get_sunlight(start_x, start_y, start_z);
+        queue.push_back((start_x, start_y, start_z, val));
+        self.set_sunlight(start_x, start_y, start_z, 0);
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, light)) = queue.pop_front() {
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                let neighbor_light = self.get_sunlight(nx, ny, nz);
+                
+                let mut drop = 1;
+                if dz == -1 && light == 15 { drop = 0; } // Downward sunlight logic for removal? Actually, removal is standard BFS.
+                
+                if neighbor_light != 0 && (neighbor_light < light || (drop == 0 && neighbor_light == 15)) {
+                    self.set_sunlight(nx, ny, nz, 0);
+                    queue.push_back((nx, ny, nz, neighbor_light));
+                    
+                    self.invalidate_mesh_cache_for_block(
+                        nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
+                        nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
+                    );
+                    self.mesh_dirty = true;
+                } else if neighbor_light >= light {
+                    refill_queue.push_back((nx, ny, nz, neighbor_light));
+                }
+            }
+        }
+        
+        while let Some((x, y, z, light)) = refill_queue.pop_front() {
+            self.propagate_sunlight(x, y, z, light);
         }
     }
 
@@ -437,13 +887,10 @@ impl VoxelEngineApp {
         let local_z = z.rem_euclid(16);
 
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
-            let idx = (local_z * 256) + (local_y * 16) + local_x;
-            let array_idx = (idx / 4) as usize;
-            let byte_shift = (idx % 4) * 8;
-
-            chunk_data[array_idx] &= !(0xFF << byte_shift);
-            chunk_data[array_idx] |= block_type << byte_shift;
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
             
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00) | (block_type as u16 & 0xFF);
+
             if block_type == 9 {
                 self.light_sources.insert((x, y, z));
             } else {
@@ -571,6 +1018,209 @@ impl VoxelEngineApp {
         }
     }
 
+    fn update_physics(&mut self, delta_time: f32) {
+        self.prev_camera_pos = self.camera_pos;
+        let mut cam_pos = self.camera_pos.unwrap();
+        let cam_front = self.camera_front.unwrap();
+        let cam_up = self.camera_up.unwrap();
+
+        // 1. Girdi Hesaplama (Klavyeden gelen yönleri düz bir zeminde hesaplıyoruz)
+        let mut input_dir = Vector3::new(0.0, 0.0, 0.0);
+
+        // Yere bakarken yavaşlamamak için Z eksenini sıfırlayıp vektörü düzeltiyoruz
+        let mut flat_front = cam_front;
+        flat_front.z = 0.0;
+        if flat_front.magnitude2() > 0.0 {
+            flat_front = flat_front.normalize();
+        }
+        let right = flat_front.cross(Vector3::new(0.0, 0.0, 1.0)).normalize();
+
+        if self.keys_down.contains(&KeyCode::KeyW) {
+            input_dir += flat_front;
+        }
+        if self.keys_down.contains(&KeyCode::KeyS) {
+            input_dir -= flat_front;
+        }
+        if self.keys_down.contains(&KeyCode::KeyA) {
+            input_dir -= right;
+        }
+        if self.keys_down.contains(&KeyCode::KeyD) {
+            input_dir += right;
+        }
+
+        if input_dir.magnitude2() > 0.0 {
+            input_dir = input_dir.normalize();
+        }
+
+        let is_sneaking = self.keys_down.contains(&KeyCode::ControlLeft);
+        let is_sprinting = self.keys_down.contains(&KeyCode::ShiftLeft);
+
+        let mut current_speed = self.movement_speed;
+        if is_sprinting {
+            current_speed = 10.0;
+        } else if is_sneaking {
+            current_speed = 2.5;
+        }
+
+        // 2. İvme Uygulama (Hızı belirle)
+        self.player_velocity.x = input_dir.x * current_speed;
+        self.player_velocity.y = input_dir.y * current_speed;
+
+        // 3. Su ve Yerçekimi Uygulama
+        let p_cx = (cam_pos.x / 16.0).floor() as i32;
+        let p_cy = (cam_pos.y / 16.0).floor() as i32;
+        let p_cz = ((cam_pos.z - 1.6) / 16.0).floor() as i32;
+        let l_x = (cam_pos.x.floor() as i32).rem_euclid(16);
+        let l_y = (cam_pos.y.floor() as i32).rem_euclid(16);
+        let l_z = ((cam_pos.z - 1.6).floor() as i32).rem_euclid(16);
+        let block_type = self.get_block_type(p_cx, p_cy, p_cz, l_x, l_y, l_z);
+        let in_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
+
+        if in_water {
+            // Suda hareket yavaşlar
+            self.player_velocity.x *= 0.6;
+            self.player_velocity.y *= 0.6;
+            self.player_velocity.z *= 0.9;
+
+            if self.keys_down.contains(&KeyCode::Space) {
+                self.player_velocity.z += 100.0 * delta_time; // Yüzme gücü (Hızlandırıldı)
+            } else {
+                self.player_velocity.z -= 50.0 * delta_time; // Yavaşça batma (Hızlandırıldı)
+            }
+        } else {
+            let feet_chunk_x = (cam_pos.x / 16.0).floor() as i32;
+            let feet_chunk_y = (cam_pos.y / 16.0).floor() as i32;
+            let feet_chunk_z = ((cam_pos.z - 2.0) / 16.0).floor() as i32;
+            let in_world_bounds = feet_chunk_z >= -8 && feet_chunk_z <= 23;
+
+            if in_world_bounds {
+                if self
+                    .chunk_cache
+                    .contains_key(&(feet_chunk_x, feet_chunk_y, feet_chunk_z))
+                {
+                    self.player_velocity.z -= 25.0 * delta_time;
+                } else {
+                    self.player_velocity.z = 0.0;
+                }
+            } else {
+                self.player_velocity.z -= 25.0 * delta_time;
+            }
+        }
+
+        // Dünya sınırı güvenlik ağı: En alt noktanın altına düşmeyi engelle
+        if cam_pos.z < -128.0 {
+            cam_pos.z = -128.0;
+            self.player_velocity.z = 0.0;
+            self.is_grounded = true;
+        }
+
+        // 4. Zıplama (Sadece yerdeyse, suda değilse ve boşluğa basıldıysa)
+        if self.keys_down.contains(&KeyCode::Space) && self.is_grounded && !in_water {
+            self.player_velocity.z = 8.5; // Zıplama gücü
+            self.is_grounded = false;
+        }
+
+        // Fiziksel Karakter Boyutları (0.6 genişlik, 1.6 boy)
+        let p_width = 0.8;
+        let p_height = 1.6;
+
+        // YENİ: Noclip Modu Kontrolü
+        if self.is_noclip {
+            // Serbest uçuş kamerası (Gravity yok, collision yok)
+            let speed = self.movement_speed * delta_time * 2.0; // Uçuşta daha hızlı
+            use cgmath::InnerSpace;
+            let cam_right = cam_front.cross(cam_up).normalize();
+            if self.keys_down.contains(&KeyCode::KeyW) {
+                cam_pos += cam_front * speed;
+            }
+            if self.keys_down.contains(&KeyCode::KeyS) {
+                cam_pos -= cam_front * speed;
+            }
+            if self.keys_down.contains(&KeyCode::KeyA) {
+                cam_pos -= cam_right * speed;
+            }
+            if self.keys_down.contains(&KeyCode::KeyD) {
+                cam_pos += cam_right * speed;
+            }
+            if self.keys_down.contains(&KeyCode::Space) {
+                cam_pos += cam_up * speed;
+            }
+            if self.keys_down.contains(&KeyCode::ShiftLeft) {
+                cam_pos -= cam_up * speed;
+            }
+            self.player_velocity = Vector3::new(0.0, 0.0, 0.0);
+        } else {
+            // 5. X Ekseninde Çarpışma Testi
+            let next_x = Point3::new(
+                cam_pos.x + self.player_velocity.x * delta_time,
+                cam_pos.y,
+                cam_pos.z,
+            );
+            let mut can_move_x = !self.check_collision(next_x, p_width, p_height);
+            if can_move_x && is_sneaking && self.is_grounded && !in_water {
+                let check_z = cam_pos.z - p_height - 0.1;
+                let cx = (next_x.x / 16.0).floor() as i32;
+                let cy = (next_x.y / 16.0).floor() as i32;
+                let cz = (check_z / 16.0).floor() as i32;
+                let lx = (next_x.x.floor() as i32).rem_euclid(16);
+                let ly = (next_x.y.floor() as i32).rem_euclid(16);
+                let lz = (check_z.floor() as i32).rem_euclid(16);
+                if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
+                    can_move_x = false;
+                }
+            }
+            if can_move_x {
+                cam_pos.x = next_x.x;
+            } else {
+                self.player_velocity.x = 0.0;
+            }
+
+            // 6. Y Ekseninde Çarpışma Testi
+            let next_y = Point3::new(
+                cam_pos.x,
+                cam_pos.y + self.player_velocity.y * delta_time,
+                cam_pos.z,
+            );
+            let mut can_move_y = !self.check_collision(next_y, p_width, p_height);
+            if can_move_y && is_sneaking && self.is_grounded && !in_water {
+                let check_z = cam_pos.z - p_height - 0.1;
+                let cx = (next_y.x / 16.0).floor() as i32;
+                let cy = (next_y.y / 16.0).floor() as i32;
+                let cz = (check_z / 16.0).floor() as i32;
+                let lx = (next_y.x.floor() as i32).rem_euclid(16);
+                let ly = (next_y.y.floor() as i32).rem_euclid(16);
+                let lz = (check_z.floor() as i32).rem_euclid(16);
+                if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
+                    can_move_y = false;
+                }
+            }
+            if can_move_y {
+                cam_pos.y = next_y.y;
+            } else {
+                self.player_velocity.y = 0.0;
+            }
+
+            // 7. Z Ekseninde Çarpışma Testi (Yerçekimi / Tavan)
+            self.is_grounded = false; // Her karede yere değmediğimizi varsayıyoruz
+            let next_z = Point3::new(
+                cam_pos.x,
+                cam_pos.y,
+                cam_pos.z + self.player_velocity.z * delta_time,
+            );
+            if !self.check_collision(next_z, p_width, p_height) {
+                cam_pos.z = next_z.z; // Düşmeye / Yükselmeye devam et
+            } else {
+                if self.player_velocity.z < 0.0 {
+                    // Eğer aşağı düşerken çarptıysak, yere ayak basmışız demektir!
+                    self.is_grounded = true;
+                }
+                self.player_velocity.z = 0.0; // Düşmeyi durdur
+            }
+        }
+
+        // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
+        self.camera_pos = Some(cam_pos);
+    }
 
     pub fn recreate_swapchain(&mut self) {
         println!("recreate_swapchain ÇAĞRILDI!");
@@ -620,7 +1270,7 @@ impl VoxelEngineApp {
             let surface_capabilities = surface_loader
                 .get_physical_device_surface_capabilities(physical_device, surface)
                 .unwrap();
-            
+
             let mut extent = vk::Extent2D { width, height };
             if surface_capabilities.current_extent.width != std::u32::MAX {
                 extent = surface_capabilities.current_extent;
@@ -636,7 +1286,9 @@ impl VoxelEngineApp {
             }
 
             let min_image_count = surface_capabilities.min_image_count + 1;
-            let image_count = if surface_capabilities.max_image_count > 0 && min_image_count > surface_capabilities.max_image_count {
+            let image_count = if surface_capabilities.max_image_count > 0
+                && min_image_count > surface_capabilities.max_image_count
+            {
                 surface_capabilities.max_image_count
             } else {
                 min_image_count
@@ -665,8 +1317,10 @@ impl VoxelEngineApp {
             self.swapchain = Some(new_swapchain);
             self.swapchain_extent = Some(extent);
 
-            self.swapchain_images = swapchain_loader.get_swapchain_images(new_swapchain).unwrap();
-            
+            self.swapchain_images = swapchain_loader
+                .get_swapchain_images(new_swapchain)
+                .unwrap();
+
             for &image in &self.swapchain_images {
                 let create_info = vk::ImageViewCreateInfo::default()
                     .image(image)
@@ -702,7 +1356,7 @@ impl VoxelEngineApp {
                 depth_format,
                 vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             );
-            
+
             let depth_image_view_info = vk::ImageViewCreateInfo::default()
                 .image(depth_image)
                 .view_type(vk::ImageViewType::TYPE_2D)
@@ -714,7 +1368,9 @@ impl VoxelEngineApp {
                     base_array_layer: 0,
                     layer_count: 1,
                 });
-            let depth_image_view = device.create_image_view(&depth_image_view_info, None).unwrap();
+            let depth_image_view = device
+                .create_image_view(&depth_image_view_info, None)
+                .unwrap();
             self.depth_image = Some(depth_image);
             self.depth_image_memory = Some(depth_image_memory);
             self.depth_image_view = Some(depth_image_view);
@@ -733,10 +1389,9 @@ impl VoxelEngineApp {
             }
         }
     }
-
 }
 
-    impl ApplicationHandler for VoxelEngineApp {
+impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
@@ -891,7 +1546,8 @@ impl VoxelEngineApp {
             let device_extension_names_raw = [ash::khr::swapchain::NAME.as_ptr()];
 
             // 4. Şimdilik ekran kartından özel bir donanım yeteneği (örneğin geometri shader) istemiyoruz
-            let features = vk::PhysicalDeviceFeatures::default();
+            // YENİ: Multi-Draw Indirect özelliğini aktif ediyoruz
+            let features = vk::PhysicalDeviceFeatures::default().multi_draw_indirect(true);
 
             let device_create_info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queue_create_infos)
@@ -1194,10 +1850,10 @@ impl VoxelEngineApp {
             let viewport_state = vk::PipelineViewportStateCreateInfo::default()
                 .viewport_count(1)
                 .scissor_count(1);
-            
+
             let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-            let dynamic_state_info = vk::PipelineDynamicStateCreateInfo::default()
-                .dynamic_states(&dynamic_states);
+            let dynamic_state_info =
+                vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
             // 5. Rasterizer: Çizilen o 3D uzaydaki sınırların içini piksellerle nasıl dolduracağız?
             let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
@@ -1312,15 +1968,21 @@ impl VoxelEngineApp {
             let ui_frag_code = include_bytes!("shaders/ui_frag.spv");
             let ui_vert_module = create_shader_module(&device, ui_vert_code);
             let ui_frag_module = create_shader_module(&device, ui_frag_code);
-            let ui_vert_stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(ui_vert_module).name(&main_function_name);
-            let ui_frag_stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(ui_frag_module).name(&main_function_name);
+            let ui_vert_stage = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(ui_vert_module)
+                .name(&main_function_name);
+            let ui_frag_stage = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(ui_frag_module)
+                .name(&main_function_name);
             let ui_shader_stages = [ui_vert_stage, ui_frag_stage];
             let empty_vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
-            
+
             let mut ui_depth = depth_stencil;
             ui_depth.depth_test_enable = vk::FALSE;
             ui_depth.depth_write_enable = vk::FALSE;
-            
+
             let ui_pipeline_info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&ui_shader_stages)
                 .vertex_input_state(&empty_vertex_input)
@@ -1334,8 +1996,12 @@ impl VoxelEngineApp {
                 .layout(pipeline_layout)
                 .render_pass(render_pass)
                 .subpass(0);
-                
-            let ui_pipelines = unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[ui_pipeline_info], None).expect("UI Pipeline oluşturulamadı!") };
+
+            let ui_pipelines = unsafe {
+                device
+                    .create_graphics_pipelines(vk::PipelineCache::null(), &[ui_pipeline_info], None)
+                    .expect("UI Pipeline oluşturulamadı!")
+            };
             let ui_pipeline = ui_pipelines[0];
 
             // ÇOK KRİTİK: Pipeline yaratıldıktan sonra, makine kodları doğrudan Pipeline'ın
@@ -1440,28 +2106,64 @@ impl VoxelEngineApp {
             println!("Komut Havuzu ve Arabelleği başarıyla oluşturuldu! GPU emir bekliyor.");
             // ============================================
 
-            // === DİNAMİK MESH BELLEĞİ OLUŞTURMA ===
-            let max_vertices_size = (15_000_000 * std::mem::size_of::<Vertex>()) as u64;
-            let max_indices_size = (15_000_000 * std::mem::size_of::<u32>()) as u64;
+            // === MEGABUFFER VE ALLOCATOR OLUŞTURMA ===
+            let max_vertices = 15_000_000;
+            let max_indices = 15_000_000;
+            let max_vertices_size = (max_vertices * std::mem::size_of::<Vertex>()) as u64;
+            let max_indices_size = (max_indices * std::mem::size_of::<u32>()) as u64;
 
-            let (vertex_buffer, vertex_buffer_memory) = create_buffer(
+            let (vertex_megabuffer, vertex_megabuffer_memory) = create_buffer(
                 &instance,
                 &device,
                 chosen_device,
                 max_vertices_size,
-                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
 
-            let (index_buffer, index_buffer_memory) = create_buffer(
+            let (index_megabuffer, index_megabuffer_memory) = create_buffer(
                 &instance,
                 &device,
                 chosen_device,
                 max_indices_size,
-                vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
-            println!("500.000 Köşelik Dinamik Mesh Belleği Hazır!");
+
+            let indirect_capacity = 4096; // Maksimum 4096 chunk çizim komutu
+            let indirect_size =
+                (indirect_capacity * std::mem::size_of::<vk::DrawIndexedIndirectCommand>()) as u64;
+
+            let (indirect_buffer_opaque, indirect_buffer_opaque_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                indirect_size,
+                vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
+            let (indirect_buffer_transparent, indirect_buffer_transparent_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                indirect_size,
+                vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
+            self.vertex_megabuffer = Some(vertex_megabuffer);
+            self.vertex_megabuffer_memory = Some(vertex_megabuffer_memory);
+            self.index_megabuffer = Some(index_megabuffer);
+            self.index_megabuffer_memory = Some(index_megabuffer_memory);
+            self.indirect_buffer_opaque = Some(indirect_buffer_opaque);
+            self.indirect_buffer_opaque_memory = Some(indirect_buffer_opaque_memory);
+            self.indirect_buffer_transparent = Some(indirect_buffer_transparent);
+            self.indirect_buffer_transparent_memory = Some(indirect_buffer_transparent_memory);
+            self.vertex_allocator = Some(MegabufferAllocator::new(max_vertices_size as u32));
+            self.index_allocator = Some(MegabufferAllocator::new(max_indices_size as u32));
+
+            println!("Megabuffer ve MDI Hazır!");
 
             // === SENKRONİZASYON (TRAFİK IŞIKLARI) OLUŞTURMA ===
 
@@ -1676,7 +2378,7 @@ impl VoxelEngineApp {
             for i in 0..swapchain_images_count {
                 // 1. Matris (UBO) Bilgisi
                 let buffer_info = vk::DescriptorBufferInfo::default()
-                    .buffer(uniform_buffers[i]) // DÜZELTME: Başındaki 'self.' silindi!
+                    .buffer(uniform_buffers[i])
                     .offset(0)
                     .range(ubo_size);
                 let buffer_infos = [buffer_info];
@@ -1684,21 +2386,21 @@ impl VoxelEngineApp {
                 // 2. Doku (Texture/Sampler) Bilgisi
                 let image_info = vk::DescriptorImageInfo::default()
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                    .image_view(self.texture_image_view.unwrap()) // DİKKAT: Bunlar kalıyor, çünkü bunları üste kaydetmiştik!
-                    .sampler(self.texture_sampler.unwrap()); // DİKKAT: Bu da kalıyor!
+                    .image_view(self.texture_image_view.unwrap())
+                    .sampler(self.texture_sampler.unwrap());
                 let image_infos = [image_info];
 
                 let descriptor_writes = [
                     // UBO'yu Binding 0'a yaz
                     vk::WriteDescriptorSet::default()
-                        .dst_set(descriptor_sets[i]) // DÜZELTME: Başındaki 'self.' silindi!
+                        .dst_set(descriptor_sets[i])
                         .dst_binding(0)
                         .dst_array_element(0)
                         .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                         .buffer_info(&buffer_infos),
                     // Dokuyu Binding 1'e yaz
                     vk::WriteDescriptorSet::default()
-                        .dst_set(descriptor_sets[i]) // DÜZELTME: Başındaki 'self.' silindi!
+                        .dst_set(descriptor_sets[i])
                         .dst_binding(1)
                         .dst_array_element(0)
                         .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -1758,7 +2460,7 @@ impl VoxelEngineApp {
                 }
             }
 
-            // 2. Eğer kayıtlı dünya yoksa veya merkez chunk (0,0,0) kayıtta yoksa, sıfırdan üret
+            // 2. Eğer kayıtlı dünya yoksa veya merkez chunk (0,0,0)
             if !self.chunk_cache.contains_key(&(0, 0, 0)) {
                 let start_data = worker_generate_chunk(0, 0, 0, 1);
                 self.chunk_cache.insert((0, 0, 0), start_data);
@@ -1804,14 +2506,10 @@ impl VoxelEngineApp {
             self.image_available_semaphore = Some(image_available_semaphore);
             self.render_finished_semaphore = Some(render_finished_semaphore);
             self.in_flight_fence = Some(in_flight_fence);
-            self.vertex_buffer = Some(vertex_buffer);
-            self.vertex_buffer_memory = Some(vertex_buffer_memory);
 
             self.sun_vertex_buffer = Some(sun_vertex_buffer);
             self.sun_vertex_buffer_memory = Some(sun_vertex_buffer_memory);
 
-            self.index_buffer = Some(index_buffer);
-            self.index_buffer_memory = Some(index_buffer_memory);
             self.uniform_buffers = uniform_buffers;
             self.uniform_buffers_memory = uniform_buffers_memory;
             self.descriptor_set_layout = Some(descriptor_set_layout);
@@ -1831,7 +2529,7 @@ impl VoxelEngineApp {
                 println!("Motor kapatılıyor...");
                 event_loop.exit();
             }
-            
+
             // Pencere Boyutlandırma
             WindowEvent::Resized(_) => {
                 self.window_resized = true;
@@ -1844,10 +2542,13 @@ impl VoxelEngineApp {
                 if let PhysicalKey::Code(keycode) = kb_event.physical_key {
                     if kb_event.state.is_pressed() {
                         self.keys_down.insert(keycode);
-                        
+
                         if keycode == KeyCode::KeyV && !kb_event.repeat {
                             self.is_noclip = !self.is_noclip;
-                            println!("Noclip Modu: {}", if self.is_noclip { "AÇIK" } else { "KAPALI" });
+                            println!(
+                                "Noclip Modu: {}",
+                                if self.is_noclip { "AÇIK" } else { "KAPALI" }
+                            );
                         }
                         if keycode == KeyCode::F3 && !kb_event.repeat {
                             self.show_debug_menu = !self.show_debug_menu;
@@ -1864,18 +2565,20 @@ impl VoxelEngineApp {
             WindowEvent::MouseWheel { delta, .. } => {
                 if let winit::event::MouseScrollDelta::LineDelta(_x, y) = delta {
                     if y > 0.0 {
-                        self.selected_block += 1;
-                        if self.selected_block > 39 {
-                            self.selected_block = 1;
+                        self.inventory.selected_slot += 1;
+                        if self.inventory.selected_slot > 9 {
+                            self.inventory.selected_slot = 0;
                         }
                     } else if y < 0.0 {
-                        self.selected_block -= 1;
-                        if self.selected_block < 1 {
-                            self.selected_block = 39;
+                        if self.inventory.selected_slot == 0 {
+                            self.inventory.selected_slot = 9;
+                        } else {
+                            self.inventory.selected_slot -= 1;
                         }
                     }
 
-                    let block_name = match self.selected_block {
+                    let block_name = match self.inventory.get_selected_block_id() {
+                        0 => "Boş",
                         1 => "Çimen",
                         2 => "Toprak",
                         3 => "Taş",
@@ -1887,7 +2590,7 @@ impl VoxelEngineApp {
                         9 => "Işık Taşı",
                         _ => "Bilinmeyen",
                     };
-                    println!("Seçilen Blok: {} ({})", block_name, self.selected_block);
+                    println!("Seçilen Slot: {} | Blok: {} ({})", self.inventory.selected_slot, block_name, self.inventory.get_selected_block_id());
                 }
             }
 
@@ -1945,26 +2648,23 @@ impl VoxelEngineApp {
                             }
 
                             // === GLOBAL IŞIN (RAYCAST) SİSTEMİ ===
-                            // Z ekseni hala 0 ile 15 arasında sınırlı (Çünkü dağlarımız sadece 16 blok yüksekliğinde)
                             if map_z >= -128 && map_z < 384 {
-                                let hit_chunk_x = (map_x as f32 / 16.0).floor() as i32;
-                                let hit_chunk_y = (map_y as f32 / 16.0).floor() as i32;
-                                let hit_chunk_z = (map_z as f32 / 16.0).floor() as i32; // YENİ
+                                let chunk_x = (map_x as f32 / 16.0).floor() as i32;
+                                let chunk_y = (map_y as f32 / 16.0).floor() as i32;
+                                let chunk_z = (map_z as f32 / 16.0).floor() as i32;
 
                                 let local_x = map_x.rem_euclid(16);
                                 let local_y = map_y.rem_euclid(16);
-                                let local_z = map_z.rem_euclid(16); // YENİ
+                                let local_z = map_z.rem_euclid(16);
 
                                 // 3. O Chunk hafızamızda (Cache) yüklü mü? (get_mut ile alıyoruz ki bloğu anında silebilelim)
                                 if let Some(chunk_data) = self.chunk_cache.get_mut(&(
-                                    hit_chunk_x,
-                                    hit_chunk_y,
-                                    hit_chunk_z,
+                                    chunk_x,
+                                    chunk_y,
+                                    chunk_z,
                                 )) {
                                     let block_index = (local_z * 256) + (local_y * 16) + local_x;
-                                    let array_idx = (block_index / 4) as usize;
-                                    let byte_shift = (block_index % 4) * 8;
-                                    let block_type = (chunk_data[array_idx] >> byte_shift) & 0xFF;
+                                    let block_type = chunk_data[block_index as usize] & 0xFF;
 
                                     let is_water =
                                         block_type == 6 || (block_type >= 100 && block_type <= 106);
@@ -1977,26 +2677,40 @@ impl VoxelEngineApp {
                                                 "💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}",
                                                 map_x, map_y, map_z
                                             );
-                                            // Hafızayı doğrudan değiştiriyoruz. Render döngüsü cache'i okuduğu için ekran anında güncellenir!
-                                            chunk_data[array_idx] &= !(0xFF << byte_shift);
+                                            // Envantere ekle
+                                            self.inventory.add_item(block_type as u32, 1);
+                                            
+                                            // Bloğu ID olarak 0'a çekiyoruz (Işığını falan ellemeyelim ki recalculate ederken bilsin)
+                                            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00) | 0;
+                                            
+                                            // Işıkları kaldır
                                             self.light_sources.remove(&(map_x, map_y, map_z));
+                                            
+                                            self.remove_torchlight(map_x, map_y, map_z);
+                                            self.remove_sunlight(map_x, map_y, map_z);
+                                            
+                                            // Etrafındaki bloklardan ışık yayılmasını tetikle (Kırılan blok ışık kaynağı değildiyse, hava boşluğuna etraftan ışık dolacak)
+                                            let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+                                            for &(dx, dy, dz) in &dirs {
+                                                let t_val = self.get_torchlight(map_x + dx, map_y + dy, map_z + dz);
+                                                if t_val > 0 { self.propagate_torchlight(map_x + dx, map_y + dy, map_z + dz, t_val); }
+                                                
+                                                let s_val = self.get_sunlight(map_x + dx, map_y + dy, map_z + dz);
+                                                if s_val > 0 { self.propagate_sunlight(map_x + dx, map_y + dy, map_z + dz, s_val); }
+                                            }
+
                                             // KIRMA İÇİNDEKİ CACHE TEMİZLİĞİ:
                                             self.invalidate_mesh_cache_for_block(
-                                                hit_chunk_x,
-                                                hit_chunk_y,
-                                                hit_chunk_z,
-                                                local_x,
-                                                local_y,
-                                                local_z,
+                                                chunk_x, chunk_y, chunk_z,
+                                                local_x, local_y, local_z,
                                             );
                                             self.queue_surrounding_blocks(map_x, map_y, map_z);
                                         }
                                         // SAĞ TIK: KOY (Önceki boşluğa)
-                                        // SAĞ TIK: KOY (Önceki boşluğa)
                                         else if button == winit::event::MouseButton::Right {
-                                            if prev_map_z >= -128 && prev_map_z < 384 {
+                                            let selected_block = self.inventory.get_selected_block_id();
+                                            if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
                                                 // === YENİ: KENDİ İÇİMİZE BLOK KOYMAYI ENGELLE ===
-                                                // Oyuncunun o anki hacim sınırlarını hesapla
                                                 let min_x = (cam_pos.x - 0.4).floor() as i32; // p_width / 2 = 0.4
                                                 let max_x = (cam_pos.x + 0.4).floor() as i32;
                                                 let min_y = (cam_pos.y - 0.4).floor() as i32;
@@ -2004,7 +2718,6 @@ impl VoxelEngineApp {
                                                 let min_z = (cam_pos.z - 1.6).floor() as i32; // p_height = 1.6
                                                 let max_z = (cam_pos.z + 0.2).floor() as i32;
 
-                                                // Koyacağımız blok, oyuncunun hacmi ile kesişiyor mu?
                                                 let is_inside_player = prev_map_x >= min_x
                                                     && prev_map_x <= max_x
                                                     && prev_map_y >= min_y
@@ -2013,55 +2726,45 @@ impl VoxelEngineApp {
                                                     && prev_map_z <= max_z;
 
                                                 if !is_inside_player {
-                                                    // Kesişmiyorsa güvenle koy!
-                                                    let p_chunk_x =
-                                                        (prev_map_x as f32 / 16.0).floor() as i32;
-                                                    let p_chunk_y =
-                                                        (prev_map_y as f32 / 16.0).floor() as i32;
-                                                    let p_chunk_z =
-                                                        (prev_map_z as f32 / 16.0).floor() as i32; // YENİ
+                                                    let p_chunk_x = (prev_map_x as f32 / 16.0).floor() as i32;
+                                                    let p_chunk_y = (prev_map_y as f32 / 16.0).floor() as i32;
+                                                    let p_chunk_z = (prev_map_z as f32 / 16.0).floor() as i32;
                                                     let p_local_x = prev_map_x.rem_euclid(16);
                                                     let p_local_y = prev_map_y.rem_euclid(16);
-                                                    let p_local_z = prev_map_z.rem_euclid(16); // YENİ
+                                                    let p_local_z = prev_map_z.rem_euclid(16);
 
-                                                    if let Some(p_chunk_data) = self
-                                                        .chunk_cache
-                                                        .get_mut(&(p_chunk_x, p_chunk_y, p_chunk_z))
-                                                    {
-                                                        let p_index = (p_local_z * 256)
-                                                            + (p_local_y * 16)
-                                                            + p_local_x;
-                                                        let p_array_idx = (p_index / 4) as usize;
-                                                        let p_byte_shift = (p_index % 4) * 8;
-
-                                                        let existing_block = (p_chunk_data
-                                                            [p_array_idx]
-                                                            >> p_byte_shift)
-                                                            & 0xFF;
-                                                        let is_water = existing_block == 6
-                                                            || (existing_block >= 100
-                                                                && existing_block <= 106);
+                                                    if let Some(p_chunk_data) = self.chunk_cache.get_mut(&(p_chunk_x, p_chunk_y, p_chunk_z)) {
+                                                        let p_index = (p_local_z * 256) + (p_local_y * 16) + p_local_x;
+                                                        
+                                                        let existing_block = p_chunk_data[p_index as usize] & 0xFF;
+                                                        let is_water = existing_block == 6 || (existing_block >= 100 && existing_block <= 106);
+                                                        
                                                         if existing_block == 0 || is_water {
-                                                            p_chunk_data[p_array_idx] &=
-                                                                !(0xFF << p_byte_shift);
-                                                            p_chunk_data[p_array_idx] |=
-                                                                self.selected_block << p_byte_shift;
+                                                            if self.inventory.consume_selected() {
+                                                                p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFF00) | (selected_block as u16 & 0xFF);
 
-                                                            if self.selected_block == 9 {
-                                                                self.light_sources.insert((prev_map_x, prev_map_y, prev_map_z));
-                                                            } else {
-                                                                self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
+                                                                if selected_block == 9 {
+                                                                    self.light_sources.insert((prev_map_x, prev_map_y, prev_map_z));
+                                                                    self.propagate_torchlight(prev_map_x, prev_map_y, prev_map_z, 15);
+                                                                } else {
+                                                                    let is_transparent = selected_block == 0 || selected_block == 6 || selected_block == 7 || selected_block == 8 || selected_block == 15 || (selected_block >= 26 && selected_block <= 32) || (selected_block >= 100 && selected_block <= 106);
+                                                                    self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
+                                                                    if !is_transparent {
+                                                                        self.remove_torchlight(prev_map_x, prev_map_y, prev_map_z);
+                                                                        self.remove_sunlight(prev_map_x, prev_map_y, prev_map_z);
+                                                                    }
+                                                                }
+
+                                                                // KOYMA İÇİNDEKİ CACHE TEMİZLİĞİ:
+                                                                self.invalidate_mesh_cache_for_block(
+                                                                    p_chunk_x, p_chunk_y, p_chunk_z,
+                                                                    p_local_x, p_local_y, p_local_z,
+                                                                );
+                                                                self.mesh_dirty = true;
+                                                                self.queue_surrounding_blocks(
+                                                                    prev_map_x, prev_map_y, prev_map_z,
+                                                                );
                                                             }
-
-                                                            // KOYMA İÇİNDEKİ CACHE TEMİZLİĞİ:
-                                                            self.invalidate_mesh_cache_for_block(
-                                                                p_chunk_x, p_chunk_y, p_chunk_z,
-                                                                p_local_x, p_local_y, p_local_z,
-                                                            );
-                                                            self.mesh_dirty = true;
-                                                            self.queue_surrounding_blocks(
-                                                                prev_map_x, prev_map_y, prev_map_z,
-                                                            );
                                                         }
                                                     }
                                                 } else {
@@ -2090,8 +2793,8 @@ impl VoxelEngineApp {
                 self.process_block_ticks();
                 unsafe {
                     // Güvenli referanslarımızı açıyoruz
-                    let device = self.device.as_ref().unwrap();
-                    let swapchain_loader = self.swapchain_loader.as_ref().unwrap();
+                    let device = self.device.as_ref().unwrap().clone();
+                    let swapchain_loader = self.swapchain_loader.as_ref().unwrap().clone();
                     let swapchain = self.swapchain.unwrap();
                     let command_buffer = self.command_buffer.unwrap();
                     let in_flight_fence = self.in_flight_fence.unwrap();
@@ -2103,20 +2806,23 @@ impl VoxelEngineApp {
                         .unwrap();
 
                     // 2. Swapchain'den sıradaki boş tuvalin (Image) indeksini istiyoruz
-                    let acquire_result = swapchain_loader
-                        .acquire_next_image(
-                            swapchain,
-                            std::u64::MAX,
-                            image_available_sem,
-                            vk::Fence::null(),
-                        );
+                    let acquire_result = swapchain_loader.acquire_next_image(
+                        swapchain,
+                        std::u64::MAX,
+                        image_available_sem,
+                        vk::Fence::null(),
+                    );
 
                     let (image_index, is_suboptimal) = match acquire_result {
                         Ok(result) => result,
                         Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                            println!("RedrawRequested: Swapchain güncel değil, yeniden oluşturuluyor.");
+                            println!(
+                                "RedrawRequested: Swapchain güncel değil, yeniden oluşturuluyor."
+                            );
                             self.recreate_swapchain();
-                            if let Some(window) = &self.window { window.request_redraw(); }
+                            if let Some(window) = &self.window {
+                                window.request_redraw();
+                            }
                             return;
                         }
                         Err(e) => panic!("Swapchain acquire failed: {:?}", e),
@@ -2125,10 +2831,12 @@ impl VoxelEngineApp {
                     if self.window_resized {
                         self.window_resized = false;
                         self.recreate_swapchain();
-                        if let Some(window) = &self.window { window.request_redraw(); }
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
                         return;
                     }
-                    
+
                     device.reset_fences(&[in_flight_fence]).unwrap(); // YENİ YERİ: Early return'lerden sonra!
 
                     // === FPS KAMERA FİZİĞİ VE MATRİSLER ===
@@ -2142,203 +2850,29 @@ impl VoxelEngineApp {
 
                     // === AABB FİZİK VE HAREKET MOTORU ===
 
-                    let mut cam_pos = self.camera_pos.unwrap();
+                    self.physics_accumulator += delta_time;
+                    let tick_rate = 1.0 / 64.0;
+
+                    while self.physics_accumulator >= tick_rate {
+                        self.update_physics(tick_rate);
+                        self.physics_accumulator -= tick_rate;
+                    }
+
+                    // Physics updated self, so we read the latest state:
+                    let cam_pos = self.camera_pos.unwrap();
                     let cam_front = self.camera_front.unwrap();
                     let cam_up = self.camera_up.unwrap();
 
-                    // 1. Girdi Hesaplama (Klavyeden gelen yönleri düz bir zeminde hesaplıyoruz)
-                    let mut input_dir = Vector3::new(0.0, 0.0, 0.0);
-
-                    // Yere bakarken yavaşlamamak için Z eksenini sıfırlayıp vektörü düzeltiyoruz
-                    let mut flat_front = cam_front;
-                    flat_front.z = 0.0;
-                    if flat_front.magnitude2() > 0.0 {
-                        flat_front = flat_front.normalize();
-                    }
-                    let right = flat_front.cross(Vector3::new(0.0, 0.0, 1.0)).normalize();
-
-                    if self.keys_down.contains(&KeyCode::KeyW) {
-                        input_dir += flat_front;
-                    }
-                    if self.keys_down.contains(&KeyCode::KeyS) {
-                        input_dir -= flat_front;
-                    }
-                    if self.keys_down.contains(&KeyCode::KeyA) {
-                        input_dir -= right;
-                    }
-                    if self.keys_down.contains(&KeyCode::KeyD) {
-                        input_dir += right;
-                    }
-
-                    if input_dir.magnitude2() > 0.0 {
-                        input_dir = input_dir.normalize();
-                    }
-
-                    let is_sneaking = self.keys_down.contains(&KeyCode::ControlLeft);
-                    let is_sprinting = self.keys_down.contains(&KeyCode::ShiftLeft);
-
-                    let mut current_speed = self.movement_speed;
-                    if is_sprinting {
-                        current_speed = 10.0;
-                    } else if is_sneaking {
-                        current_speed = 2.5;
-                    }
-
-                    // 2. İvme Uygulama (Hızı belirle)
-                    self.player_velocity.x = input_dir.x * current_speed;
-                    self.player_velocity.y = input_dir.y * current_speed;
-
-                    // 3. Su ve Yerçekimi Uygulama
-                    let p_cx = (cam_pos.x / 16.0).floor() as i32;
-                    let p_cy = (cam_pos.y / 16.0).floor() as i32;
-                    let p_cz = ((cam_pos.z - 1.6) / 16.0).floor() as i32;
-                    let l_x = (cam_pos.x.floor() as i32).rem_euclid(16);
-                    let l_y = (cam_pos.y.floor() as i32).rem_euclid(16);
-                    let l_z = ((cam_pos.z - 1.6).floor() as i32).rem_euclid(16);
-                    let block_type = self.get_block_type(p_cx, p_cy, p_cz, l_x, l_y, l_z);
-                    let in_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
-
-                    if in_water {
-                        // Suda hareket yavaşlar
-                        self.player_velocity.x *= 0.6;
-                        self.player_velocity.y *= 0.6;
-                        self.player_velocity.z *= 0.9;
-
-                        if self.keys_down.contains(&KeyCode::Space) {
-                            self.player_velocity.z += 100.0 * delta_time; // Yüzme gücü (Hızlandırıldı)
-                        } else {
-                            self.player_velocity.z -= 50.0 * delta_time; // Yavaşça batma (Hızlandırıldı)
-                        }
-                    } else {
-                        let feet_chunk_x = (cam_pos.x / 16.0).floor() as i32;
-                        let feet_chunk_y = (cam_pos.y / 16.0).floor() as i32;
-                        let feet_chunk_z = ((cam_pos.z - 2.0) / 16.0).floor() as i32;
-                        let in_world_bounds = feet_chunk_z >= -8 && feet_chunk_z <= 23;
-
-                        if in_world_bounds {
-                            if self.chunk_cache.contains_key(&(
-                                feet_chunk_x,
-                                feet_chunk_y,
-                                feet_chunk_z,
-                            )) {
-                                self.player_velocity.z -= 25.0 * delta_time;
-                            } else {
-                                self.player_velocity.z = 0.0;
-                            }
-                        } else {
-                            self.player_velocity.z -= 25.0 * delta_time;
-                        }
-                    }
-
-                    // Dünya sınırı güvenlik ağı: En alt noktanın altına düşmeyi engelle
-                    if cam_pos.z < -128.0 {
-                        cam_pos.z = -128.0;
-                        self.player_velocity.z = 0.0;
-                        self.is_grounded = true;
-                    }
-
-                    // 4. Zıplama (Sadece yerdeyse, suda değilse ve boşluğa basıldıysa)
-                    if self.keys_down.contains(&KeyCode::Space) && self.is_grounded && !in_water {
-                        self.player_velocity.z = 8.5; // Zıplama gücü
-                        self.is_grounded = false;
-                    }
-
-                    // Fiziksel Karakter Boyutları (0.6 genişlik, 1.6 boy)
-                    let p_width = 0.8;
-                    let p_height = 1.6;
-
-                    // YENİ: Noclip Modu Kontrolü
-                    if self.is_noclip {
-                        // Serbest uçuş kamerası (Gravity yok, collision yok)
-                        let speed = self.movement_speed * delta_time * 2.0; // Uçuşta daha hızlı
-                        use cgmath::InnerSpace;
-                        let cam_right = cam_front.cross(cam_up).normalize();
-                        if self.keys_down.contains(&KeyCode::KeyW) { cam_pos += cam_front * speed; }
-                        if self.keys_down.contains(&KeyCode::KeyS) { cam_pos -= cam_front * speed; }
-                        if self.keys_down.contains(&KeyCode::KeyA) { cam_pos -= cam_right * speed; }
-                        if self.keys_down.contains(&KeyCode::KeyD) { cam_pos += cam_right * speed; }
-                        if self.keys_down.contains(&KeyCode::Space) { cam_pos += cam_up * speed; }
-                        if self.keys_down.contains(&KeyCode::ShiftLeft) { cam_pos -= cam_up * speed; }
-                        self.player_velocity = Vector3::new(0.0, 0.0, 0.0);
-                    } else {
-                        // 5. X Ekseninde Çarpışma Testi
-                        let next_x = Point3::new(
-                            cam_pos.x + self.player_velocity.x * delta_time,
-                            cam_pos.y,
-                            cam_pos.z,
-                        );
-                        let mut can_move_x = !self.check_collision(next_x, p_width, p_height);
-                        if can_move_x && is_sneaking && self.is_grounded && !in_water {
-                            let check_z = cam_pos.z - p_height - 0.1;
-                            let cx = (next_x.x / 16.0).floor() as i32;
-                            let cy = (next_x.y / 16.0).floor() as i32;
-                            let cz = (check_z / 16.0).floor() as i32;
-                            let lx = (next_x.x.floor() as i32).rem_euclid(16);
-                            let ly = (next_x.y.floor() as i32).rem_euclid(16);
-                            let lz = (check_z.floor() as i32).rem_euclid(16);
-                            if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
-                                can_move_x = false;
-                            }
-                        }
-                        if can_move_x {
-                            cam_pos.x = next_x.x;
-                        } else {
-                            self.player_velocity.x = 0.0;
-                        }
-
-                        // 6. Y Ekseninde Çarpışma Testi
-                        let next_y = Point3::new(
-                            cam_pos.x,
-                            cam_pos.y + self.player_velocity.y * delta_time,
-                            cam_pos.z,
-                        );
-                        let mut can_move_y = !self.check_collision(next_y, p_width, p_height);
-                        if can_move_y && is_sneaking && self.is_grounded && !in_water {
-                            let check_z = cam_pos.z - p_height - 0.1;
-                            let cx = (next_y.x / 16.0).floor() as i32;
-                            let cy = (next_y.y / 16.0).floor() as i32;
-                            let cz = (check_z / 16.0).floor() as i32;
-                            let lx = (next_y.x.floor() as i32).rem_euclid(16);
-                            let ly = (next_y.y.floor() as i32).rem_euclid(16);
-                            let lz = (check_z.floor() as i32).rem_euclid(16);
-                            if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
-                                can_move_y = false;
-                            }
-                        }
-                        if can_move_y {
-                            cam_pos.y = next_y.y;
-                        } else {
-                            self.player_velocity.y = 0.0;
-                        }
-
-                        // 7. Z Ekseninde Çarpışma Testi (Yerçekimi / Tavan)
-                        self.is_grounded = false; // Her karede yere değmediğimizi varsayıyoruz
-                        let next_z = Point3::new(
-                            cam_pos.x,
-                            cam_pos.y,
-                            cam_pos.z + self.player_velocity.z * delta_time,
-                        );
-                        if !self.check_collision(next_z, p_width, p_height) {
-                            cam_pos.z = next_z.z; // Düşmeye / Yükselmeye devam et
-                        } else {
-                            if self.player_velocity.z < 0.0 {
-                                // Eğer aşağı düşerken çarptıysak, yere ayak basmışız demektir!
-                                self.is_grounded = true;
-                            }
-                            self.player_velocity.z = 0.0; // Düşmeyi durdur
-                        }
-                    }
-
-                    // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
-                    self.camera_pos = Some(cam_pos);
                     // ============================================
 
                     let current_extent = self.swapchain_extent.unwrap();
 
                     // === 1. MPSC KANALINDAN GELEN PAKETLERİ OKU ===
                     let mut new_chunks_arrived = false;
-                    if let Some(rx) = &self.chunk_receiver {
-                        while let Ok((coords, data)) = rx.try_recv() {
+                    if self.chunk_receiver.is_some() {
+                        while let Ok((coords, data)) =
+                            self.chunk_receiver.as_ref().unwrap().try_recv()
+                        {
                             self.chunk_cache.insert(coords, data);
                             self.generating_chunks.remove(&coords);
                             new_chunks_arrived = true;
@@ -2349,9 +2883,7 @@ impl VoxelEngineApp {
                                 for y in 0..16 {
                                     for x in 0..16 {
                                         let block_index = (z * 256) + (y * 16) + x;
-                                        let array_idx = (block_index / 4) as usize;
-                                        let byte_shift = (block_index % 4) * 8;
-                                        let block_type = (data[array_idx] >> byte_shift) & 0xFF;
+                                        let block_type = (data[block_index as usize] & 0xFF) as u32;
                                         if block_type == 9 {
                                             self.light_sources.insert((
                                                 cx * 16 + x,
@@ -2364,28 +2896,140 @@ impl VoxelEngineApp {
                             }
 
                             // YENİ: Akıllı Komşu Temizliği (Smart Neighbor Invalidation)
-                            // Yerin altındaki bloklar artık birbirini "hava" sanmayacak,
-                            // duvarlar silinecek ve Vertex sayımız milyonlardan binlere düşecek!
                             let (cx, cy, cz) = coords;
-                            self.mesh_cache.remove(&(cx - 1, cy, cz));
-                            self.mesh_cache.remove(&(cx + 1, cy, cz));
-                            self.mesh_cache.remove(&(cx, cy - 1, cz));
-                            self.mesh_cache.remove(&(cx, cy + 1, cz));
-                            self.mesh_cache.remove(&(cx, cy, cz - 1));
-                            self.mesh_cache.remove(&(cx, cy, cz + 1));
+                            let neighbors = [
+                                (cx - 1, cy, cz), (cx + 1, cy, cz),
+                                (cx, cy - 1, cz), (cx, cy + 1, cz),
+                                (cx, cy, cz - 1), (cx, cy, cz + 1)
+                            ];
+                            for n in neighbors {
+                                if self.mesh_cache.contains_key(&n) {
+                                    self.dirty_meshes.insert(n);
+                                    self.urgent_upload_chunks.insert(n);
+                                }
+                            }
                         }
                     }
 
                     let mut new_meshes_arrived = false;
-                    if let Some(mrx) = &self.mesh_receiver {
-                        while let Ok((coords, mesh)) = mrx.try_recv() {
+                    if self.mesh_receiver.is_some() {
+                        while let Ok((coords, mesh)) =
+                            self.mesh_receiver.as_ref().unwrap().try_recv()
+                        {
+                            let v_count = mesh.vertices.len();
+                            let op_count = mesh.indices.len();
+                            let tr_count = mesh.transparent_indices.len();
+                            let i_count = op_count + tr_count;
+
+                            if v_count > 0 && i_count > 0 {
+                                let v_size_bytes = (v_count * std::mem::size_of::<Vertex>()) as u32;
+                                let i_size_bytes = (i_count * std::mem::size_of::<u32>()) as u32;
+
+                                // Eski tahsisi al ama HENÜZ serbest bırakma (Flickering önlemek için yeni hafıza başka yerden gelsin)
+                                let old_alloc = self.chunk_allocations.get(&coords).cloned();
+
+                                let v_offset_bytes = self
+                                    .vertex_allocator
+                                    .as_mut()
+                                    .unwrap()
+                                    .allocate(v_size_bytes);
+                                let i_offset_bytes = self
+                                    .index_allocator
+                                    .as_mut()
+                                    .unwrap()
+                                    .allocate(i_size_bytes);
+
+                                if let (Some(v_off), Some(i_off)) = (v_offset_bytes, i_offset_bytes)
+                                {
+                                    // Upload Vertices
+                                    let v_ptr = device
+                                        .map_memory(
+                                            self.vertex_megabuffer_memory.unwrap(),
+                                            v_off as u64,
+                                            v_size_bytes as u64,
+                                            vk::MemoryMapFlags::empty(),
+                                        )
+                                        .unwrap();
+                                    std::ptr::copy_nonoverlapping(
+                                        mesh.vertices.as_ptr(),
+                                        v_ptr.cast(),
+                                        v_count,
+                                    );
+                                    device.unmap_memory(self.vertex_megabuffer_memory.unwrap());
+
+                                    // Upload Indices
+                                    let i_ptr = device
+                                        .map_memory(
+                                            self.index_megabuffer_memory.unwrap(),
+                                            i_off as u64,
+                                            i_size_bytes as u64,
+                                            vk::MemoryMapFlags::empty(),
+                                        )
+                                        .unwrap();
+                                    let i_ptr_u32 = i_ptr as *mut u32;
+                                    std::ptr::copy_nonoverlapping(
+                                        mesh.indices.as_ptr(),
+                                        i_ptr_u32,
+                                        op_count,
+                                    );
+                                    std::ptr::copy_nonoverlapping(
+                                        mesh.transparent_indices.as_ptr(),
+                                        i_ptr_u32.add(op_count),
+                                        tr_count,
+                                    );
+                                    device.unmap_memory(self.index_megabuffer_memory.unwrap());
+
+                                    self.chunk_allocations.insert(
+                                        coords,
+                                        ChunkAllocation {
+                                            vertex_offset: v_off
+                                                / std::mem::size_of::<Vertex>() as u32,
+                                            index_offset: i_off / std::mem::size_of::<u32>() as u32,
+                                            vertex_count: v_count as u32,
+                                            opaque_index_count: op_count as u32,
+                                            transparent_index_count: tr_count as u32,
+                                            vertex_size_bytes: v_size_bytes,
+                                            index_size_bytes: i_size_bytes,
+                                        },
+                                    );
+                                    
+                                    // YENİ TAHSISE VERİLERİ YAZDIKTAN SONRA ESKİSİNİ SİLİYORUZ (FLICKERING ÇÖZÜMÜ)
+                                    if let Some(alloc) = old_alloc {
+                                        self.vertex_allocator.as_mut().unwrap().free(
+                                            alloc.vertex_offset as u32 * std::mem::size_of::<Vertex>() as u32,
+                                            alloc.vertex_size_bytes,
+                                        );
+                                        self.index_allocator.as_mut().unwrap().free(
+                                            alloc.index_offset as u32 * std::mem::size_of::<u32>() as u32,
+                                            alloc.index_size_bytes,
+                                        );
+                                    }
+                                } else {
+                                    println!("⚠️ MEGABUFFER DOLDU! Chunk atlanıyor: {:?}", coords);
+                                }
+                            } else {
+                                // v_count veya i_count 0 ise mesh tamamen boşalmıştır, eski belleği de temizle!
+                                if let Some(alloc) = self.chunk_allocations.remove(&coords) {
+                                    self.vertex_allocator.as_mut().unwrap().free(
+                                        alloc.vertex_offset as u32 * std::mem::size_of::<Vertex>() as u32,
+                                        alloc.vertex_size_bytes,
+                                    );
+                                    self.index_allocator.as_mut().unwrap().free(
+                                        alloc.index_offset as u32 * std::mem::size_of::<u32>() as u32,
+                                        alloc.index_size_bytes,
+                                    );
+                                }
+                            }
+
                             self.mesh_cache.insert(coords, mesh);
                             self.generating_meshes.remove(&coords);
                             new_meshes_arrived = true;
-
+                            
+                            // HER YENİ MESH GELDİĞİNDE GPU'YA BİLDİR! (Yoksa oyuncu hareket ederken ilerideki chunklar görünmez olur)
+                            self.urgent_gpu_upload = true;
+                            
                             if self.urgent_upload_chunks.contains(&coords) {
                                 self.urgent_upload_chunks.remove(&coords);
-                                self.urgent_gpu_upload = true;
                             }
                         }
                     }
@@ -2404,14 +3048,24 @@ impl VoxelEngineApp {
                     if self.current_chunk != player_chunk {
                         self.current_chunk = player_chunk;
                         self.mesh_dirty = true;
+                        
+                        // OYUNCU YENİ CHUNKA GEÇTİĞİNDE ESKİ CHUNKLAR SİLİNİR, GPU'YA HEMEN BİLDİR!
+                        self.urgent_gpu_upload = true;
 
                         let retention_radius_h = 8; // Yatay tutma yarıçapı
                         let retention_radius_v = 8; // Dikey tutma yarıçapı
-                        self.mesh_cache.retain(|&(cx, cy, cz), _| {
-                            (cx - player_chunk_x).abs() <= retention_radius_h
-                                && (cy - player_chunk_y).abs() <= retention_radius_h
-                                && (cz - clamped_chunk_z).abs() <= retention_radius_v
-                        });
+                        let mut to_remove = Vec::new();
+                        for &(cx, cy, cz) in self.mesh_cache.keys() {
+                            if (cx - player_chunk_x).abs() > retention_radius_h
+                                || (cy - player_chunk_y).abs() > retention_radius_h
+                                || (cz - clamped_chunk_z).abs() > retention_radius_v
+                            {
+                                to_remove.push((cx, cy, cz));
+                            }
+                        }
+                        for coords in to_remove {
+                            self.remove_mesh(coords);
+                        }
                         self.chunk_cache.retain(|&(cx, cy, cz), _| {
                             (cx - player_chunk_x).abs() <= retention_radius_h
                                 && (cy - player_chunk_y).abs() <= retention_radius_h
@@ -2429,8 +3083,8 @@ impl VoxelEngineApp {
 
                     // Mesafe-bazlı öncelikli spawn: Oyuncuya yakın chunk'lar önce üretilir
                     let mut spawn_targets: Vec<(i32, i32, i32)> = Vec::new();
-                    for dy in -6..=6 {
-                        for dx in -6..=6 {
+                    for dy in -7..=7 {
+                        for dx in -7..=7 {
                             let target_x = player_chunk_x + dx;
                             let target_y = player_chunk_y + dy;
                             for target_z in -8..=23 {
@@ -2578,108 +3232,105 @@ impl VoxelEngineApp {
                     }
 
                     if should_upload_to_gpu {
-                        let mut combined_vertices = Vec::new();
-                        let mut combined_opaque_indices = Vec::new();
-                        let mut combined_transparent_indices = Vec::new();
-                        let mut vertex_offset = 0u32;
-
-                        let expected_verts = self.mesh_cache.len() * 1000;
-                        combined_vertices.reserve(expected_verts);
-                        combined_opaque_indices.reserve(expected_verts * 3);
-                        combined_transparent_indices.reserve(expected_verts);
+                        let mut opaque_commands = Vec::new();
+                        let mut transparent_commands_with_dist = Vec::new();
 
                         for dy in -6..=6 {
                             for dx in -6..=6 {
                                 let target_x = player_chunk_x + dx;
                                 let target_y = player_chunk_y + dy;
                                 for target_z in mesh_z_min..=mesh_z_max {
-                                    if let Some(mesh) =
-                                        self.mesh_cache.get(&(target_x, target_y, target_z))
+                                    if let Some(alloc) =
+                                        self.chunk_allocations.get(&(target_x, target_y, target_z))
                                     {
-                                        let vertex_count = mesh.vertices.len() as u32;
-                                        if vertex_count > 0 {
-                                            combined_vertices.extend_from_slice(&mesh.vertices);
-                                            for i in &mesh.indices {
-                                                combined_opaque_indices.push(*i + vertex_offset);
-                                            }
-                                            for i in &mesh.transparent_indices {
-                                                combined_transparent_indices
-                                                    .push(*i + vertex_offset);
-                                            }
-                                            vertex_offset += vertex_count;
+                                        if alloc.opaque_index_count > 0 {
+                                            opaque_commands.push(vk::DrawIndexedIndirectCommand {
+                                                index_count: alloc.opaque_index_count,
+                                                instance_count: 1,
+                                                first_index: alloc.index_offset,
+                                                vertex_offset: alloc.vertex_offset as i32,
+                                                first_instance: 0,
+                                            });
+                                        }
+                                        if alloc.transparent_index_count > 0 {
+                                            // Chunk merkezinin kameraya olan uzaklığının karesi (magnitude2)
+                                            let chunk_center_x = target_x as f32 * 16.0 + 8.0;
+                                            let chunk_center_y = target_y as f32 * 16.0 + 8.0;
+                                            let chunk_center_z = target_z as f32 * 16.0 + 8.0;
+                                            let dist_sq = (chunk_center_x - cam_pos.x).powi(2)
+                                                + (chunk_center_y - cam_pos.y).powi(2)
+                                                + (chunk_center_z - cam_pos.z).powi(2);
+
+                                            transparent_commands_with_dist.push((
+                                                vk::DrawIndexedIndirectCommand {
+                                                    index_count: alloc.transparent_index_count,
+                                                    instance_count: 1,
+                                                    first_index: alloc.index_offset
+                                                        + alloc.opaque_index_count,
+                                                    vertex_offset: alloc.vertex_offset as i32,
+                                                    first_instance: 0,
+                                                },
+                                                dist_sq,
+                                            ));
                                         }
                                     }
                                 }
                             }
                         }
 
-                        let vert_size =
-                            (combined_vertices.len() * std::mem::size_of::<Vertex>()) as u64;
-                        let opaque_ind_size =
-                            (combined_opaque_indices.len() * std::mem::size_of::<u32>()) as u64;
-                        let transparent_ind_size = (combined_transparent_indices.len()
-                            * std::mem::size_of::<u32>())
+                        // Uzaktan yakına doğru sırala (Back-to-Front). Büyük mesafe önce çizilecek.
+                        transparent_commands_with_dist.sort_by(|a, b| {
+                            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+
+                        let transparent_commands: Vec<_> = transparent_commands_with_dist
+                            .into_iter()
+                            .map(|(cmd, _)| cmd)
+                            .collect();
+
+                        let opaque_size = (opaque_commands.len()
+                            * std::mem::size_of::<vk::DrawIndexedIndirectCommand>())
                             as u64;
-                        let total_ind_size = opaque_ind_size + transparent_ind_size;
+                        let transparent_size = (transparent_commands.len()
+                            * std::mem::size_of::<vk::DrawIndexedIndirectCommand>())
+                            as u64;
 
-                        if vert_size > 0 && total_ind_size > 0 {
-                            if combined_vertices.len() > 15_000_000
-                                || (combined_opaque_indices.len()
-                                    + combined_transparent_indices.len())
-                                    > 15_000_000
-                            {
-                                println!(
-                                    "⚠️ VRAM SINIRI AŞILDI! ({} köşe). Yükleme bekleniyor...",
-                                    combined_vertices.len()
-                                );
-                            } else {
-                                let v_ptr = device
-                                    .map_memory(
-                                        self.vertex_buffer_memory.unwrap(),
-                                        0,
-                                        vert_size,
-                                        vk::MemoryMapFlags::empty(),
-                                    )
-                                    .unwrap();
-                                std::ptr::copy_nonoverlapping(
-                                    combined_vertices.as_ptr(),
-                                    v_ptr.cast(),
-                                    combined_vertices.len(),
-                                );
-                                device.unmap_memory(self.vertex_buffer_memory.unwrap());
-
-                                let i_ptr = device
-                                    .map_memory(
-                                        self.index_buffer_memory.unwrap(),
-                                        0,
-                                        total_ind_size,
-                                        vk::MemoryMapFlags::empty(),
-                                    )
-                                    .unwrap();
-                                let i_ptr_u32 = i_ptr as *mut u32;
-
-                                std::ptr::copy_nonoverlapping(
-                                    combined_opaque_indices.as_ptr(),
-                                    i_ptr_u32,
-                                    combined_opaque_indices.len(),
-                                );
-                                std::ptr::copy_nonoverlapping(
-                                    combined_transparent_indices.as_ptr(),
-                                    i_ptr_u32.add(combined_opaque_indices.len()),
-                                    combined_transparent_indices.len(),
-                                );
-
-                                device.unmap_memory(self.index_buffer_memory.unwrap());
-
-                                self.cached_opaque_index_count =
-                                    combined_opaque_indices.len() as u32;
-                                self.cached_transparent_index_count =
-                                    combined_transparent_indices.len() as u32;
-                            }
-                        } else {
-                            self.cached_opaque_index_count = 0;
-                            self.cached_transparent_index_count = 0;
+                        if opaque_size > 0 {
+                            let ptr = device
+                                .map_memory(
+                                    self.indirect_buffer_opaque_memory.unwrap(),
+                                    0,
+                                    opaque_size,
+                                    vk::MemoryMapFlags::empty(),
+                                )
+                                .unwrap();
+                            std::ptr::copy_nonoverlapping(
+                                opaque_commands.as_ptr(),
+                                ptr.cast(),
+                                opaque_commands.len(),
+                            );
+                            device.unmap_memory(self.indirect_buffer_opaque_memory.unwrap());
                         }
+                        if transparent_size > 0 {
+                            let ptr = device
+                                .map_memory(
+                                    self.indirect_buffer_transparent_memory.unwrap(),
+                                    0,
+                                    transparent_size,
+                                    vk::MemoryMapFlags::empty(),
+                                )
+                                .unwrap();
+                            std::ptr::copy_nonoverlapping(
+                                transparent_commands.as_ptr(),
+                                ptr.cast(),
+                                transparent_commands.len(),
+                            );
+                            device.unmap_memory(self.indirect_buffer_transparent_memory.unwrap());
+                        }
+
+                        // We repurpose these to store the DRAW COUNT
+                        self.cached_opaque_index_count = opaque_commands.len() as u32;
+                        self.cached_transparent_index_count = transparent_commands.len() as u32;
 
                         self.mesh_dirty = false;
                         self.urgent_gpu_upload = false;
@@ -2743,9 +3394,7 @@ impl VoxelEngineApp {
                                     .get_mut(&(hit_chunk_x, hit_chunk_y, hit_chunk_z))
                             {
                                 let block_index = (local_z * 256) + (local_y * 16) + local_x;
-                                let block_type = (chunk_data[(block_index / 4) as usize]
-                                    >> ((block_index % 4) * 8))
-                                    & 0xFF;
+                                let block_type = (chunk_data[block_index as usize] & 0xFF) as u32;
                                 if block_type != 0 && block_type != 6 {
                                     // Vurduk! Koordinatı ve '1.0' (vurdum) sinyalini GPU'ya yolla
                                     hit_block = cgmath::Vector4::new(
@@ -2794,7 +3443,18 @@ impl VoxelEngineApp {
                     }
 
                     // UBO GUNCELLEMESI
-                    let mut render_cam_pos = cam_pos;
+                    let tick_rate = 1.0 / 64.0;
+                    let alpha = self.physics_accumulator / tick_rate;
+                    let mut render_cam_pos = if let (Some(prev), Some(curr)) = (self.prev_camera_pos, self.camera_pos) {
+                        cgmath::Point3::new(
+                            prev.x * (1.0 - alpha) + curr.x * alpha,
+                            prev.y * (1.0 - alpha) + curr.y * alpha,
+                            prev.z * (1.0 - alpha) + curr.z * alpha,
+                        )
+                    } else {
+                        cam_pos
+                    };
+                    
                     if self.keys_down.contains(&KeyCode::ControlLeft) {
                         render_cam_pos.z -= 0.4; // Eğilirken kamera aşağı iner
                     }
@@ -2819,26 +3479,24 @@ impl VoxelEngineApp {
                         screen_res: cgmath::Vector4::new(
                             current_extent.width as f32,
                             current_extent.height as f32,
-                            self.selected_block as f32,
+                            self.inventory.get_selected_block_id() as f32,
                             0.0,
                         ),
                         hit_block,
                         sky_color: cgmath::Vector4::new(sky_color.x, sky_color.y, sky_color.z, 1.0),
                         sun_intensity: cgmath::Vector4::new(sun_intensity, 0.0, 0.0, 0.0),
-                        point_lights: {
-                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 16];
-                            use cgmath::InnerSpace;
-                            let mut lights: Vec<_> = self.light_sources.iter().map(|&(x, y, z)| {
-                                let p = cgmath::Point3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
-                                let dist = (p - render_cam_pos).magnitude2();
-                                (p, dist)
-                            }).collect();
-                            lights.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-                            for (i, l) in lights.iter().take(16).enumerate() {
-                                arr[i] = cgmath::Vector4::new(l.0.x, l.0.y, l.0.z, 1.0); // 1.0 = Parlaklık
+                        inventory_slots: {
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 10];
+                            for (i, slot) in self.inventory.slots.iter().enumerate() {
+                                let is_selected = if i == self.inventory.selected_slot { 1.0 } else { 0.0 };
+                                if let Some(item) = slot {
+                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, is_selected, 0.0);
+                                } else {
+                                    arr[i] = cgmath::Vector4::new(0.0, 0.0, is_selected, 0.0);
+                                }
                             }
                             arr
-                        }
+                        },
                     };
 
                     // === GÜNEŞ MESH'İNİ GÜNCELLE (BILLBOARD) ===
@@ -2974,13 +3632,13 @@ impl VoxelEngineApp {
                     device.cmd_bind_vertex_buffers(
                         command_buffer,
                         0,
-                        &[self.vertex_buffer.unwrap()],
+                        &[self.vertex_megabuffer.unwrap()],
                         &[0],
                     );
                     // DIKKAT: Indekslerimiz artik devasa oldugu icin UINT16 degil UINT32 kullaniliyor
                     device.cmd_bind_index_buffer(
                         command_buffer,
-                        self.index_buffer.unwrap(),
+                        self.index_megabuffer.unwrap(),
                         0,
                         vk::IndexType::UINT32,
                     );
@@ -3002,13 +3660,12 @@ impl VoxelEngineApp {
                             vk::PipelineBindPoint::GRAPHICS,
                             self.opaque_pipeline.unwrap(),
                         );
-                        device.cmd_draw_indexed(
+                        device.cmd_draw_indexed_indirect(
                             command_buffer,
-                            self.cached_opaque_index_count,
-                            1,
+                            self.indirect_buffer_opaque.unwrap(),
                             0,
-                            0,
-                            0,
+                            self.cached_opaque_index_count, // Here cached_count is actually draw_count
+                            std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
                         );
                     }
 
@@ -3019,13 +3676,12 @@ impl VoxelEngineApp {
                             vk::PipelineBindPoint::GRAPHICS,
                             self.transparent_pipeline.unwrap(),
                         );
-                        device.cmd_draw_indexed(
+                        device.cmd_draw_indexed_indirect(
                             command_buffer,
-                            self.cached_transparent_index_count,
-                            1,
-                            self.cached_opaque_index_count,
+                            self.indirect_buffer_transparent.unwrap(),
                             0,
-                            0,
+                            self.cached_transparent_index_count, // Here cached_count is actually draw_count
+                            std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
                         );
                     }
 
@@ -3075,9 +3731,9 @@ impl VoxelEngineApp {
                         .swapchains(std::slice::from_ref(&swapchain))
                         .image_indices(std::slice::from_ref(&image_index));
 
-                    let present_result = swapchain_loader
-                        .queue_present(graphics_queue, &present_info);
-                        
+                    let present_result =
+                        swapchain_loader.queue_present(graphics_queue, &present_info);
+
                     match present_result {
                         Ok(_is_suboptimal) => {
                             if self.window_resized {
@@ -3107,31 +3763,67 @@ impl VoxelEngineApp {
                         let total_ram = self.sys.total_memory() / 1048576; // MB
                         let used_ram = self.sys.used_memory() / 1048576; // MB
                         let cpu_usage = self.sys.global_cpu_usage();
-                        
-                        let block_name = match self.selected_block {
-                            1 => "Çimen", 2 => "Toprak", 3 => "Taş", 4 => "Kütük",
-                            5 => "Kum", 6 => "Su", 7 => "Yaprak", 8 => "Cam",
+
+                        let block_name = match self.inventory.get_selected_block_id() {
+                            0 => "Boş",
+                            1 => "Çimen",
+                            2 => "Toprak",
+                            3 => "Taş",
+                            4 => "Kütük",
+                            5 => "Kum",
+                            6 => "Su",
+                            7 => "Yaprak",
+                            8 => "Cam",
                             9 => "Işık Taşı",
-                            10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireçtaşı",
-                            14 => "Kar", 15 => "Buz", 16 => "Kömür Cevheri", 17 => "Bakır Cevheri",
-                            18 => "Demir Cevheri", 19 => "Obsidyen", 20 => "Kerpiç Tuğla",
-                            21 => "Kırık Taş", 22 => "Yontulmuş Taş", 23 => "Meşe Kalas",
-                            24 => "Çam Kalas", 25 => "Huş Kalas", 26 => "Uzun Çimen",
-                            27 => "Eğrelti Otu", 28 => "Çalı", 29 => "Meyve Çalısı",
-                            30 => "Kırmızı Mantar", 31 => "Kahverengi Mantar", 32 => "Sazlık",
-                            33 => "Çam Kütük", 34 => "Huş Kütük", 35 => "Saman Balyası",
-                            36 => "Kamp Ateşi", 37 => "Kil Fırın", 38 => "Kurutma Askısı",
-                            39 => "Sandık", _ => "Bilinmeyen",
+                            10 => "Çakıl",
+                            11 => "Kil",
+                            12 => "Çamur",
+                            13 => "Kireçtaşı",
+                            14 => "Kar",
+                            15 => "Buz",
+                            16 => "Kömür Cevheri",
+                            17 => "Bakır Cevheri",
+                            18 => "Demir Cevheri",
+                            19 => "Obsidyen",
+                            20 => "Kerpiç Tuğla",
+                            21 => "Kırık Taş",
+                            22 => "Yontulmuş Taş",
+                            23 => "Meşe Kalas",
+                            24 => "Çam Kalas",
+                            25 => "Huş Kalas",
+                            26 => "Uzun Çimen",
+                            27 => "Eğrelti Otu",
+                            28 => "Çalı",
+                            29 => "Meyve Çalısı",
+                            30 => "Kırmızı Mantar",
+                            31 => "Kahverengi Mantar",
+                            32 => "Sazlık",
+                            33 => "Çam Kütük",
+                            34 => "Huş Kütük",
+                            35 => "Saman Balyası",
+                            36 => "Kamp Ateşi",
+                            37 => "Kil Fırın",
+                            38 => "Kurutma Askısı",
+                            39 => "Sandık",
+                            _ => "Bilinmeyen",
                         };
 
                         println!("\x1B[2J\x1B[1;1H"); // Terminali Temizle
                         println!("========================================");
                         println!("        CEKY ENGINE - F3 METRİKLERİ     ");
                         println!("========================================");
-                        println!("Kamera       : X:{:.1} Y:{:.1} Z:{:.1}", self.camera_pos.unwrap().x, self.camera_pos.unwrap().y, self.camera_pos.unwrap().z);
+                        println!(
+                            "Kamera       : X:{:.1} Y:{:.1} Z:{:.1}",
+                            self.camera_pos.unwrap().x,
+                            self.camera_pos.unwrap().y,
+                            self.camera_pos.unwrap().z
+                        );
                         println!("Yön (Yaw/Pt) : {:.1} / {:.1}", self.yaw, self.pitch);
-                        println!("Seçili Blok  : {} (ID:{})", block_name, self.selected_block);
-                        println!("Noclip Modu  : {}", if self.is_noclip { "AÇIK" } else { "KAPALI" });
+                        println!("Seçili Slot  : {} (Blok ID: {})", self.inventory.selected_slot, self.inventory.get_selected_block_id());
+                        println!(
+                            "Noclip Modu  : {}",
+                            if self.is_noclip { "AÇIK" } else { "KAPALI" }
+                        );
                         println!("----------------------------------------");
                         println!("Aktif Chunk  : {}", self.chunk_cache.len());
                         println!("Sıradaki Ağ  : {}", self.dirty_meshes.len());
@@ -3213,19 +3905,31 @@ impl Drop for VoxelEngineApp {
                     device.free_memory(memory, None);
                 }
 
-                if let Some(buffer) = self.vertex_buffer {
+                if let Some(buffer) = self.vertex_megabuffer {
                     device.destroy_buffer(buffer, None);
                 }
-                if let Some(memory) = self.vertex_buffer_memory {
+                if let Some(memory) = self.vertex_megabuffer_memory {
                     device.free_memory(memory, None);
-                    println!("Vertex Buffer bellekten temizlendi.");
+                    println!("Vertex Megabuffer bellekten temizlendi.");
                 }
-                if let Some(buffer) = self.index_buffer {
+                if let Some(buffer) = self.index_megabuffer {
                     device.destroy_buffer(buffer, None);
                 }
-                if let Some(memory) = self.index_buffer_memory {
+                if let Some(memory) = self.index_megabuffer_memory {
                     device.free_memory(memory, None);
-                    println!("Index Buffer temizlendi.");
+                    println!("Index Megabuffer temizlendi.");
+                }
+                if let Some(buffer) = self.indirect_buffer_opaque {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.indirect_buffer_opaque_memory {
+                    device.free_memory(memory, None);
+                }
+                if let Some(buffer) = self.indirect_buffer_transparent {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.indirect_buffer_transparent_memory {
+                    device.free_memory(memory, None);
                 }
                 // YENİ: Senkronizasyon nesneleri temizleniyor
                 if let Some(fence) = self.in_flight_fence {

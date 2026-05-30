@@ -1,22 +1,22 @@
-# Ceky Engine (Vulkan Voxel Engine) - v0.5.0
+# Deadly Sins Engine (Vulkan Voxel Engine) - v0.6.0
 
-Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, yüksek performanslı ve modern bir Voxel oyun motorudur. 
+Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, devasa ölçekli, yüksek performanslı ve modern bir Voxel oyun motorudur.
 
-## 🌟 Yeni Eklenen Özellikler (v0.5.0 - Flora & Fauna Güncellemesi)
+## 🌟 Yeni Eklenen Özellikler (v0.6.0 - Işık & Optimizasyon Güncellemesi)
 Motorumuz basit bir prototipten, gerçek bir oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile devasa özellikler eklendi:
 
-- **39 Farklı Blok Desteği:** Taş, toprak, su gibi temel blokların yanı sıra Çamur, Kireçtaşı, Obsidyen, Fırın, Sandık, Kütükler, Yapraklar, Eğrelti Otu, Mantarlar ve Çalılar gibi toplam 39 adet benzersiz blok eklendi.
+- **Asenkron Chunk Yükleme & Örme (Rayon):** Dünyadaki chunk'lar artık ana döngüyü bloklamadan, arka planda paralel işçiler (Rayon Thread Pool) ile üretilir ve mesh'leri örülür. Binlerce blok yürünse bile FPS düşüşü yaşanmaz.
+- **Dinamik Işıklandırma (BFS Propagation):** 
+  - Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı.
+  - Işık kaynakları kırıldığında veya yeni bloklar konulduğunda ışık anında 3 boyutlu BFS algoritması ile dinamik olarak güncellenir.
+  - Şeffaf bloklardan (Buz, Cam, Bitkiler, Su) ışık sızması desteği.
+- **Ambient Occlusion (Çevresel Perdeleme):** Voxel köşelerindeki yumuşak gölgelendirmeler (Ambient Occlusion) Vertex Shader üzerinden donanımsal olarak hesaplanır.
+- **Vulkan Memory Suballocation (Megabuffer):** Her chunk için ayrı Vulkan allocation açmak yerine, devasa bir Vertex/Index Megabuffer tahsis edilip içinden offsetler ile alt-tahsisler (Suballocation) yapılır. "Out of Device Memory" hataları tarihe karıştı!
 - **Gelişmiş Biyom ve Dünya Üretimi (`terrain.rs`):**
-  - **Sıcaklık ve Nem (Temperature & Moisture) Haritaları:** Alanın sıcaklık ve nemine göre devasa Çam ormanları, Huş bataklıkları veya kurak çöller oluşur.
-  - **Dinamik Ağaç Geometrisi:** Ağaçlar artık sadece doku olarak değil, şekil olarak da birbirinden ayrılır. Çam ağaçları devasa ve **konik (üçgen)** yapılıyken, Huş ağaçları ince uzun ve Meşeler ise standart kısa boyludur. Her ormanda diğer ağaç türleri de nadiren belirerek gerçekçilik hissini artırır.
-  - **Yeraltı Zenginlikleri:** Kazı yaptıkça yatay Kireçtaşı katmanlarına, mağara duvarlarında beliren Kömür, Demir, Bakır ve derinlerde çıkan Obsidyen damarlarına denk gelirsiniz.
-  - **Göllerde Buzlanma:** Yüksek rakımlı (Soğuk) bölgelerdeki suların yüzeyi (Z=64) buza (Ice) dönüşürken, alt kısımları sıvı kalır.
-- **Akıllı Çarpışma (Collision) ve Fizik:**
-  - Karakteriniz çimen, çalı, eğrelti otu, mantar gibi flora bloklarının içinden engele takılmadan geçebilir.
-  - Suda yüzme (hareket yavaşlaması ve itme kuvveti) ile Eğilme (Sneak) mekanikleri de mevcuttur.
-- **Kaydırılabilir (Scrolling) Dinamik Arayüz (UI):** Seçilebilir 39 blok olduğu için arayüzdeki Hotbar dinamik olarak sağa-sola kayar (Scroll) ve ortada her zaman seçili olan bloğunuzu gösterir.
-- **Billboard (Çapraz Quad) Bitki Çizimi:** Çimen ve ot gibi detaylı bitkiler artık düz küpler olarak değil, oyuna uygun iki taraflı "X" çapraz uçaklarında (Billboard) yüksek performanslı olarak çizilir.
-- **Alpha Testing (Saydamlık):** Tamamen saydam arka planlı dokular (Örn: Çalı veya Kurutma Askısı) Opaque pass üzerinde `discard` ile yüksek FPS değerlerinde çizilirken, yarı saydam Cam ve Su blokları Transparent pass ile en son çizilir.
+  - Sıcaklık ve Nem (Temperature & Moisture) haritalarına göre devasa Çam ormanları, Huş bataklıkları veya kurak çöller oluşur.
+  - Mağara sistemleri, Yeraltı Zenginlikleri (Kömür, Demir, Obsidyen), Dinamik Ağaç Geometrileri ve Göllerde Buzlanma mekanikleri aktiftir. Toplam **39 Farklı Blok** desteklenmektedir.
+- **Physics Interpolation (Mikro-Titreme Çözümü):** Sabit zaman adımlı (Fixed Timestep) fizik motoru ile ekran yenileme hızı arasındaki uyumsuzluktan kaynaklanan mikro titremeler (Micro-Stuttering), `prev_camera_pos` kullanılarak Alpha Interpolation ile çözüldü. Yüksek Hz monitörlerde bile yağ gibi pürüzsüz kamera hareketi.
+- **Akıllı Chunk İptali (Smart Neighbor Invalidation):** Sınır komşusu chunk'lar yüklendiğinde, sadece ilgili yüzeyleri yeniden örerek (Remesh) görsel yırtılmaları ve sınır karanlıklarını anında yok eden sistem eklendi.
 
 ## 🛠️ Sistem Gereksinimleri
 - Rust (2024 Edition)
@@ -38,7 +38,6 @@ cargo run --release
 - **Sağ Tık:** Blok Koyma (Fare tekerleği ile seçilen blok)
 - **Fare Tekerleği:** Envanterdeki tüm bloklar (1'den 39'a kadar) arasında geçiş.
 - **V Tuşu:** Noclip (Duvarlardan geçme) Modu Aç/Kapat
-- **F3 Tuşu:** Gelişmiş Metrikler ve Gösterge Panelini Aç/Kapat (Terminalde görünür)
 
 ## 📂 Dünyayı Kaydetme
 Oyun kapatılırken (Pencere çarpısına basıldığında) dünya üzerinde yaptığınız tüm değişiklikler otomatik olarak `save_data.bin` dosyasına diske kaydedilir ve bir sonraki açılışta kalınan yerden yüklenir.

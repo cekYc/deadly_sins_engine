@@ -8,7 +8,7 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 hit_block;
     vec4 sky_color;
     vec4 sun_intensity;
-    vec4 point_lights[16];
+    vec4 inventory_slots[10];
 } ubo;
 
 layout(location = 0) in vec3 inPosition;

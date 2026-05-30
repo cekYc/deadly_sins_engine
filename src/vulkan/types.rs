@@ -16,5 +16,5 @@ pub struct UniformBufferObject {
     pub hit_block: cgmath::Vector4<f32>,
     pub sky_color: cgmath::Vector4<f32>,
     pub sun_intensity: cgmath::Vector4<f32>,
-    pub point_lights: [cgmath::Vector4<f32>; 16],
+    pub inventory_slots: [cgmath::Vector4<f32>; 10],
 }

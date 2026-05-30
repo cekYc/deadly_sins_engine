@@ -1,12 +1,12 @@
 use noise::{NoiseFn, Perlin};
 
-pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u32; 1024] {
+pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u16; 4096] {
     let perlin = Perlin::new(seed);
     let temp_noise = Perlin::new(seed + 1);
     let moist_noise = Perlin::new(seed + 2);
     let cave_noise = Perlin::new(seed + 3);
     
-    let mut data = [0u32; 1024];
+    let mut data = [0u16; 4096];
 
     // Ağaçların yerini bulmak için 
     // Tüm lokal x ve y için (komşu ağaçlar taşabilir) -5 ile +20 aralığında sanal ağaç noktaları bul
@@ -83,7 +83,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 let temp = temp_noise.get([(global_x as f64) * 0.01, (global_y as f64) * 0.01]);
                 let moist = moist_noise.get([(global_x as f64) * 0.01, (global_y as f64) * 0.01]);
 
-                let mut block_type: u32 = 0;
+                let mut block_type: u16 = 0;
 
                 // ARAZİ KATMANLARI
                 if global_z <= expected_z {
@@ -194,9 +194,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 // Block type kaydet
                 if block_type != 0 {
                     let block_index = (z * 256) + (y * 16) + x;
-                    let array_idx = (block_index / 4) as usize; 
-                    let byte_shift = (block_index % 4) * 8; 
-                    data[array_idx] |= block_type << byte_shift; 
+                    data[block_index as usize] = block_type;
                 }
             }
         }
@@ -217,11 +215,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 if tx >= 0 && tx < 16 && ty >= 0 && ty < 16 {
                     let local_z = global_z - chunk_z * 16;
                     let block_index = (local_z * 256) + (ty * 16) + tx;
-                    let array_idx = (block_index / 4) as usize;
-                    let byte_shift = (block_index % 4) * 8;
-
-                    data[array_idx] &= !(0xFF << byte_shift); // Temizle
-                    data[array_idx] |= tree_type << byte_shift; // KÜTÜK
+                    data[block_index as usize] = tree_type as u16;
                 }
             }
         }
@@ -255,12 +249,9 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
 
                         if lx >= 0 && lx < 16 && ly >= 0 && ly < 16 {
                             let block_index = (local_z * 256) + (ly * 16) + lx;
-                            let array_idx = (block_index / 4) as usize;
-                            let byte_shift = (block_index % 4) * 8;
-
-                            let existing = (data[array_idx] >> byte_shift) & 0xFF;
+                            let existing = data[block_index as usize] & 0xFF;
                             if existing == 0 {
-                                data[array_idx] |= 7 << byte_shift; // YAPRAK (7)
+                                data[block_index as usize] = 7;
                             }
                         }
                     }
@@ -268,5 +259,29 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
             }
         }
     }
-            data
+    
+    // GÜNEŞ IŞIĞINI (SUNLIGHT) HESAPLA
+    for lx in 0..16 {
+        for ly in 0..16 {
+            let global_x = chunk_x * 16 + lx;
+            let global_y = chunk_y * 16 + ly;
+            let bn = perlin.get([(global_x as f64) * 0.008, (global_y as f64) * 0.008]);
+            let dn = perlin.get([(global_x as f64) * 0.03, (global_y as f64) * 0.03]);
+            let ez = (bn * 50.0 + dn * 15.0).floor() as i32 + 80;
+
+            for lz in 0..16 {
+                let global_z = chunk_z * 16 + lz;
+                let block_index = (lz * 256) + (ly * 16) + lx;
+                let b = data[block_index as usize] & 0xFF;
+                let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                
+                // Yüzeyin üstündeki şeffaf bloklar her zaman tam güneş ışığı (15) alır
+                if is_transparent && global_z >= ez {
+                    data[block_index as usize] = (data[block_index as usize] & 0xF0FF) | (15 << 8);
+                }
+            }
+        }
+    }
+    
+    data
 }
