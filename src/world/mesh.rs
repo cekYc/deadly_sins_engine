@@ -137,11 +137,11 @@ pub fn worker_add_face(
 
 pub fn worker_get_block(
     x: i32, y: i32, z: i32,
-    center: &[u16; 4096],
-    nx: Option<&[u16; 4096]>, px: Option<&[u16; 4096]>,
-    ny: Option<&[u16; 4096]>, py: Option<&[u16; 4096]>,
-    nz: Option<&[u16; 4096]>, pz: Option<&[u16; 4096]>,
-) -> u16 {
+    center: &[u32; 4096],
+    nx: Option<&[u32; 4096]>, px: Option<&[u32; 4096]>,
+    ny: Option<&[u32; 4096]>, py: Option<&[u32; 4096]>,
+    nz: Option<&[u32; 4096]>, pz: Option<&[u32; 4096]>,
+) -> u32 {
     let mut data_ref = center;
     let mut lx = x;
     let mut ly = y;
@@ -162,10 +162,10 @@ pub fn worker_get_block(
 
 pub fn worker_get_block_type(
     x: i32, y: i32, z: i32,
-    center: &[u16; 4096],
-    nx: Option<&[u16; 4096]>, px: Option<&[u16; 4096]>,
-    ny: Option<&[u16; 4096]>, py: Option<&[u16; 4096]>,
-    nz: Option<&[u16; 4096]>, pz: Option<&[u16; 4096]>,
+    center: &[u32; 4096],
+    nx: Option<&[u32; 4096]>, px: Option<&[u32; 4096]>,
+    ny: Option<&[u32; 4096]>, py: Option<&[u32; 4096]>,
+    nz: Option<&[u32; 4096]>, pz: Option<&[u32; 4096]>,
 ) -> u32 {
     let raw = worker_get_block(x, y, z, center, nx, px, ny, py, nz, pz);
     (raw & 0xFF) as u32
@@ -246,10 +246,10 @@ fn is_transparent_to(block: u32, neighbor: u32) -> bool {
 
 pub fn worker_build_chunk_mesh(
     chunk_x: i32, chunk_y: i32, chunk_z: i32,
-    center: [u16; 4096],
-    nx: Option<[u16; 4096]>, px: Option<[u16; 4096]>,
-    ny: Option<[u16; 4096]>, py: Option<[u16; 4096]>,
-    nz: Option<[u16; 4096]>, pz: Option<[u16; 4096]>,
+    center: [u32; 4096],
+    nx: Option<[u32; 4096]>, px: Option<[u32; 4096]>,
+    ny: Option<[u32; 4096]>, py: Option<[u32; 4096]>,
+    nz: Option<[u32; 4096]>, pz: Option<[u32; 4096]>,
 ) -> ChunkMesh {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();

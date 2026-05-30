@@ -1,12 +1,12 @@
 use noise::{NoiseFn, Perlin};
 
-pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u16; 4096] {
+pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u32; 4096] {
     let perlin = Perlin::new(seed);
     let temp_noise = Perlin::new(seed + 1);
     let moist_noise = Perlin::new(seed + 2);
     let cave_noise = Perlin::new(seed + 3);
     
-    let mut data = [0u16; 4096];
+    let mut data = [0u32; 4096];
 
     // Ağaçların yerini bulmak için 
     // Tüm lokal x ve y için (komşu ağaçlar taşabilir) -5 ile +20 aralığında sanal ağaç noktaları bul
@@ -82,8 +82,15 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 
                 let temp = temp_noise.get([(global_x as f64) * 0.01, (global_y as f64) * 0.01]);
                 let moist = moist_noise.get([(global_x as f64) * 0.01, (global_y as f64) * 0.01]);
+                
+                // Adjust heat by height and depth
+                let mut heat = temp - ((expected_z as f64 - 64.0) * 0.005);
+                if global_z < expected_z {
+                    // Yeraltına indikçe magma yüzünden ısınır
+                    heat += ((expected_z - global_z) as f64) * 0.01;
+                }
 
-                let mut block_type: u16 = 0;
+                let mut block_type: u32 = 0;
 
                 // ARAZİ KATMANLARI
                 if global_z <= expected_z {
@@ -103,13 +110,13 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                         } else { 3 }; 
                     } else {
                         // Dağlar (Zirve)
-                        if expected_z >= 110 && temp < 0.2 {
+                        if expected_z >= 110 && heat < 0.2 {
                             block_type = if global_z == expected_z { 14 } // Kar
                             else if global_z > expected_z - 4 { 3 } // Taş
                             else { 3 };
                         }
                         // Biyomlara göre yüzey
-                        else if temp > 0.3 && moist < 0.0 {
+                        else if heat > 0.3 && moist < 0.0 {
                             // Çöl
                             block_type = if global_z > expected_z - 4 { 5 } else { 3 }; // Kum
                         } else if moist > 0.4 {
@@ -117,7 +124,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                             block_type = if global_z == expected_z { 12 } // Çamur
                             else if global_z > expected_z - 4 { 2 } // Toprak
                             else { 3 };
-                        } else if temp < 0.0 {
+                        } else if heat < 0.0 {
                             // Karlı Düzlükler
                             block_type = if global_z == expected_z { 14 } // Kar
                             else if global_z > expected_z - 4 { 2 } // Toprak
@@ -129,7 +136,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                     }
                 } else if global_z <= 64 { 
                     // SU SEVİYESİ
-                    if global_z == 64 && (temp < 0.0 || (expected_z >= 110 && temp < 0.2)) {
+                    if global_z == 64 && (heat < 0.0 || (expected_z >= 110 && heat < 0.2)) {
                         block_type = 15; // BUZ
                     } else {
                         block_type = 6; // SU
@@ -138,7 +145,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
 
                 // YÜZEY BİTKİLERİ
                 if block_type == 0 && global_z == expected_z + 1 && expected_z >= 68 {
-                    if temp <= 0.3 { // Çöl değilse
+                    if heat <= 0.3 { // Çöl değilse
                         let flora_hash = ((global_x.wrapping_mul(17) ^ global_y.wrapping_mul(31)) as u32).wrapping_add(seed) % 1000;
                         if flora_hash < 80 { // %8 şans
                             if moist > 0.2 { // Orman/Bataklık
@@ -191,11 +198,13 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                     }
                 }
 
-                // Block type kaydet
-                if block_type != 0 {
-                    let block_index = (z * 256) + (y * 16) + x;
-                    data[block_index as usize] = block_type;
-                }
+                // Block type ve Heat değerini kaydet
+                let block_index = (z * 256) + (y * 16) + x;
+                // Heat'i 0-255 arasına sıkıştır (128 = 0 Derece Nötr)
+                let heat_val = ((heat.clamp(-1.0, 1.0) * 127.0) + 128.0) as u32;
+                
+                // data format: [Bits 0-7: BlockID] [Bits 8-11: Torch] [Bits 12-15: Sun] [Bits 16-23: Heat]
+                data[block_index as usize] = block_type | (heat_val << 16);
             }
         }
     }
@@ -215,7 +224,8 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 if tx >= 0 && tx < 16 && ty >= 0 && ty < 16 {
                     let local_z = global_z - chunk_z * 16;
                     let block_index = (local_z * 256) + (ty * 16) + tx;
-                    data[block_index as usize] = tree_type as u16;
+                    let current = data[block_index as usize];
+                    data[block_index as usize] = (current & 0xFFFFFF00) | (tree_type as u32 & 0xFF);
                 }
             }
         }
@@ -249,9 +259,10 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
 
                         if lx >= 0 && lx < 16 && ly >= 0 && ly < 16 {
                             let block_index = (local_z * 256) + (ly * 16) + lx;
-                            let existing = data[block_index as usize] & 0xFF;
+                            let current = data[block_index as usize];
+                            let existing = current & 0xFF;
                             if existing == 0 {
-                                data[block_index as usize] = 7;
+                                data[block_index as usize] = (current & 0xFFFFFF00) | 7;
                             }
                         }
                     }

@@ -1,22 +1,20 @@
-# Deadly Sins Engine (Vulkan Voxel Engine) - v0.6.0
+# Deadly Sins Engine (Vulkan Voxel Engine) - v0.7.0
 
 Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, devasa ölçekli, yüksek performanslı ve modern bir Voxel oyun motorudur.
 
-## 🌟 Yeni Eklenen Özellikler (v0.6.0 - Işık & Optimizasyon Güncellemesi)
-Motorumuz basit bir prototipten, gerçek bir oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile devasa özellikler eklendi:
+## 🌟 Yeni Eklenen Özellikler (v0.7.0 - Survival & Termodinamik Güncellemesi)
+Motorumuz basit bir prototipten, gerçek bir hayatta kalma oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile devasa özellikler eklendi:
 
-- **Asenkron Chunk Yükleme & Örme (Rayon):** Dünyadaki chunk'lar artık ana döngüyü bloklamadan, arka planda paralel işçiler (Rayon Thread Pool) ile üretilir ve mesh'leri örülür. Binlerce blok yürünse bile FPS düşüşü yaşanmaz.
-- **Dinamik Işıklandırma (BFS Propagation):** 
-  - Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı.
-  - Işık kaynakları kırıldığında veya yeni bloklar konulduğunda ışık anında 3 boyutlu BFS algoritması ile dinamik olarak güncellenir.
-  - Şeffaf bloklardan (Buz, Cam, Bitkiler, Su) ışık sızması desteği.
-- **Ambient Occlusion (Çevresel Perdeleme):** Voxel köşelerindeki yumuşak gölgelendirmeler (Ambient Occlusion) Vertex Shader üzerinden donanımsal olarak hesaplanır.
-- **Vulkan Memory Suballocation (Megabuffer):** Her chunk için ayrı Vulkan allocation açmak yerine, devasa bir Vertex/Index Megabuffer tahsis edilip içinden offsetler ile alt-tahsisler (Suballocation) yapılır. "Out of Device Memory" hataları tarihe karıştı!
-- **Gelişmiş Biyom ve Dünya Üretimi (`terrain.rs`):**
-  - Sıcaklık ve Nem (Temperature & Moisture) haritalarına göre devasa Çam ormanları, Huş bataklıkları veya kurak çöller oluşur.
-  - Mağara sistemleri, Yeraltı Zenginlikleri (Kömür, Demir, Obsidyen), Dinamik Ağaç Geometrileri ve Göllerde Buzlanma mekanikleri aktiftir. Toplam **39 Farklı Blok** desteklenmektedir.
-- **Physics Interpolation (Mikro-Titreme Çözümü):** Sabit zaman adımlı (Fixed Timestep) fizik motoru ile ekran yenileme hızı arasındaki uyumsuzluktan kaynaklanan mikro titremeler (Micro-Stuttering), `prev_camera_pos` kullanılarak Alpha Interpolation ile çözüldü. Yüksek Hz monitörlerde bile yağ gibi pürüzsüz kamera hareketi.
-- **Akıllı Chunk İptali (Smart Neighbor Invalidation):** Sınır komşusu chunk'lar yüklendiğinde, sadece ilgili yüzeyleri yeniden örerek (Remesh) görsel yırtılmaları ve sınır karanlıklarını anında yok eden sistem eklendi.
+- **32-Bit Voxel Mimarisi:** Dünyadaki chunk'lar `[u32; 4096]` mimarisine geçirilerek her bir bloğun "Isı" (Heat) değeri tutması sağlandı.
+- **Termodinamik ve Isı (BFS Propagation):** 
+  - Tıpkı ışıklar gibi Isı da 3 boyutlu bir alanda yayılır. Meşaleler ortamı ısıtır. Biyoma ve yüksekliğe göre bazal bir sıcaklık mevcuttur.
+  - Vücut ısısı ortam sıcaklığına uyum sağlar.
+  - **Hipotermi (Donma):** Vücut sıcaklığı 35.0°C'nin altına düşerse oyuncu donarak hasar alır.
+  - **Hipertermi (Isı Çarpması):** Vücut sıcaklığı 41.0°C'nin üzerine çıkarsa lav veya güneş yanığından hasar alınır.
+- **Dinamik Işıklandırma (BFS Propagation):** Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı. Şeffaf bloklardan (Buz, Cam, Bitkiler, Su) ışık sızması desteği.
+- **Gelişmiş Arayüz (SDF UI):** Vulkan Shader üzerinden matematiksel (Procedural SDF) olarak çizilen Kalp (Can) ve Baloncuk (Oksijen) barları. Resim kullanılmadan pürüzsüz arayüz!
+- **Asenkron Chunk Yükleme & Örme (Rayon):** Dünyadaki chunk'lar artık ana döngüyü bloklamadan, arka planda paralel işçiler ile üretilir.
+- **Vulkan Memory Suballocation (Megabuffer):** Dev Vertex/Index Megabuffer tahsis edilip içinden offsetler ile alt-tahsisler yapılır. Out of memory hataları yaşanmaz.
 
 ## 🛠️ Sistem Gereksinimleri
 - Rust (2024 Edition)

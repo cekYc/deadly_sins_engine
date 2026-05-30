@@ -108,6 +108,39 @@ impl Inventory {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct PlayerState {
+    pub health: f32,
+    pub max_health: f32,
+    pub oxygen: f32,
+    pub max_oxygen: f32,
+    pub body_temperature: f32,
+    pub damage_cooldown: f32,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            health: 20.0,
+            max_health: 20.0,
+            oxygen: 20.0,
+            max_oxygen: 20.0,
+            body_temperature: 36.5,
+            damage_cooldown: 0.0,
+        }
+    }
+}
+
+impl PlayerState {
+    pub fn take_damage(&mut self, amount: f32) {
+        if self.damage_cooldown <= 0.0 {
+            self.health -= amount;
+            if self.health < 0.0 { self.health = 0.0; }
+            self.damage_cooldown = 1.0; // 1 saniye hasar alınmaz
+        }
+    }
+}
+
 pub struct VoxelEngineApp {
     window: Option<Window>,
     entry: Option<ash::Entry>,
@@ -175,20 +208,21 @@ pub struct VoxelEngineApp {
     last_mesh_rebuild: Option<Instant>,
     mouse_sensitivity: f32,
     movement_speed: f32,
+    player_state: PlayerState,
     mesh_dirty: bool,
     urgent_gpu_upload: bool,
     dirty_meshes: HashSet<(i32, i32, i32)>,
     urgent_upload_chunks: HashSet<(i32, i32, i32)>,
     cached_opaque_index_count: u32,
     cached_transparent_index_count: u32,
-    chunk_cache: HashMap<(i32, i32, i32), [u16; 4096]>,
-    current_chunk_data: [u16; 4096],
+    chunk_cache: HashMap<(i32, i32, i32), [u32; 4096]>,
+    current_chunk_data: [u32; 4096],
     current_chunk: (i32, i32, i32),
     mesh_cache: HashMap<(i32, i32, i32), ChunkMesh>,
     player_velocity: Vector3<f32>,
     is_grounded: bool,
-    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u16; 4096])>>,
-    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u16; 4096])>>,
+    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u32; 4096])>>,
+    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u32; 4096])>>,
     generating_chunks: HashSet<(i32, i32, i32)>,
     mesh_receiver: Option<mpsc::Receiver<((i32, i32, i32), ChunkMesh)>>,
     mesh_sender: Option<mpsc::Sender<((i32, i32, i32), ChunkMesh)>>,
@@ -277,6 +311,7 @@ impl Default for VoxelEngineApp {
             last_mesh_rebuild: None,
             mouse_sensitivity: 0.0,
             movement_speed: 0.0,
+            player_state: PlayerState::default(),
             mesh_dirty: true,
             urgent_gpu_upload: false,
             dirty_meshes: HashSet::new(),
@@ -284,7 +319,7 @@ impl Default for VoxelEngineApp {
             cached_opaque_index_count: 0,
             cached_transparent_index_count: 0,
             chunk_cache: HashMap::new(),
-            current_chunk_data: [0u16; 4096],
+            current_chunk_data: [0u32; 4096],
             current_chunk: (0, 0, 0),
             mesh_cache: HashMap::new(),
             player_velocity: Vector3::new(0.0, 0.0, 0.0),
@@ -323,9 +358,9 @@ impl VoxelEngineApp {
                 file.write_all(&cy.to_le_bytes()).unwrap();
                 file.write_all(&cz.to_le_bytes()).unwrap();
 
-                // 4096 adet u16'yı (8192 Bayt) doğrudan RAM'den diske dök (Sıfır kopyalama, Max hız!)
+                // 4096 adet u32'yi (16384 Bayt) doğrudan RAM'den diske dök
                 let data_bytes: &[u8] = unsafe {
-                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2)
+                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4)
                 };
                 file.write_all(data_bytes).unwrap();
             }
@@ -345,7 +380,7 @@ impl VoxelEngineApp {
             let mut buffer = Vec::new();
             file.read_to_end(&mut buffer).unwrap();
 
-            let chunk_size = 4 + 4 + 4 + 8192; // X + Y + Z Veri
+            let chunk_size = 4 + 4 + 4 + 16384; // X + Y + Z Veri + 4096*4 Bayt u32
             let mut offset = 0;
 
             while offset + chunk_size <= buffer.len() {
@@ -353,15 +388,15 @@ impl VoxelEngineApp {
                 let cy = i32::from_le_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
                 let cz = i32::from_le_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
 
-                let mut data = [0u16; 4096];
+                let mut data = [0u32; 4096];
                 let data_bytes = &buffer[offset + 12..offset + chunk_size];
 
-                // Diskteki baytları doğrudan u16 dizimize (RAM'e) yapıştırıyoruz
+                // Diskteki baytları doğrudan u32 dizimize (RAM'e) yapıştırıyoruz
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data_bytes.as_ptr(),
                         data.as_mut_ptr() as *mut u8,
-                        8192,
+                        16384,
                     );
                 }
 
@@ -624,7 +659,37 @@ impl VoxelEngineApp {
 
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFF) | ((light as u16 & 0xF) << 12);
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFF0FFF) | ((light as u32 & 0xF) << 12);
+        }
+    }
+
+    pub fn get_heat(&self, world_x: i32, world_y: i32, world_z: i32) -> u8 {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            ((data[block_index as usize] >> 16) & 0xFF) as u8
+        } else {
+            128 // Default neutral heat
+        }
+    }
+
+    pub fn set_heat(&mut self, world_x: i32, world_y: i32, world_z: i32, heat: u8) {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00FFFF) | ((heat as u32 & 0xFF) << 16);
         }
     }
 
@@ -671,7 +736,7 @@ impl VoxelEngineApp {
 
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xF0FF) | ((light as u16 & 0xF) << 8);
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFF0FF) | ((light as u32 & 0xF) << 8);
         }
     }
 
@@ -688,7 +753,7 @@ impl VoxelEngineApp {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             
             // Mevcut veriyi temizle (sadece ID kısmını 0-255) ve yeni ID'yi ekle
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00) | (block_id as u16 & 0xFF);
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | (block_id as u32 & 0xFF);
             
             // Mesh'in yeniden örülmesi için işarete al
             self.invalidate_mesh_cache_for_block(
@@ -772,6 +837,53 @@ impl VoxelEngineApp {
         
         while let Some((x, y, z, light)) = refill_queue.pop_front() {
             self.propagate_torchlight(x, y, z, light);
+        }
+    }
+
+    pub fn propagate_heat(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_heat: u8) {
+        let mut queue = std::collections::VecDeque::new();
+        self.set_heat(start_x, start_y, start_z, initial_heat);
+        queue.push_back((start_x, start_y, start_z, initial_heat));
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, current_heat)) = queue.pop_front() {
+            if current_heat == 128 { continue; } // Nötr ısı yayılmaz
+            
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                
+                let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
+                
+                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
+                
+                if is_transparent {
+                    let mut drop = 4; // Isı çabuk kaybolur (blok başına 4 derece)
+                    if block_id == 6 { drop = 20; } // Su ısıyı çok hızlı keser
+                    
+                    if current_heat > 128 { // Sıcaklık
+                        if current_heat > 128 + drop {
+                            let new_heat = current_heat - drop;
+                            let existing_heat = self.get_heat(nx, ny, nz);
+                            if new_heat > existing_heat {
+                                self.set_heat(nx, ny, nz, new_heat);
+                                queue.push_back((nx, ny, nz, new_heat));
+                            }
+                        }
+                    } else if current_heat < 128 { // Soğukluk
+                        if current_heat + drop < 128 {
+                            let new_heat = current_heat + drop;
+                            let existing_heat = self.get_heat(nx, ny, nz);
+                            if new_heat < existing_heat {
+                                self.set_heat(nx, ny, nz, new_heat);
+                                queue.push_back((nx, ny, nz, new_heat));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -889,7 +1001,7 @@ impl VoxelEngineApp {
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00) | (block_type as u16 & 0xFF);
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | (block_type as u32 & 0xFF);
 
             if block_type == 9 {
                 self.light_sources.insert((x, y, z));
@@ -1019,6 +1131,10 @@ impl VoxelEngineApp {
     }
 
     fn update_physics(&mut self, delta_time: f32) {
+        if self.player_state.damage_cooldown > 0.0 {
+            self.player_state.damage_cooldown -= delta_time;
+        }
+
         self.prev_camera_pos = self.camera_pos;
         let mut cam_pos = self.camera_pos.unwrap();
         let cam_front = self.camera_front.unwrap();
@@ -1077,6 +1193,16 @@ impl VoxelEngineApp {
         let in_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
 
         if in_water {
+            // Su altında oksijen azalır
+            self.player_state.oxygen -= delta_time * 2.0; // 10 saniyede boğulur (0'dan 20'ye)
+            if self.player_state.oxygen <= 0.0 {
+                self.player_state.oxygen = 0.0;
+                if self.player_state.damage_cooldown <= 0.0 {
+                    self.player_state.take_damage(1.0); // Saniyede 1 can gider
+                    self.player_state.damage_cooldown = 1.0; 
+                }
+            }
+
             // Suda hareket yavaşlar
             self.player_velocity.x *= 0.6;
             self.player_velocity.y *= 0.6;
@@ -1088,6 +1214,12 @@ impl VoxelEngineApp {
                 self.player_velocity.z -= 50.0 * delta_time; // Yavaşça batma (Hızlandırıldı)
             }
         } else {
+            // Sudan çıkınca oksijen hızla yenilenir
+            self.player_state.oxygen += delta_time * 10.0;
+            if self.player_state.oxygen > self.player_state.max_oxygen {
+                self.player_state.oxygen = self.player_state.max_oxygen;
+            }
+
             let feet_chunk_x = (cam_pos.x / 16.0).floor() as i32;
             let feet_chunk_y = (cam_pos.y / 16.0).floor() as i32;
             let feet_chunk_z = ((cam_pos.z - 2.0) / 16.0).floor() as i32;
@@ -1213,9 +1345,55 @@ impl VoxelEngineApp {
                 if self.player_velocity.z < 0.0 {
                     // Eğer aşağı düşerken çarptıysak, yere ayak basmışız demektir!
                     self.is_grounded = true;
+                    // Düşme Hasarı (Fall Damage)
+                    if self.player_velocity.z < -15.0 {
+                        let damage = ((self.player_velocity.z.abs() - 15.0) * 1.5) as f32;
+                        self.player_state.take_damage(damage);
+                    }
                 }
                 self.player_velocity.z = 0.0; // Düşmeyi durdur
             }
+        }
+
+        // 8. Termodinamik ve Isı Yayılımı
+        let cx = (cam_pos.x / 16.0).floor() as i32;
+        let cy = (cam_pos.y / 16.0).floor() as i32;
+        let cz = (cam_pos.z / 16.0).floor() as i32;
+        let lx = (cam_pos.x.floor() as i32).rem_euclid(16);
+        let ly = (cam_pos.y.floor() as i32).rem_euclid(16);
+        let lz = (cam_pos.z.floor() as i32).rem_euclid(16);
+        
+        let mut heat_val = 128;
+        if let Some(chunk_data) = self.chunk_cache.get(&(cx, cy, cz)) {
+            let block_index = (lz * 256) + (ly * 16) + lx;
+            heat_val = ((chunk_data[block_index as usize] >> 16) & 0xFF) as u8;
+        }
+        
+        // 128 = 20°C (Oda Sıcaklığı)
+        // Her 1 birim ısı = 0.5 derece değişimi
+        let ambient_temp = 20.0 + (heat_val as f32 - 128.0) * 0.5; 
+        
+        let target_body_temp = if ambient_temp > 35.0 {
+            36.5 + (ambient_temp - 35.0) * 0.5 // Çok sıcaksa vücut ısısı yükselir
+        } else if ambient_temp < 10.0 {
+            36.5 - (10.0 - ambient_temp) * 0.5 // Çok soğuksa vücut ısısı düşer
+        } else {
+            36.5 // İdeal sıcaklıkta (10-35 derece) vücut kendini 36.5'te korur
+        };
+
+        // Vücut ısısı yavaş yavaş hedefe adapte olur
+        let temp_diff = target_body_temp - self.player_state.body_temperature;
+        self.player_state.body_temperature += temp_diff * delta_time * 0.05; // Yavaş adaptasyon
+        
+        // Hipotermi (Donma)
+        if self.player_state.body_temperature < 35.0 {
+            // Eğer vücut sıcaklığı 35.0'in altındaysa saniyede 1 can hasar alır
+            self.player_state.take_damage(1.0); // take_damage içerisindeki 1.0 saniye cooldown devrede
+        }
+        // Hipertermi (Isı Çarpması)
+        else if self.player_state.body_temperature > 41.0 {
+            // Lav yanı, çok yüksek ısı
+            self.player_state.take_damage(1.0);
         }
 
         // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
@@ -2192,8 +2370,9 @@ impl ApplicationHandler for VoxelEngineApp {
 
             // 1. Resmi Diskten Okuma (CPU)
             // Resmi klasörden aç, RGB formatındaysa bile zorla RGBA (4 Kanal) yap ki bayt hizalaması GPU ile uyumlu olsun.
-            let image_object = image::open("textures/block.png")
-                .expect("Resim bulunamadı! textures/block.png dosyasını kontrol et.")
+            let image_bytes = include_bytes!("../textures/block.png");
+            let image_object = image::load_from_memory(image_bytes)
+                .expect("Resim hafızadan okunamadı! block.png verisi bozuk.")
                 .to_rgba8();
             let (tex_width, tex_height) = image_object.dimensions();
             let image_size = (tex_width * tex_height * 4) as u64; // 4 bayt = R, G, B, A
@@ -2681,7 +2860,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                             self.inventory.add_item(block_type as u32, 1);
                                             
                                             // Bloğu ID olarak 0'a çekiyoruz (Işığını falan ellemeyelim ki recalculate ederken bilsin)
-                                            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFF00) | 0;
+                                            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
                                             
                                             // Işıkları kaldır
                                             self.light_sources.remove(&(map_x, map_y, map_z));
@@ -2741,11 +2920,12 @@ impl ApplicationHandler for VoxelEngineApp {
                                                         
                                                         if existing_block == 0 || is_water {
                                                             if self.inventory.consume_selected() {
-                                                                p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFF00) | (selected_block as u16 & 0xFF);
+                                                                p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFFFFFF00) | (selected_block as u32 & 0xFF);
 
                                                                 if selected_block == 9 {
                                                                     self.light_sources.insert((prev_map_x, prev_map_y, prev_map_z));
                                                                     self.propagate_torchlight(prev_map_x, prev_map_y, prev_map_z, 15);
+                                                                    self.propagate_heat(prev_map_x, prev_map_y, prev_map_z, 160); // Torch emits heat
                                                                 } else {
                                                                     let is_transparent = selected_block == 0 || selected_block == 6 || selected_block == 7 || selected_block == 8 || selected_block == 15 || (selected_block >= 26 && selected_block <= 32) || (selected_block >= 100 && selected_block <= 106);
                                                                     self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
@@ -2890,6 +3070,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                                 cy * 16 + y,
                                                 cz * 16 + z,
                                             ));
+                                            self.propagate_heat(cx * 16 + x, cy * 16 + y, cz * 16 + z, 160); // Torch generates heat
                                         }
                                     }
                                 }
@@ -3497,6 +3678,12 @@ impl ApplicationHandler for VoxelEngineApp {
                             }
                             arr
                         },
+                        player_stats: cgmath::Vector4::new(
+                            self.player_state.health,
+                            self.player_state.oxygen,
+                            self.player_state.body_temperature,
+                            self.player_state.damage_cooldown,
+                        ),
                     };
 
                     // === GÜNEŞ MESH'İNİ GÜNCELLE (BILLBOARD) ===

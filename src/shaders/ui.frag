@@ -12,6 +12,7 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 sky_color;
     vec4 sun_intensity;
     vec4 inventory_slots[10]; // x: block_id, y: count, z: is_selected
+    vec4 player_stats; // x: health, y: oxygen, z: hunger, w: body_temp
 } ubo;
 
 void main() {
@@ -103,6 +104,94 @@ void main() {
                     if (is_selected) {
                         final_color.rgb += vec3(0.2); // Seçili slotun arkası da biraz açık
                     }
+                }
+            }
+        }
+    }
+    
+    // === 3. HEALTH BAR (Hearts) ===
+    float stat_size = 13.0 * ui_scale; // Kalp boyutu
+    float health_start_x = start_x; // Sol hizada
+    float health_start_y = start_y - stat_size - 5.0 * ui_scale; // Hotbar'ın üstünde
+    
+    if (final_color.a < 0.01 && 
+        pixel_pos.x > health_start_x && pixel_pos.x < health_start_x + stat_size * 10.0 &&
+        pixel_pos.y > health_start_y && pixel_pos.y < health_start_y + stat_size) {
+        
+        int heart_index = int(floor((pixel_pos.x - health_start_x) / stat_size));
+        vec2 h_uv = vec2(
+            fract((pixel_pos.x - health_start_x) / stat_size),
+            fract((pixel_pos.y - health_start_y) / stat_size)
+        );
+        
+        // p'yi -1.2 to 1.2 arasına çek (Y eksenini ters çeviriyoruz ki kalp düz dursun)
+        vec2 p = (h_uv - vec2(0.5, 0.45)) * 2.5; 
+        p.y = -p.y; 
+        
+        // Basit Kalp SDF formülü (x^2 + y^2 - 1)^3 - x^2 * y^3
+        float a = p.x*p.x + p.y*p.y - 1.0;
+        float d = a*a*a - p.x*p.x * p.y*p.y*p.y;
+        
+        if (d < 0.0) { // Kalbin içi
+            float health_val = ubo.player_stats.x;
+            float heart_val = health_val / 2.0; // Her kalp 2 can temsil eder
+            
+            // Eğer hasar almışsa beyaz renkte kısa süreli titreme (flash) efekti
+            bool is_flashing = ubo.player_stats.w > 0.5; // damage_cooldown > 0.5 ise flash
+            
+            if (float(heart_index) < floor(heart_val)) {
+                final_color = is_flashing ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(0.9, 0.1, 0.1, 1.0); // Tam dolu kalp
+            } else if (float(heart_index) < heart_val) {
+                if (h_uv.x < 0.5) {
+                    final_color = is_flashing ? vec4(1.0, 1.0, 1.0, 1.0) : vec4(0.9, 0.1, 0.1, 1.0); // Yarım kalp
+                } else {
+                    final_color = vec4(0.2, 0.0, 0.0, 0.6); // Boş yarım
+                }
+            } else {
+                final_color = vec4(0.2, 0.0, 0.0, 0.6); // Boş kalp
+            }
+        } else if (d < 0.5) {
+            // Siyah çerçeve (Anti-aliasing için basit sınır)
+            final_color = vec4(0.0, 0.0, 0.0, 0.8);
+        }
+    }
+    
+    // === 4. OXYGEN BAR (Bubbles) ===
+    float oxygen_val = ubo.player_stats.y;
+    if (final_color.a < 0.01 && oxygen_val < 20.0) { // Sadece su altında azalmaya başlayınca göster
+        float ox_start_x = start_x + hotbar_width - stat_size * 10.0; // Sağ hizada
+        float ox_start_y = health_start_y; // Kalplerle aynı hizada
+        
+        if (pixel_pos.x > ox_start_x && pixel_pos.x < ox_start_x + stat_size * 10.0 &&
+            pixel_pos.y > ox_start_y && pixel_pos.y < ox_start_y + stat_size) {
+            
+            int bubble_index = 9 - int(floor((pixel_pos.x - ox_start_x) / stat_size)); // Sağdan sola
+            vec2 b_uv = vec2(
+                fract((pixel_pos.x - ox_start_x) / stat_size),
+                fract((pixel_pos.y - ox_start_y) / stat_size)
+            );
+            
+            vec2 bp = (b_uv - vec2(0.5, 0.5)) * 2.0;
+            float dist = length(bp);
+            
+            if (dist < 0.7) { // Dış sınır
+                float bub_val = oxygen_val / 2.0;
+                if (float(bubble_index) < floor(bub_val)) {
+                    // Dolu baloncuk (Açık Mavi)
+                    if (dist > 0.5 && dist < 0.7) final_color = vec4(0.0, 0.5, 0.9, 1.0); // Çerçeve
+                    else if (bp.x > 0.1 && bp.y < -0.1 && dist > 0.3) final_color = vec4(0.8, 0.9, 1.0, 1.0); // Parlama
+                    else final_color = vec4(0.2, 0.7, 1.0, 0.6); // İç
+                } else if (float(bubble_index) < bub_val) {
+                    // Yarım baloncuk
+                    if (b_uv.x > 0.5) { // Sağdan sola azaldığı için yarımı sağda
+                        if (dist > 0.5 && dist < 0.7) final_color = vec4(0.0, 0.5, 0.9, 1.0);
+                        else final_color = vec4(0.2, 0.7, 1.0, 0.6);
+                    } else {
+                        if (dist > 0.5 && dist < 0.7) final_color = vec4(0.0, 0.0, 0.0, 0.5); // Boş çerçeve
+                    }
+                } else {
+                    // Boş baloncuk
+                    if (dist > 0.5 && dist < 0.7) final_color = vec4(0.0, 0.0, 0.0, 0.5); // Boş çerçeve
                 }
             }
         }
