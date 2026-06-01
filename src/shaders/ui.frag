@@ -16,17 +16,147 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 player_stats_2; // x: body_temp
 } ubo;
 
+float get_tex_id(float block_id, int face) {
+    int b = int(block_id + 0.1);
+    if (b == 1) {
+        if (face == 0) return 0.0;
+        return 3.0;
+    }
+    if (b == 2) return 1.0;
+    if (b == 3) return 2.0;
+    if (b == 4) {
+        if (face == 0) return 5.0;
+        return 4.0;
+    }
+    if (b == 5) return 6.0;
+    if (b == 6 || (b >= 100 && b <= 106)) return 7.0;
+    if (b == 7) return 8.0;
+    if (b == 8) return 9.0;
+    if (b == 9) return 10.0;
+    if (b == 10) return 11.0;
+    if (b == 11) return 12.0;
+    if (b == 12) return 13.0;
+    if (b == 13) return 14.0;
+    if (b == 14) return 15.0;
+    if (b == 15) return 16.0;
+    if (b == 16) return 17.0;
+    if (b == 17) return 18.0;
+    if (b == 18) return 19.0;
+    if (b == 19) return 20.0;
+    if (b == 20) return 21.0;
+    if (b == 21) return 22.0;
+    if (b == 22) return 23.0;
+    if (b == 23) return 24.0;
+    if (b == 24) return 25.0;
+    if (b == 25) return 26.0;
+    if (b == 26) return 27.0;
+    if (b == 27) return 28.0;
+    if (b == 28) {
+        if (face == 0) return 29.0;
+        return 30.0;
+    }
+    if (b == 29) {
+        if (face == 0) return 31.0;
+        return 32.0;
+    }
+    if (b == 30) {
+        if (face == 0) return 33.0;
+        return 34.0;
+    }
+    if (b == 31) {
+        if (face == 0) return 36.0;
+        return 37.0;
+    }
+    if (b == 32) {
+        if (face == 0) return 40.0;
+        return 39.0;
+    }
+    if (b == 33) {
+        if (face == 0) return 42.0;
+        return 41.0;
+    }
+    if (b == 34) {
+        if (face == 0) return 44.0;
+        return 43.0;
+    }
+    if (b == 35) {
+        if (face == 0) return 45.0;
+        return 46.0;
+    }
+    if (b == 36) {
+        if (face == 0) return 47.0;
+        return 48.0;
+    }
+    if (b == 37) {
+        if (face == 1) return 50.0;
+        if (face == 0) return 52.0;
+        return 51.0;
+    }
+    if (b == 38) {
+        if (face == 1) return 53.0;
+        if (face == 0) return 55.0;
+        return 54.0;
+    }
+    if (b == 39) {
+        if (face == 1) return 56.0;
+        if (face == 0) return 58.0;
+        return 57.0;
+    }
+    if (b == 40) return 59.0;
+    if (b == 41) return 60.0;
+    if (b == 42) return 61.0;
+    return 0.0;
+}
+
+bool is_flat(float block_id) {
+    int b = int(block_id + 0.1);
+    return (b >= 26 && b <= 32) || b == 42; 
+}
+
 void main() {
     // Ekran koordinatlarını hesapla (Piksel cinsinden)
     vec2 pixel_pos = vec2(fragTexCoord.x * ubo.screen_res.x, fragTexCoord.y * ubo.screen_res.y);
     vec4 final_color = vec4(0.0);
     vec2 center = ubo.screen_res.xy / 2.0;
     
+    // Eğer menüdeysek arka planı karart ve HUD'u gizle
+    float game_state = ubo.player_stats_2.z;
+    if (game_state > 0.5) {
+        // Yarı saydam siyah arka plan
+        outColor = vec4(0.0, 0.0, 0.0, 0.7);
+        return;
+    }
+    
     // === 1. CROSSHAIR (Nişangah) ===
     float dist_x = abs(pixel_pos.x - center.x);
     float dist_y = abs(pixel_pos.y - center.y);
     if ((dist_x < 1.5 && dist_y < 12.0) || (dist_y < 1.5 && dist_x < 12.0)) {
         final_color = vec4(1.0, 1.0, 1.0, 0.8); 
+    }
+    
+    // Kırılma efekti (Progress Bar)
+    float break_progress = ubo.player_stats_2.y;
+    if (break_progress > 0.0 && final_color.a < 0.1) {
+        float dx = pixel_pos.x - center.x;
+        float dy = pixel_pos.y - center.y;
+        float dist = sqrt(dx*dx + dy*dy);
+        
+        float ui_scale = max(2.0, floor(ubo.screen_res.x / 600.0));
+        float radius = 10.0 * ui_scale;
+        float thickness = 2.0 * ui_scale;
+        
+        if (dist > radius - thickness && dist < radius + thickness) {
+            float angle = atan(dy, dx); 
+            // Ekran Y aşağı doğrudur. Üst orta = -PI/2
+            float norm_angle = (angle + 1.570796) / 6.283185;
+            if (norm_angle < 0.0) norm_angle += 1.0;
+            
+            if (norm_angle <= break_progress) {
+                final_color = vec4(1.0, 1.0, 1.0, 0.9); // Dolan kısım
+            } else {
+                final_color = vec4(0.0, 0.0, 0.0, 0.4); // Boş kısım
+            }
+        }
     }
     
     // === 2. HOTBAR (Envanter Çubuğu) ===
@@ -70,37 +200,70 @@ void main() {
                     slot_uv.y > padding && slot_uv.y < 1.0 - padding) {
                     
                     vec2 tex_uv = (slot_uv - padding) / (1.0 - 2.0 * padding);
-                    
-                    int bid = int(block_id);
-                    int tex[43] = int[](
-                        0, 0, 1, 2, 4, 6, 7, 8, 9, 10,
-                        11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-                        21, 22, 23, 24, 25, 26, 27, 28, 30, 32,
-                        34, 37, 39, 41, 43, 46, 48, 51, 54, 57,
-                        59, 60, 61
-                    );
-                    float tex_id = 0.0;
-                    if (bid >= 1 && bid <= 42) {
-                        tex_id = float(tex[bid]);
-                    }
-        
                     float atlas_cols = 16.0;
                     float atlas_rows = 16.0; 
-                    float t_x = mod(tex_id, atlas_cols);
-                    float t_y = floor(tex_id / atlas_cols);
-        
-                    vec2 final_uv = vec2((t_x + tex_uv.x) / atlas_cols, (t_y + tex_uv.y) / atlas_rows);
-                    vec4 ui_tex = texture(texSampler, final_uv);
                     
-                    if (ui_tex.a > 0.1) {
-                        final_color = vec4(ui_tex.rgb, 1.0);
-                        // Seçili olan blok hafif daha parlak
-                        if (is_selected) {
-                            final_color.rgb += vec3(0.2); 
+                    if (is_flat(block_id)) {
+                        float tex_id = get_tex_id(block_id, 1);
+                        float t_x = mod(tex_id, atlas_cols);
+                        float t_y = floor(tex_id / atlas_cols);
+                        vec2 final_uv = vec2((t_x + tex_uv.x) / atlas_cols, (t_y + tex_uv.y) / atlas_rows);
+                        vec4 ui_tex = texture(texSampler, final_uv);
+                        
+                        if (ui_tex.a > 0.1) {
+                            final_color = vec4(ui_tex.rgb, 1.0);
+                        } else {
+                            final_color = vec4(0.2, 0.2, 0.2, 0.7);
                         }
                     } else {
-                        final_color = vec4(0.2, 0.2, 0.2, 0.7); // İkon arkası koyu
+                        // 3D İzometrik Küp Çizimi
+                        vec2 p_norm = (tex_uv - 0.5) * 2.0; 
+                        p_norm.x *= 0.866; // Hexagon'un tam genişliğe oturması için
+                        
+                        vec2 f_uv = vec2(0.0);
+                        int face = -1;
+                        
+                        if (p_norm.y < -abs(p_norm.x) * 0.57735) {
+                            // Top Face
+                            f_uv.x = p_norm.x * 0.57735 + p_norm.y + 1.0;
+                            f_uv.y = -p_norm.x * 0.57735 + p_norm.y + 1.0;
+                            face = 0;
+                        } else if (p_norm.x < 0.0) {
+                            // Left Face
+                            f_uv.x = p_norm.x * 1.1547 + 1.0;
+                            f_uv.y = p_norm.y - p_norm.x * 0.57735;
+                            face = 2; 
+                        } else {
+                            // Right Face
+                            f_uv.x = p_norm.x * 1.1547;
+                            f_uv.y = p_norm.y + p_norm.x * 0.57735;
+                            face = 1; 
+                        }
+                        
+                        if (f_uv.x >= 0.0 && f_uv.x <= 1.0 && f_uv.y >= 0.0 && f_uv.y <= 1.0) {
+                            float tex_id = get_tex_id(block_id, face);
+                            float t_x = mod(tex_id, atlas_cols);
+                            float t_y = floor(tex_id / atlas_cols);
+                            vec2 final_uv = vec2((t_x + f_uv.x) / atlas_cols, (t_y + f_uv.y) / atlas_rows);
+                            vec4 ui_tex = texture(texSampler, final_uv);
+                            
+                            if (ui_tex.a > 0.1) {
+                                float shade = 1.0;
+                                if (face == 1) shade = 0.8;
+                                if (face == 2) shade = 0.6;
+                                final_color = vec4(ui_tex.rgb * shade, 1.0);
+                            } else {
+                                final_color = vec4(0.2, 0.2, 0.2, 0.7);
+                            }
+                        } else {
+                            final_color = vec4(0.2, 0.2, 0.2, 0.7);
+                        }
                     }
+                    
+                    if (is_selected && final_color.a > 0.9) {
+                        final_color.rgb += vec3(0.2); 
+                    }
+
                 } else {
                     final_color = vec4(0.2, 0.2, 0.2, 0.7); // İç arkaplan koyu
                     if (is_selected) {
@@ -116,7 +279,7 @@ void main() {
     float health_start_x = start_x; // Sol hizada
     float health_start_y = start_y - stat_size - 5.0 * ui_scale; // Hotbar'ın üstünde
     
-    if (final_color.a < 0.01 && 
+    if (ubo.player_stats.x >= 0.0 && final_color.a < 0.01 && 
         pixel_pos.x > health_start_x && pixel_pos.x < health_start_x + stat_size * 10.0 &&
         pixel_pos.y > health_start_y && pixel_pos.y < health_start_y + stat_size) {
         
@@ -163,7 +326,7 @@ void main() {
     float hunger_start_x = start_x + (28.0 * ui_scale * 10.0) - stat_size * 10.0;
     float hunger_start_y = health_start_y; // Kalplerle aynı yükseklikte
     
-    if (final_color.a < 0.01 && 
+    if (ubo.player_stats.z >= 0.0 && final_color.a < 0.01 && 
         pixel_pos.x > hunger_start_x && pixel_pos.x < hunger_start_x + stat_size * 10.0 &&
         pixel_pos.y > hunger_start_y && pixel_pos.y < hunger_start_y + stat_size) {
         
@@ -205,7 +368,7 @@ void main() {
     
     // === 4. OXYGEN BAR (Bubbles) ===
     float oxygen_val = ubo.player_stats.y;
-    if (final_color.a < 0.01 && oxygen_val < 20.0) { // Sadece su altında azalmaya başlayınca göster
+    if (oxygen_val >= 0.0 && final_color.a < 0.01 && oxygen_val < 20.0) { // Sadece su altında azalmaya başlayınca göster
         float ox_start_x = start_x + hotbar_width - stat_size * 10.0; // Sağ hizada
         float ox_start_y = hunger_start_y - stat_size - 5.0 * ui_scale; // Açlık barının bir üstünde
         
@@ -249,7 +412,7 @@ void main() {
     float temp_start_x = health_start_x; // Sol hizada (Kalplerin üstünde)
     float temp_start_y = health_start_y - stat_size - 5.0 * ui_scale; 
     
-    if (final_color.a < 0.01 && 
+    if (temp_val >= -50.0 && final_color.a < 0.01 && 
         pixel_pos.x > temp_start_x && pixel_pos.x < temp_start_x + stat_size * 10.0 &&
         pixel_pos.y > temp_start_y && pixel_pos.y < temp_start_y + stat_size) {
         

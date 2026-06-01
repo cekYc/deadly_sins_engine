@@ -20,3 +20,10 @@ pub struct UniformBufferObject {
     pub player_stats: cgmath::Vector4<f32>,
     pub player_stats_2: cgmath::Vector4<f32>,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TextVertex {
+    pub pos_uv: [f32; 4], // x, y, u, v
+    pub color: [f32; 4],  // r, g, b, a
+}

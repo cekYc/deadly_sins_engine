@@ -13,20 +13,42 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant}; // Dönüş hızı için zaman tutucu
 use sysinfo::System;
 use winit::event::DeviceEvent; // Saf fare girdisi için!
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, PhysicalKey, Key, NamedKey};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
     event_loop::ActiveEventLoop,
-    window::{Window, WindowId},
+    window::{Window, WindowId, CursorGrabMode},
 };
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GameState {
+    MainMenu,
+    WorldSelect,
+    WorldCreate,
+    Playing,
+    PauseMenu,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GameMode {
+    Survival,
+    Creative,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorldMetadata {
+    pub name: String,
+    pub mode: GameMode,
+    pub created_at: u64,
+}
 
 use crate::vulkan::allocator::{ChunkAllocation, MegabufferAllocator};
 use crate::vulkan::helpers::{
     copy_buffer_to_image, create_buffer, create_image, create_shader_module,
     transition_image_layout,
 };
-use crate::vulkan::types::{UniformBufferObject, Vertex};
+use crate::vulkan::types::{UniformBufferObject, Vertex, TextVertex};
 use crate::world::mesh::{ChunkMesh, worker_build_chunk_mesh};
 use crate::world::terrain::worker_generate_chunk;
 
@@ -143,6 +165,10 @@ impl PlayerState {
             self.damage_cooldown = 1.0; // 1 saniye hasar alınmaz
         }
     }
+    
+    pub fn is_dead(&self) -> bool {
+        self.health <= 0.0
+    }
 }
 
 pub struct CollapseGroup {
@@ -171,6 +197,7 @@ pub struct VoxelEngineApp {
     opaque_pipeline: Option<vk::Pipeline>,
     transparent_pipeline: Option<vk::Pipeline>,
     ui_pipeline: Option<vk::Pipeline>,
+    text_pipeline: Option<vk::Pipeline>,
 
     // Güneş ve Zaman Sistemi
     day_time: f32,
@@ -198,6 +225,9 @@ pub struct VoxelEngineApp {
     uniform_buffers: Vec<vk::Buffer>,
     uniform_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_set_layout: Option<vk::DescriptorSetLayout>,
+    sun_index_buffer_memory: Option<vk::DeviceMemory>,
+    text_vertex_buffers: Vec<vk::Buffer>,
+    text_vertex_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_pool: Option<vk::DescriptorPool>,
     descriptor_sets: Vec<vk::DescriptorSet>,
     start_time: Option<Instant>,
@@ -208,6 +238,11 @@ pub struct VoxelEngineApp {
     texture_image_memory: Option<vk::DeviceMemory>,
     texture_image_view: Option<vk::ImageView>,
     texture_sampler: Option<vk::Sampler>,
+    
+    font_image: Option<vk::Image>,
+    font_image_memory: Option<vk::DeviceMemory>,
+    font_image_view: Option<vk::ImageView>,
+    font_sampler: Option<vk::Sampler>,
     // YENİ: FPS Kamera Sistemleri
     camera_pos: Option<Point3<f32>>,
     prev_camera_pos: Option<Point3<f32>>,
@@ -216,6 +251,10 @@ pub struct VoxelEngineApp {
     yaw: f32,
     pitch: f32,
     keys_down: HashSet<KeyCode>,
+    is_left_clicking: bool,
+    has_broken_this_click: bool,
+    breaking_pos: Option<(i32, i32, i32)>,
+    breaking_timer: f32,
     last_frame_time: Option<Instant>,
     last_mesh_rebuild: Option<Instant>,
     mouse_sensitivity: f32,
@@ -242,6 +281,8 @@ pub struct VoxelEngineApp {
     block_update_queue: VecDeque<(i32, i32, i32)>,
     last_tick_time: Option<Instant>,
     inventory: Inventory,
+    last_selected_slot: usize,
+    last_slot_change_time: Instant,
 
     // Noktasal Işık Kaynakları (Meşale, Işık Taşı vb.)
     light_sources: HashSet<(i32, i32, i32)>,
@@ -260,6 +301,15 @@ pub struct VoxelEngineApp {
     window_resized: bool,
     physics_accumulator: f32,
     collapses: Vec<CollapseGroup>,
+
+    // YENİ: Oyun Durumu ve Dünyalar
+    pub game_state: GameState,
+    pub game_mode: GameMode,
+    pub world_name: String,
+    pub worlds_list: Vec<WorldMetadata>,
+    pub input_buffer: String,
+    pub menu_selection: usize,
+    pub mouse_pos: (f64, f64),
 }
 
 impl Default for VoxelEngineApp {
@@ -282,6 +332,7 @@ impl Default for VoxelEngineApp {
             opaque_pipeline: None,
             transparent_pipeline: None,
             ui_pipeline: None,
+            text_pipeline: None,
 
             day_time: 0.25, // Öğlen vakti başla
             sun_vertex_buffer: None,
@@ -308,6 +359,11 @@ impl Default for VoxelEngineApp {
             uniform_buffers: Vec::new(),
             uniform_buffers_memory: Vec::new(),
             descriptor_set_layout: None,
+            sun_index_buffer_memory: None,
+            
+            text_vertex_buffers: Vec::new(),
+            text_vertex_buffers_memory: Vec::new(),
+            
             descriptor_pool: None,
             descriptor_sets: Vec::new(),
             start_time: None,
@@ -318,6 +374,11 @@ impl Default for VoxelEngineApp {
             texture_image_memory: None,
             texture_image_view: None,
             texture_sampler: None,
+            
+            font_image: None,
+            font_image_memory: None,
+            font_image_view: None,
+            font_sampler: None,
             camera_pos: None,
             prev_camera_pos: None,
             camera_front: None,
@@ -325,6 +386,10 @@ impl Default for VoxelEngineApp {
             yaw: 0.0,
             pitch: 0.0,
             keys_down: HashSet::new(),
+            is_left_clicking: false,
+            has_broken_this_click: false,
+            breaking_pos: None,
+            breaking_timer: 0.0,
             last_frame_time: None,
             last_mesh_rebuild: None,
             mouse_sensitivity: 0.0,
@@ -355,6 +420,8 @@ impl Default for VoxelEngineApp {
             block_update_queue: VecDeque::new(),
             last_tick_time: None,
             inventory: Inventory::new(), // Varsayılan: Toprak (Dirt)
+            last_selected_slot: 0,
+            last_slot_change_time: Instant::now(),
             light_sources: HashSet::new(),
             is_noclip: false,
             show_debug_menu: false,
@@ -364,6 +431,14 @@ impl Default for VoxelEngineApp {
             window_resized: false,
             physics_accumulator: 0.0,
             collapses: Vec::new(),
+
+            game_state: GameState::MainMenu,
+            game_mode: GameMode::Survival,
+            world_name: String::new(),
+            worlds_list: Vec::new(),
+            input_buffer: String::new(),
+            menu_selection: 0,
+            mouse_pos: (0.0, 0.0),
         }
     }
 }
@@ -372,8 +447,11 @@ impl Default for VoxelEngineApp {
 impl VoxelEngineApp {
     // DÜNYAYI KAYDET (İkili / Binary Format)
     fn save_world(&self) {
-        println!("💾 Dünya diske kaydediliyor...");
-        if let Ok(mut file) = File::create("world.bin") {
+        if self.world_name.is_empty() { return; }
+        std::fs::create_dir_all("worlds").unwrap_or(());
+        let file_path = format!("worlds/{}.bin", self.world_name);
+        println!("💾 Dünya diske kaydediliyor: {}", file_path);
+        if let Ok(mut file) = File::create(&file_path) {
             for (&(cx, cy, cz), data) in &self.chunk_cache {
                 // cz eklendi
                 // Koordinatları 4'er bayta çevir (Little Endian)
@@ -394,12 +472,17 @@ impl VoxelEngineApp {
         } else {
             println!("❌ Dosya oluşturulamadı!");
         }
+        self.save_player_data();
     }
 
     // DÜNYAYI YÜKLE
     fn load_world(&mut self) {
-        if let Ok(mut file) = File::open("world.bin") {
-            println!("📂 Kayıtlı dünya bulundu, yükleniyor...");
+        if self.world_name.is_empty() { return; }
+        self.chunk_cache.clear();
+        self.mesh_cache.clear();
+        let file_path = format!("worlds/{}.bin", self.world_name);
+        if let Ok(mut file) = File::open(&file_path) {
+            println!("📂 Kayıtlı dünya bulundu, yüklendi: {}", file_path);
             let mut buffer = Vec::new();
             file.read_to_end(&mut buffer).unwrap();
 
@@ -445,23 +528,150 @@ impl VoxelEngineApp {
                     let idx = (lz * 256) + (ly * 16) + lx;
                     println!("DEBUG: Chunk(-8, 4, 1) loaded. Block({}, {}, {}) heat = {}", lx, ly, lz, (data[idx as usize] >> 16) & 0xFF);
                 }
-
                 self.chunk_cache.insert((cx, cy, cz), data);
                 offset += chunk_size;
             }
-            println!(
-                "✅ {} Chunk başarıyla belleğe yüklendi!",
-                self.chunk_cache.len()
-            );
+            println!("✅ {} Chunk başarıyla belleğe yüklendi!", self.chunk_cache.len());
         } else {
             println!("🌱 Kayıtlı dünya yok, sıfırdan oluşturulacak.");
         }
-        
-        // Işık Taşı Hilesi (Slot 1'e 64 adet Işık Taşı ver)
-        self.inventory.slots[1] = Some(ItemStack { block_id: 9, count: 64 });
+        // Işık Taşı Hilesi (Slot 1'e 64 adet Işık Taşı ver) (Removed because load_player_data handles inventory now)
         
         // Başlangıç Güneş Işığı (Sadece Yüzey)
         self.initialize_sunlight();
+        
+        self.load_player_data();
+    }
+
+    fn save_metadata(&self) {
+        if self.world_name.is_empty() { return; }
+        std::fs::create_dir_all("worlds").unwrap_or(());
+        let file_path = format!("worlds/{}.meta", self.world_name);
+        if let Ok(mut file) = std::fs::File::create(&file_path) {
+            let mode_str = match self.game_mode {
+                GameMode::Creative => "Creative",
+                GameMode::Survival => "Survival",
+            };
+            writeln!(file, "name={}", self.world_name).unwrap();
+            writeln!(file, "mode={}", mode_str).unwrap();
+            let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or(std::time::Duration::ZERO).as_secs();
+            writeln!(file, "created_at={}", timestamp).unwrap();
+        }
+    }
+
+    fn save_player_data(&self) {
+        if self.world_name.is_empty() { return; }
+        let file_path = format!("worlds/{}.player", self.world_name);
+        if let Ok(mut file) = std::fs::File::create(&file_path) {
+            let p = self.camera_pos.unwrap_or(cgmath::Point3::new(0.0, 100.0, 0.0));
+            writeln!(file, "pos={},{},{}", p.x, p.y, p.z).unwrap();
+            writeln!(file, "rot={},{}", self.yaw, self.pitch).unwrap();
+            writeln!(file, "stats={},{},{},{}", self.player_state.health, self.player_state.hunger, self.player_state.oxygen, self.player_state.body_temperature).unwrap();
+            for (i, slot) in self.inventory.slots.iter().enumerate() {
+                if let Some(item) = slot {
+                    writeln!(file, "inv_{}={},{}", i, item.block_id, item.count).unwrap();
+                } else {
+                    writeln!(file, "inv_{}=0,0", i).unwrap();
+                }
+            }
+        }
+    }
+
+    fn load_player_data(&mut self) {
+        if self.world_name.is_empty() { return; }
+        let file_path = format!("worlds/{}.player", self.world_name);
+        
+        // Varsayılan değerler
+        self.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 100.0));
+        self.prev_camera_pos = self.camera_pos;
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.player_state.health = 20.0;
+        self.player_state.hunger = 100.0;
+        self.player_state.oxygen = 20.0;
+        self.player_state.body_temperature = 37.0;
+        self.inventory.slots = [None; 10];
+        
+        if let Ok(content) = std::fs::read_to_string(&file_path) {
+            for line in content.lines() {
+                if let Some(rest) = line.strip_prefix("pos=") {
+                    let parts: Vec<&str> = rest.split(',').collect();
+                    if parts.len() == 3 {
+                        if let (Ok(x), Ok(y), Ok(z)) = (parts[0].parse(), parts[1].parse(), parts[2].parse()) {
+                            self.camera_pos = Some(cgmath::Point3::new(x, y, z));
+                            self.prev_camera_pos = self.camera_pos;
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("rot=") {
+                    let parts: Vec<&str> = rest.split(',').collect();
+                    if parts.len() == 2 {
+                        if let (Ok(y), Ok(p)) = (parts[0].parse(), parts[1].parse()) {
+                            self.yaw = y;
+                            self.pitch = p;
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("stats=") {
+                    let parts: Vec<&str> = rest.split(',').collect();
+                    if parts.len() == 4 {
+                        if let (Ok(h), Ok(hu), Ok(o), Ok(t)) = (parts[0].parse(), parts[1].parse(), parts[2].parse(), parts[3].parse()) {
+                            self.player_state.health = h;
+                            self.player_state.hunger = hu;
+                            self.player_state.oxygen = o;
+                            self.player_state.body_temperature = t;
+                        }
+                    }
+                } else if line.starts_with("inv_") {
+                    let parts: Vec<&str> = line[4..].split('=').collect();
+                    if parts.len() == 2 {
+                        if let Ok(idx) = parts[0].parse::<usize>() {
+                            let item_parts: Vec<&str> = parts[1].split(',').collect();
+                            if item_parts.len() == 2 && idx < 10 {
+                                if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    if id > 0 && count > 0 {
+                                        self.inventory.slots[idx] = Some(ItemStack { block_id: id, count });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Hiç player verisi yoksa varsayılan envanter (tamamen boş)
+        }
+    }
+
+    fn load_worlds_list(&mut self) {
+        self.worlds_list.clear();
+        std::fs::create_dir_all("worlds").unwrap_or(());
+        if let Ok(entries) = std::fs::read_dir("worlds") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().unwrap_or_default() == "meta" {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        let mut name = String::new();
+                        let mut mode = GameMode::Survival;
+                        let mut created_at = 0;
+                        for line in content.lines() {
+                            if let Some(rest) = line.strip_prefix("name=") {
+                                name = rest.to_string();
+                            } else if let Some(rest) = line.strip_prefix("mode=") {
+                                if rest == "Creative" {
+                                    mode = GameMode::Creative;
+                                }
+                            } else if let Some(rest) = line.strip_prefix("created_at=") {
+                                created_at = rest.parse().unwrap_or(0);
+                            }
+                        }
+                        if !name.is_empty() {
+                            self.worlds_list.push(WorldMetadata { name, mode, created_at });
+                        }
+                    }
+                }
+            }
+        }
+        self.worlds_list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        self.menu_selection = 0;
     }
 
     fn initialize_sunlight(&mut self) {
@@ -572,6 +782,50 @@ impl VoxelEngineApp {
             }
         }
         false
+    }
+    
+    fn execute_block_break(
+        &mut self,
+        map_x: i32, map_y: i32, map_z: i32,
+        chunk_x: i32, chunk_y: i32, chunk_z: i32,
+        local_x: i32, local_y: i32, local_z: i32,
+        block_type: u32,
+    ) {
+        if let Some(audio) = &self.audio_engine {
+            audio.play_sound("sounds/break.ogg");
+        }
+        println!("💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}", map_x, map_y, map_z);
+        
+        if block_type == 7 || block_type == 40 || block_type == 41 {
+            let hash = (map_x.wrapping_mul(73856093) ^ map_y.wrapping_mul(19349663) ^ map_z.wrapping_mul(83492791)) as u32;
+            if hash % 10 == 0 {
+                println!("🍎 Yapraklardan bir elma düştü!");
+                self.inventory.add_item(42, 1);
+            }
+        } else {
+            self.inventory.add_item(block_type, 1);
+        }
+        
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
+        }
+        
+        self.light_sources.remove(&(map_x, map_y, map_z));
+        self.remove_torchlight(map_x, map_y, map_z);
+        self.remove_sunlight(map_x, map_y, map_z);
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        for &(dx, dy, dz) in &dirs {
+            let t_val = self.get_torchlight(map_x + dx, map_y + dy, map_z + dz);
+            if t_val > 0 { self.propagate_torchlight(map_x + dx, map_y + dy, map_z + dz, t_val); }
+            let s_val = self.get_sunlight(map_x + dx, map_y + dy, map_z + dz);
+            if s_val > 0 { self.propagate_sunlight(map_x + dx, map_y + dy, map_z + dz, s_val); }
+        }
+
+        self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
+        self.queue_surrounding_blocks(map_x, map_y, map_z);
+        self.remove_support(map_x, map_y, map_z);
     }
 
     fn invalidate_mesh_cache_for_block(
@@ -1452,6 +1706,24 @@ impl VoxelEngineApp {
     }
 
     fn update_physics(&mut self, delta_time: f32) {
+        if self.game_mode == GameMode::Creative {
+            self.player_state.health = 20.0;
+            self.player_state.hunger = 100.0;
+            self.player_state.oxygen = 20.0;
+        }
+
+        if self.player_state.is_dead() {
+            println!("💀 Oyuncu öldü! Yeniden doğuluyor...");
+            self.player_state.health = 20.0;
+            self.player_state.hunger = 100.0;
+            self.player_state.oxygen = 20.0;
+            self.player_state.body_temperature = 37.0;
+            self.inventory.slots = [None; 10];
+            self.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 100.0));
+            self.yaw = 0.0;
+            self.pitch = 0.0;
+        }
+
         if self.player_state.damage_cooldown > 0.0 {
             self.player_state.damage_cooldown -= delta_time;
         }
@@ -1640,14 +1912,23 @@ impl VoxelEngineApp {
             );
             let mut can_move_x = !self.check_collision(next_x, p_width, p_height);
             if can_move_x && is_sneaking && self.is_grounded && !in_water {
-                let check_z = cam_pos.z - p_height - 0.1;
-                let cx = (next_x.x / 16.0).floor() as i32;
-                let cy = (next_x.y / 16.0).floor() as i32;
-                let cz = (check_z / 16.0).floor() as i32;
-                let lx = (next_x.x.floor() as i32).rem_euclid(16);
-                let ly = (next_x.y.floor() as i32).rem_euclid(16);
-                let lz = (check_z.floor() as i32).rem_euclid(16);
-                if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
+                let check_z = (cam_pos.z - p_height - 0.1).floor() as i32;
+                let mut any_solid = false;
+                let min_x = next_x.x - p_width / 2.0;
+                let max_x = next_x.x + p_width / 2.0;
+                let min_y = next_x.y - p_width / 2.0;
+                let max_y = next_x.y + p_width / 2.0;
+                
+                for &bx in &[min_x.floor() as i32, max_x.floor() as i32] {
+                    for &by in &[min_y.floor() as i32, max_y.floor() as i32] {
+                        let bt = self.get_block_global(bx, by, check_z);
+                        if bt != 0 && bt != 6 && bt < 100 {
+                            any_solid = true;
+                        }
+                    }
+                }
+                
+                if !any_solid {
                     can_move_x = false;
                 }
             }
@@ -1665,14 +1946,23 @@ impl VoxelEngineApp {
             );
             let mut can_move_y = !self.check_collision(next_y, p_width, p_height);
             if can_move_y && is_sneaking && self.is_grounded && !in_water {
-                let check_z = cam_pos.z - p_height - 0.1;
-                let cx = (next_y.x / 16.0).floor() as i32;
-                let cy = (next_y.y / 16.0).floor() as i32;
-                let cz = (check_z / 16.0).floor() as i32;
-                let lx = (next_y.x.floor() as i32).rem_euclid(16);
-                let ly = (next_y.y.floor() as i32).rem_euclid(16);
-                let lz = (check_z.floor() as i32).rem_euclid(16);
-                if self.get_block_type(cx, cy, cz, lx, ly, lz) == 0 {
+                let check_z = (cam_pos.z - p_height - 0.1).floor() as i32;
+                let mut any_solid = false;
+                let min_x = next_y.x - p_width / 2.0;
+                let max_x = next_y.x + p_width / 2.0;
+                let min_y = next_y.y - p_width / 2.0;
+                let max_y = next_y.y + p_width / 2.0;
+                
+                for &bx in &[min_x.floor() as i32, max_x.floor() as i32] {
+                    for &by in &[min_y.floor() as i32, max_y.floor() as i32] {
+                        let bt = self.get_block_global(bx, by, check_z);
+                        if bt != 0 && bt != 6 && bt < 100 {
+                            any_solid = true;
+                        }
+                    }
+                }
+                
+                if !any_solid {
                     can_move_y = false;
                 }
             }
@@ -2007,7 +2297,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Voxel Engine - Saf Performans")
+                .with_title("Project M - Alpha v0.1.5")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -2392,7 +2682,14 @@ impl ApplicationHandler for VoxelEngineApp {
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT); // Doku pikselleri (Fragment) boyar!
 
-            let bindings = [ubo_layout_binding, sampler_layout_binding];
+            // FONT Doku Okuyucusu (Binding 2)
+            let font_sampler_layout_binding = vk::DescriptorSetLayoutBinding::default()
+                .binding(2)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT);
+
+            let bindings = [ubo_layout_binding, sampler_layout_binding, font_sampler_layout_binding];
             let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
 
             let descriptor_set_layout = unsafe {
@@ -2615,6 +2912,59 @@ impl ApplicationHandler for VoxelEngineApp {
                     .expect("UI Pipeline oluşturulamadı!")
             };
             let ui_pipeline = ui_pipelines[0];
+
+            // === 4. TEXT PIPELINE ===
+            let text_vert_code = include_bytes!("shaders/text_vert.spv");
+            let text_frag_code = include_bytes!("shaders/text_frag.spv");
+            
+            let text_vert_module = create_shader_module(&device, text_vert_code);
+            let text_frag_module = create_shader_module(&device, text_frag_code);
+            
+            let text_shader_stages = [
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(text_vert_module).name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(text_frag_module).name(c"main"),
+            ];
+
+            let text_binding_descriptions = [vk::VertexInputBindingDescription::default()
+                .binding(0)
+                .stride(std::mem::size_of::<TextVertex>() as u32)
+                .input_rate(vk::VertexInputRate::VERTEX)];
+
+            let text_attribute_descriptions = [
+                vk::VertexInputAttributeDescription::default().binding(0).location(0).format(vk::Format::R32G32B32A32_SFLOAT).offset(0), // pos_uv
+                vk::VertexInputAttributeDescription::default().binding(0).location(1).format(vk::Format::R32G32B32A32_SFLOAT).offset(16), // color
+            ];
+
+            let text_vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+                .vertex_binding_descriptions(&text_binding_descriptions)
+                .vertex_attribute_descriptions(&text_attribute_descriptions);
+
+            let mut text_rasterizer = rasterizer;
+            text_rasterizer.cull_mode = vk::CullModeFlags::NONE;
+
+            let text_pipeline_info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&text_shader_stages)
+                .vertex_input_state(&text_vertex_input)
+                .input_assembly_state(&input_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&text_rasterizer)
+                .multisample_state(&multisampling)
+                .depth_stencil_state(&ui_depth) // No depth test for text
+                .color_blend_state(&transparent_color_blending) // Alpha blending
+                .dynamic_state(&dynamic_state_info)
+                .layout(pipeline_layout)
+                .render_pass(render_pass)
+                .subpass(0);
+
+            let text_pipelines = unsafe {
+                device.create_graphics_pipelines(vk::PipelineCache::null(), &[text_pipeline_info], None).expect("Text Pipeline oluşturulamadı!")
+            };
+            let text_pipeline = text_pipelines[0];
+
+            unsafe {
+                device.destroy_shader_module(text_vert_module, None);
+                device.destroy_shader_module(text_frag_module, None);
+            }
 
             // ÇOK KRİTİK: Pipeline yaratıldıktan sonra, makine kodları doğrudan Pipeline'ın
             // içine kopyalanır. Artık geçici Shader Modüllerine ihtiyacımız yok, çöpe atıyoruz!
@@ -2916,6 +3266,41 @@ impl ApplicationHandler for VoxelEngineApp {
 
             let texture_sampler = unsafe { device.create_sampler(&sampler_info, None).unwrap() };
 
+            // === FONT TEXTURE YÜKLEME ===
+            let font_image_bytes = include_bytes!("../textures/font.png");
+            let font_image_object = image::load_from_memory(font_image_bytes).unwrap().to_rgba8();
+            let (ftex_width, ftex_height) = font_image_object.dimensions();
+            let fimage_size = (ftex_width * ftex_height * 4) as u64;
+            let fpixels = font_image_object.into_raw();
+
+            let (fstaging_buffer, fstaging_buffer_memory) = create_buffer(
+                &instance, &device, chosen_device, fimage_size,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+            unsafe {
+                let data_ptr = device.map_memory(fstaging_buffer_memory, 0, fimage_size, vk::MemoryMapFlags::empty()).unwrap();
+                std::ptr::copy_nonoverlapping(fpixels.as_ptr(), data_ptr.cast(), fpixels.len());
+                device.unmap_memory(fstaging_buffer_memory);
+            }
+            let (font_image_l, font_image_memory_l) = create_image(
+                &instance, &device, chosen_device, ftex_width, ftex_height,
+                vk::Format::R8G8B8A8_SRGB, vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
+            );
+            transition_image_layout(&device, command_pool, graphics_queue, font_image_l, vk::Format::R8G8B8A8_SRGB, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+            copy_buffer_to_image(&device, command_pool, graphics_queue, fstaging_buffer, font_image_l, ftex_width, ftex_height);
+            transition_image_layout(&device, command_pool, graphics_queue, font_image_l, vk::Format::R8G8B8A8_SRGB, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            unsafe {
+                device.destroy_buffer(fstaging_buffer, None);
+                device.free_memory(fstaging_buffer_memory, None);
+            }
+            let fview_info = vk::ImageViewCreateInfo::default()
+                .image(font_image_l).view_type(vk::ImageViewType::TYPE_2D).format(vk::Format::R8G8B8A8_SRGB)
+                .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
+            let font_image_view_l = unsafe { device.create_image_view(&fview_info, None).unwrap() };
+            // Font için linear interpolation iyi olabilir ama pixel art için nearest kullanıyoruz
+            let font_sampler_l = unsafe { device.create_sampler(&sampler_info, None).unwrap() };
+
             // === UNIFORM BUFFERS VE DESCRIPTORS OLUŞTURMA ===
             // Swapchain'de kaç tuval (Image) varsa o kadar UBO yaratıyoruz (Her kare için ayrı bellek)
             let swapchain_images_count = swapchain_image_views.len();
@@ -2923,6 +3308,9 @@ impl ApplicationHandler for VoxelEngineApp {
 
             let mut uniform_buffers = Vec::new();
             let mut uniform_buffers_memory = Vec::new();
+            
+            let mut text_vertex_buffers = Vec::new();
+            let mut text_vertex_buffers_memory = Vec::new();
 
             for _ in 0..swapchain_images_count {
                 let (buffer, memory) = create_buffer(
@@ -2931,12 +3319,24 @@ impl ApplicationHandler for VoxelEngineApp {
                     chosen_device,
                     ubo_size,
                     vk::BufferUsageFlags::UNIFORM_BUFFER,
-                    // Bu sefer DEVICE_LOCAL değil! CPU her karede buraya veri yazacağı için
-                    // RAM'de (HOST_VISIBLE) tutuyoruz ki sürekli PCIe kopyalaması ile uğraşmayalım.
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
                 );
                 uniform_buffers.push(buffer);
                 uniform_buffers_memory.push(memory);
+                
+                // Text Engine için her kareye 4096 vertex'lik (yaklaşık 1000 karakter) yer ayırıyoruz.
+                let max_text_vertices = 4096;
+                let text_buffer_size = (std::mem::size_of::<TextVertex>() * max_text_vertices) as u64;
+                let (t_buffer, t_memory) = create_buffer(
+                    &instance,
+                    &device,
+                    chosen_device,
+                    text_buffer_size,
+                    vk::BufferUsageFlags::VERTEX_BUFFER,
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                );
+                text_vertex_buffers.push(t_buffer);
+                text_vertex_buffers_memory.push(t_memory);
             }
 
             // Descriptor Pool (Havuz) Yaratımı
@@ -2979,6 +3379,10 @@ impl ApplicationHandler for VoxelEngineApp {
 
             // 1. ÖNCE KAYIT: Nesneleri döngüden hemen önce güvenle motorun (self) içine kaydediyoruz
             // (Not: Eğer bu atamaları resumed fonksiyonunun en altına da yazdıysan, oradakileri silebilirsin)
+            self.font_image = Some(font_image_l);
+            self.font_image_memory = Some(font_image_memory_l);
+            self.font_image_view = Some(font_image_view_l);
+            self.font_sampler = Some(font_sampler_l);
             self.texture_image = Some(texture_image);
             self.texture_image_memory = Some(texture_image_memory);
             self.texture_image_view = Some(texture_image_view);
@@ -2997,11 +3401,16 @@ impl ApplicationHandler for VoxelEngineApp {
                 let buffer_infos = [buffer_info];
 
                 // 2. Doku (Texture/Sampler) Bilgisi
-                let image_info = vk::DescriptorImageInfo::default()
+                let image_infos = [vk::DescriptorImageInfo::default()
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                     .image_view(self.texture_image_view.unwrap())
-                    .sampler(self.texture_sampler.unwrap());
-                let image_infos = [image_info];
+                    .sampler(self.texture_sampler.unwrap())];
+
+                // FONT
+                let font_image_infos = [vk::DescriptorImageInfo::default()
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .image_view(self.font_image_view.unwrap())
+                    .sampler(self.font_sampler.unwrap())];
 
                 let descriptor_writes = [
                     // UBO'yu Binding 0'a yaz
@@ -3018,6 +3427,13 @@ impl ApplicationHandler for VoxelEngineApp {
                         .dst_array_element(0)
                         .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                         .image_info(&image_infos),
+                    // Fontu Binding 2'ye yaz
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(descriptor_sets[i])
+                        .dst_binding(2)
+                        .dst_array_element(0)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(&font_image_infos),
                 ];
 
                 unsafe {
@@ -3026,8 +3442,13 @@ impl ApplicationHandler for VoxelEngineApp {
             }
 
             // Fareyi pencerenin içine kilitle ve gizle (Gerçek FPS modu)
-            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
-            window.set_cursor_visible(false);
+            if self.game_state == GameState::Playing {
+                let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
+                window.set_cursor_visible(false);
+            } else {
+                let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+                window.set_cursor_visible(true);
+            }
 
             // ... (diğer atamalar)
             self.camera_up = Some(Vector3::new(0.0, 0.0, 1.0)); // Z ekseni yukarı
@@ -3115,6 +3536,7 @@ impl ApplicationHandler for VoxelEngineApp {
             self.opaque_pipeline = Some(opaque_pipeline);
             self.transparent_pipeline = Some(transparent_pipeline);
             self.ui_pipeline = Some(ui_pipeline);
+            self.text_pipeline = Some(text_pipeline);
             self.swapchain_extent = Some(extent);
             self.image_available_semaphore = Some(image_available_semaphore);
             self.render_finished_semaphore = Some(render_finished_semaphore);
@@ -3125,6 +3547,8 @@ impl ApplicationHandler for VoxelEngineApp {
 
             self.uniform_buffers = uniform_buffers;
             self.uniform_buffers_memory = uniform_buffers_memory;
+            self.text_vertex_buffers = text_vertex_buffers;
+            self.text_vertex_buffers_memory = text_vertex_buffers_memory;
             self.descriptor_set_layout = Some(descriptor_set_layout);
             self.descriptor_pool = Some(descriptor_pool);
             self.descriptor_sets = descriptor_sets;
@@ -3152,16 +3576,49 @@ impl ApplicationHandler for VoxelEngineApp {
             WindowEvent::KeyboardInput {
                 event: kb_event, ..
             } => {
+                if self.game_state == GameState::WorldCreate {
+                    if kb_event.state.is_pressed() {
+                        if kb_event.logical_key == Key::Named(NamedKey::Backspace) {
+                            self.input_buffer.pop();
+                        } else if let Key::Character(c) = kb_event.logical_key.as_ref() {
+                            if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_') {
+                                self.input_buffer.push_str(c);
+                            }
+                        }
+                    }
+                    return; // Menüde diğer tuşları (WASD vs) işletme
+                }
+
+                if self.game_state != GameState::Playing {
+                    return; // Sadece oyundayken tuş girdilerini al
+                }
+
                 if let PhysicalKey::Code(keycode) = kb_event.physical_key {
                     if kb_event.state.is_pressed() {
                         self.keys_down.insert(keycode);
 
+                        if keycode == KeyCode::Escape && !kb_event.repeat {
+                            if self.game_state == GameState::Playing {
+                                self.game_state = GameState::PauseMenu;
+                                if let Some(window) = &self.window {
+                                    let _ = window.set_cursor_grab(CursorGrabMode::None);
+                                    window.set_cursor_visible(true);
+                                }
+                            } else if self.game_state == GameState::PauseMenu {
+                                self.game_state = GameState::Playing;
+                                if let Some(window) = &self.window {
+                                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                    window.set_cursor_visible(false);
+                                }
+                            }
+                            self.keys_down.clear(); // Reset keys
+                        }
+
                         if keycode == KeyCode::KeyV && !kb_event.repeat {
-                            self.is_noclip = !self.is_noclip;
-                            println!(
-                                "Noclip Modu: {}",
-                                if self.is_noclip { "AÇIK" } else { "KAPALI" }
-                            );
+                            if self.game_mode == GameMode::Creative {
+                                self.is_noclip = !self.is_noclip;
+                                println!("Noclip Modu: {}", if self.is_noclip { "AÇIK" } else { "KAPALI" });
+                            }
                         }
                         
                         if keycode == KeyCode::KeyM && !kb_event.repeat {
@@ -3183,12 +3640,12 @@ impl ApplicationHandler for VoxelEngineApp {
             // Farenin sol (Kırma) ve sağ (Koyma) tıkını dinliyoruz.
             WindowEvent::MouseWheel { delta, .. } => {
                 if let winit::event::MouseScrollDelta::LineDelta(_x, y) = delta {
-                    if y > 0.0 {
+                    if y < 0.0 {
                         self.inventory.selected_slot += 1;
                         if self.inventory.selected_slot > 9 {
                             self.inventory.selected_slot = 0;
                         }
-                    } else if y < 0.0 {
+                    } else if y > 0.0 {
                         if self.inventory.selected_slot == 0 {
                             self.inventory.selected_slot = 9;
                         } else {
@@ -3213,11 +3670,181 @@ impl ApplicationHandler for VoxelEngineApp {
                 }
             }
 
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_pos = (position.x, position.y);
+            }
+            
             WindowEvent::MouseInput { state, button, .. } => {
-                if state.is_pressed()
-                    && (button == winit::event::MouseButton::Left
-                        || button == winit::event::MouseButton::Right)
-                {
+                if self.game_state != GameState::Playing && state.is_pressed() && button == winit::event::MouseButton::Left {
+                    let extent = self.swapchain_extent.unwrap();
+                    let ui_scale = ((extent.width as f32) / 600.0).floor().max(2.0);
+                    let mx = self.mouse_pos.0 as f32;
+                    let my = self.mouse_pos.1 as f32;
+                    
+                    if self.game_state == GameState::MainMenu {
+                        let cx = extent.width as f32 / 2.0;
+                        let cy = extent.height as f32 / 2.0;
+                        
+                        // btn1: TEK OYUNCULU
+                        if my > cy - 30.0 * ui_scale && my < cy {
+                            self.load_worlds_list();
+                            if self.worlds_list.is_empty() {
+                                self.game_state = GameState::WorldCreate;
+                            } else {
+                                self.game_state = GameState::WorldSelect;
+                            }
+                        }
+                        // btn3: CIKIS
+                        else if my > cy + 70.0 * ui_scale && my < cy + 100.0 * ui_scale {
+                            event_loop.exit();
+                        }
+                    } else if self.game_state == GameState::WorldSelect {
+                        let cx = extent.width as f32 / 2.0;
+                        let mut btn_y = 50.0 * ui_scale + 60.0 * ui_scale;
+                        
+                        // Select world
+                        for i in 0..self.worlds_list.len() {
+                            if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
+                                self.menu_selection = i;
+                            }
+                            btn_y += 30.0 * ui_scale;
+                        }
+                        btn_y += 20.0 * ui_scale;
+                        
+                        if !self.worlds_list.is_empty() {
+                            // LOAD
+                            if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
+                                self.world_name = self.worlds_list[self.menu_selection].name.clone();
+                                self.game_mode = self.worlds_list[self.menu_selection].mode;
+                                self.load_world();
+                                self.game_state = GameState::Playing;
+                                if let Some(window) = &self.window {
+                                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                    window.set_cursor_visible(false);
+                                }
+                            }
+                            btn_y += 30.0 * ui_scale;
+                            // DELETE
+                            if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
+                                let name = self.worlds_list[self.menu_selection].name.clone();
+                                let _ = std::fs::remove_file(format!("worlds/{}.meta", name));
+                                let _ = std::fs::remove_file(format!("worlds/{}.bin", name));
+                                let _ = std::fs::remove_file(format!("worlds/{}.player", name));
+                                self.load_worlds_list();
+                                if self.worlds_list.is_empty() {
+                                    self.game_state = GameState::MainMenu;
+                                }
+                            }
+                            btn_y += 30.0 * ui_scale;
+                        } else {
+                            btn_y += 40.0 * ui_scale;
+                        }
+                        btn_y += 20.0 * ui_scale;
+                        
+                        // NEW WORLD
+                        if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
+                            self.game_state = GameState::WorldCreate;
+                            self.input_buffer.clear();
+                        }
+                        btn_y += 30.0 * ui_scale;
+                        
+                        // BACK
+                        if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
+                            self.game_state = GameState::MainMenu;
+                        }
+                    } else if self.game_state == GameState::WorldCreate {
+                        let mut cy = 100.0 * ui_scale + 80.0 * ui_scale + 60.0 * ui_scale;
+                        
+                        // MODE TOGGLE
+                        if my > cy - 10.0 * ui_scale && my < cy + 20.0 * ui_scale {
+                            if self.game_mode == GameMode::Survival {
+                                self.game_mode = GameMode::Creative;
+                            } else {
+                                self.game_mode = GameMode::Survival;
+                            }
+                        }
+                        cy += 60.0 * ui_scale;
+                        
+                        // CREATE AND PLAY
+                        if my > cy - 10.0 * ui_scale && my < cy + 20.0 * ui_scale {
+                            if self.input_buffer.is_empty() {
+                                let mut idx = 1;
+                                loop {
+                                    let candidate = if idx == 1 { "dünyam".to_string() } else { format!("dünyam {}", idx) };
+                                    if !std::path::Path::new(&format!("worlds/{}.meta", candidate)).exists() {
+                                        self.input_buffer = candidate;
+                                        break;
+                                    }
+                                    idx += 1;
+                                }
+                            }
+                            
+                            // Check existing
+                            if std::path::Path::new(&format!("worlds/{}.meta", self.input_buffer)).exists() {
+                                let mut idx = 1;
+                                loop {
+                                    let candidate = format!("{} ({})", self.input_buffer, idx);
+                                    if !std::path::Path::new(&format!("worlds/{}.meta", candidate)).exists() {
+                                        self.input_buffer = candidate;
+                                        break;
+                                    }
+                                    idx += 1;
+                                }
+                            }
+                            
+                            self.world_name = self.input_buffer.clone();
+                            self.save_metadata();
+                            self.chunk_cache.clear();
+                            self.mesh_cache.clear();
+                            self.load_world(); // Loads if exists, else starts empty
+                            self.game_state = GameState::Playing;
+                            if let Some(window) = &self.window {
+                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                window.set_cursor_visible(false);
+                            }
+                        }
+                        cy += 40.0 * ui_scale;
+                        
+                        // CANCEL
+                        if my > cy - 10.0 * ui_scale && my < cy + 20.0 * ui_scale {
+                            if self.worlds_list.is_empty() {
+                                self.game_state = GameState::MainMenu;
+                            } else {
+                                self.game_state = GameState::WorldSelect;
+                            }
+                        }
+                    } else if self.game_state == GameState::PauseMenu {
+                        let cx = extent.width as f32 / 2.0;
+                        let cy = extent.height as f32 / 2.0;
+                        
+                        // RESUME
+                        if my > cy - 30.0 * ui_scale && my < cy {
+                            self.game_state = GameState::Playing;
+                            if let Some(window) = &self.window {
+                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                window.set_cursor_visible(false);
+                            }
+                        }
+                        // SAVE AND QUIT
+                        else if my > cy + 30.0 * ui_scale && my < cy + 60.0 * ui_scale {
+                            self.save_world();
+                            self.save_player_data();
+                            self.game_state = GameState::MainMenu;
+                        }
+                    }
+                    return; // Oyun girdilerine geçme
+                }
+
+                if button == winit::event::MouseButton::Left {
+                    self.is_left_clicking = state.is_pressed();
+                    if !self.is_left_clicking {
+                        self.breaking_pos = None;
+                        self.breaking_timer = 0.0;
+                        self.has_broken_this_click = false;
+                    }
+                }
+                
+                if state.is_pressed() && button == winit::event::MouseButton::Right && self.game_state == GameState::Playing {
                     if let (Some(cam_pos), Some(cam_front)) = (self.camera_pos, self.camera_front) {
                         let mut map_x = cam_pos.x.floor() as i32;
                         let mut map_y = cam_pos.y.floor() as i32;
@@ -3271,165 +3898,104 @@ impl ApplicationHandler for VoxelEngineApp {
                                 let chunk_x = (map_x as f32 / 16.0).floor() as i32;
                                 let chunk_y = (map_y as f32 / 16.0).floor() as i32;
                                 let chunk_z = (map_z as f32 / 16.0).floor() as i32;
-
                                 let local_x = map_x.rem_euclid(16);
                                 let local_y = map_y.rem_euclid(16);
                                 let local_z = map_z.rem_euclid(16);
 
-                                // 3. O Chunk hafızamızda (Cache) yüklü mü? (get_mut ile alıyoruz ki bloğu anında silebilelim)
-                                if let Some(chunk_data) = self.chunk_cache.get_mut(&(
-                                    chunk_x,
-                                    chunk_y,
-                                    chunk_z,
-                                )) {
+                                let mut hit_detected = false;
+                                if let Some(chunk_data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
                                     let block_index = (local_z * 256) + (local_y * 16) + local_x;
-                                    let block_type = chunk_data[block_index as usize] & 0xFF;
+                                    let existing_block = chunk_data[block_index as usize] & 0xFF;
+                                    let is_water = existing_block == 6 || (existing_block >= 100 && existing_block <= 106);
+                                    if existing_block != 0 && !is_water {
+                                        hit_detected = true;
+                                    }
+                                }
 
-                                    let is_water =
-                                        block_type == 6 || (block_type >= 100 && block_type <= 106);
-
-                                    // VURDUK MU?
-                                    if block_type != 0 && !is_water {
-                                        // SOL TIK: KIR
-                                        if button == winit::event::MouseButton::Left {
-                                            if let Some(audio) = &self.audio_engine {
-                                                audio.play_sound("sounds/break.ogg");
-                                            }
-                                            println!(
-                                                "💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}",
-                                                map_x, map_y, map_z
-                                            );
-                                            // Envantere ekle (Eğer yaprak kırıldıysa %10 ihtimalle elma düşsün)
-                                            if block_type == 7 || block_type == 40 || block_type == 41 {
-                                                let hash = (map_x.wrapping_mul(73856093) ^ map_y.wrapping_mul(19349663) ^ map_z.wrapping_mul(83492791)) as u32;
-                                                if hash % 10 == 0 {
-                                                    println!("🍎 Yapraklardan bir elma düştü!");
-                                                    self.inventory.add_item(42, 1);
+                                if hit_detected {
+                                    if button == winit::event::MouseButton::Right {
+                                        let selected_block = self.inventory.get_selected_block_id();
+                                        
+                                        // YEMEK YEME KONTROLÜ
+                                        if selected_block == 42 { // Elma
+                                            if self.player_state.hunger < self.player_state.max_hunger {
+                                                if self.inventory.consume_selected() {
+                                                    self.player_state.hunger += 30.0;
+                                                    if self.player_state.hunger > self.player_state.max_hunger {
+                                                        self.player_state.hunger = self.player_state.max_hunger;
+                                                    }
+                                                    if let Some(audio) = &self.audio_engine {
+                                                        audio.play_sound("sounds/eat.ogg");
+                                                    }
+                                                    println!("🍎 Elma yedin! +30 Tokluk");
                                                 }
                                             } else {
-                                                self.inventory.add_item(block_type as u32, 1);
+                                                println!("Miden tamamen dolu, daha fazla yiyemezsin!");
                                             }
-                                            
-                                            // Bloğu ID olarak 0'a çekiyoruz (Işığını falan ellemeyelim ki recalculate ederken bilsin)
-                                            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
-                                            
-                                            // Işıkları kaldır
-                                            self.light_sources.remove(&(map_x, map_y, map_z));
-                                            
-                                            self.remove_torchlight(map_x, map_y, map_z);
-                                            self.remove_sunlight(map_x, map_y, map_z);
-                                            
-                                            // Etrafındaki bloklardan ışık yayılmasını tetikle (Kırılan blok ışık kaynağı değildiyse, hava boşluğuna etraftan ışık dolacak)
-                                            let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
-                                            for &(dx, dy, dz) in &dirs {
-                                                let t_val = self.get_torchlight(map_x + dx, map_y + dy, map_z + dz);
-                                                if t_val > 0 { self.propagate_torchlight(map_x + dx, map_y + dy, map_z + dz, t_val); }
-                                                
-                                                let s_val = self.get_sunlight(map_x + dx, map_y + dy, map_z + dz);
-                                                if s_val > 0 { self.propagate_sunlight(map_x + dx, map_y + dy, map_z + dz, s_val); }
-                                            }
+                                        } 
+                                        // NORMAL BLOK KOYMA
+                                        else if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
+                                            // === YENİ: KENDİ İÇİMİZE BLOK KOYMAYI ENGELLE (HASSAS AABB KONTROLÜ) ===
+                                            let p_width = 0.8;
+                                            let p_height = 1.6;
+                                            let intersect_x = (prev_map_x as f32) < (cam_pos.x + p_width / 2.0) && (prev_map_x as f32 + 1.0) > (cam_pos.x - p_width / 2.0);
+                                            let intersect_y = (prev_map_y as f32) < (cam_pos.y + p_width / 2.0) && (prev_map_y as f32 + 1.0) > (cam_pos.y - p_width / 2.0);
+                                            let intersect_z = (prev_map_z as f32) < (cam_pos.z + 0.2) && (prev_map_z as f32 + 1.0) > (cam_pos.z - p_height);
 
-                                            // KIRMA İÇİNDEKİ CACHE TEMİZLİĞİ:
-                                            self.invalidate_mesh_cache_for_block(
-                                                chunk_x, chunk_y, chunk_z,
-                                                local_x, local_y, local_z,
-                                            );
-                                            self.queue_surrounding_blocks(map_x, map_y, map_z);
-                                            self.remove_support(map_x, map_y, map_z);
-                                        }
-                                        // SAĞ TIK: KOY (Önceki boşluğa) VEYA YEMEK YE
-                                        else if button == winit::event::MouseButton::Right {
-                                            let selected_block = self.inventory.get_selected_block_id();
-                                            
-                                            // YEMEK YEME KONTROLÜ
-                                            if selected_block == 42 { // Elma
-                                                if self.player_state.hunger < self.player_state.max_hunger {
+                                            let is_inside_player = intersect_x && intersect_y && intersect_z;
+
+                                            if !is_inside_player {
+                                                let p_chunk_x = (prev_map_x as f32 / 16.0).floor() as i32;
+                                                let p_chunk_y = (prev_map_y as f32 / 16.0).floor() as i32;
+                                                let p_chunk_z = (prev_map_z as f32 / 16.0).floor() as i32;
+                                                let p_local_x = prev_map_x.rem_euclid(16);
+                                                let p_local_y = prev_map_y.rem_euclid(16);
+                                                let p_local_z = prev_map_z.rem_euclid(16);
+
+                                                if let Some(p_chunk_data) = self.chunk_cache.get_mut(&(p_chunk_x, p_chunk_y, p_chunk_z)) {
+                                                    let p_index = (p_local_z * 256) + (p_local_y * 16) + p_local_x;
+                                                    
+                                                    let existing_block = p_chunk_data[p_index as usize] & 0xFF;
+                                                    let is_water = existing_block == 6 || (existing_block >= 100 && existing_block <= 106);
+                                                    
+                                                    if existing_block == 0 || is_water {
                                                     if self.inventory.consume_selected() {
-                                                        self.player_state.hunger += 30.0;
-                                                        if self.player_state.hunger > self.player_state.max_hunger {
-                                                            self.player_state.hunger = self.player_state.max_hunger;
-                                                        }
                                                         if let Some(audio) = &self.audio_engine {
-                                                            audio.play_sound("sounds/eat.ogg");
+                                                            audio.play_sound("sounds/place.ogg");
                                                         }
-                                                        println!("🍎 Elma yedin! +30 Tokluk");
-                                                    }
-                                                } else {
-                                                    println!("Miden tamamen dolu, daha fazla yiyemezsin!");
-                                                }
-                                            } 
-                                            // NORMAL BLOK KOYMA
-                                            else if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
-                                                // === YENİ: KENDİ İÇİMİZE BLOK KOYMAYI ENGELLE ===
-                                                let min_x = (cam_pos.x - 0.4).floor() as i32; // p_width / 2 = 0.4
-                                                let max_x = (cam_pos.x + 0.4).floor() as i32;
-                                                let min_y = (cam_pos.y - 0.4).floor() as i32;
-                                                let max_y = (cam_pos.y + 0.4).floor() as i32;
-                                                let min_z = (cam_pos.z - 1.6).floor() as i32; // p_height = 1.6
-                                                let max_z = (cam_pos.z + 0.2).floor() as i32;
+                                                        p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFFFFFF00) | (selected_block as u32 & 0xFF);
 
-                                                let is_inside_player = prev_map_x >= min_x
-                                                    && prev_map_x <= max_x
-                                                    && prev_map_y >= min_y
-                                                    && prev_map_y <= max_y
-                                                    && prev_map_z >= min_z
-                                                    && prev_map_z <= max_z;
-
-                                                if !is_inside_player {
-                                                    let p_chunk_x = (prev_map_x as f32 / 16.0).floor() as i32;
-                                                    let p_chunk_y = (prev_map_y as f32 / 16.0).floor() as i32;
-                                                    let p_chunk_z = (prev_map_z as f32 / 16.0).floor() as i32;
-                                                    let p_local_x = prev_map_x.rem_euclid(16);
-                                                    let p_local_y = prev_map_y.rem_euclid(16);
-                                                    let p_local_z = prev_map_z.rem_euclid(16);
-
-                                                    if let Some(p_chunk_data) = self.chunk_cache.get_mut(&(p_chunk_x, p_chunk_y, p_chunk_z)) {
-                                                        let p_index = (p_local_z * 256) + (p_local_y * 16) + p_local_x;
-                                                        
-                                                        let existing_block = p_chunk_data[p_index as usize] & 0xFF;
-                                                        let is_water = existing_block == 6 || (existing_block >= 100 && existing_block <= 106);
-                                                        
-                                                        if existing_block == 0 || is_water {
-                                                            if self.inventory.consume_selected() {
-                                                                if let Some(audio) = &self.audio_engine {
-                                                                    audio.play_sound("sounds/place.ogg");
-                                                                }
-                                                                p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFFFFFF00) | (selected_block as u32 & 0xFF);
-
-                                                                if selected_block == 9 {
-                                                                    self.light_sources.insert((prev_map_x, prev_map_y, prev_map_z));
-                                                                    self.propagate_torchlight(prev_map_x, prev_map_y, prev_map_z, 15);
-                                                                    self.propagate_heat(prev_map_x, prev_map_y, prev_map_z, 160); // Torch emits heat
-                                                                } else {
-                                                                    let is_transparent = selected_block == 0 || selected_block == 6 || selected_block == 7 || selected_block == 8 || selected_block == 15 || selected_block == 40 || selected_block == 41 || selected_block == 42 || (selected_block >= 26 && selected_block <= 32) || (selected_block >= 100 && selected_block <= 106);
-                                                                    self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
-                                                                    if !is_transparent {
-                                                                        self.remove_torchlight(prev_map_x, prev_map_y, prev_map_z);
-                                                                        self.remove_sunlight(prev_map_x, prev_map_y, prev_map_z);
-                                                                    }
-                                                                }
-
-                                                                // KOYMA İÇİNDEKİ CACHE TEMİZLİĞİ:
-                                                                self.invalidate_mesh_cache_for_block(
-                                                                    p_chunk_x, p_chunk_y, p_chunk_z,
-                                                                    p_local_x, p_local_y, p_local_z,
-                                                                );
-                                                                self.mesh_dirty = true;
-                                                                self.queue_surrounding_blocks(
-                                                                    prev_map_x, prev_map_y, prev_map_z,
-                                                                );
-                                                                self.evaluate_and_propagate_support(prev_map_x, prev_map_y, prev_map_z);
+                                                        if selected_block == 9 {
+                                                            self.light_sources.insert((prev_map_x, prev_map_y, prev_map_z));
+                                                            self.propagate_torchlight(prev_map_x, prev_map_y, prev_map_z, 15);
+                                                            self.propagate_heat(prev_map_x, prev_map_y, prev_map_z, 160); // Torch emits heat
+                                                        } else {
+                                                            let is_transparent = selected_block == 0 || selected_block == 6 || selected_block == 7 || selected_block == 8 || selected_block == 15 || selected_block == 40 || selected_block == 41 || selected_block == 42 || (selected_block >= 26 && selected_block <= 32) || (selected_block >= 100 && selected_block <= 106);
+                                                            self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
+                                                            if !is_transparent {
+                                                                self.remove_torchlight(prev_map_x, prev_map_y, prev_map_z);
+                                                                self.remove_sunlight(prev_map_x, prev_map_y, prev_map_z);
                                                             }
                                                         }
+
+                                                        // KOYMA İÇİNDEKİ CACHE TEMİZLİĞİ:
+                                                        self.invalidate_mesh_cache_for_block(
+                                                            p_chunk_x, p_chunk_y, p_chunk_z,
+                                                            p_local_x, p_local_y, p_local_z,
+                                                        );
+                                                        self.mesh_dirty = true;
+                                                        self.queue_surrounding_blocks(
+                                                            prev_map_x, prev_map_y, prev_map_z,
+                                                        );
+                                                        self.evaluate_and_propagate_support(prev_map_x, prev_map_y, prev_map_z);
                                                     }
-                                                } else {
-                                                    println!("🚫 Oyuncunun içine blok koyulamaz!");
                                                 }
                                             }
                                         }
-                                        hit = true;
-                                        break;
                                     }
+                                    }
+                                    hit = true;
+                                    break;
                                 }
                             }
                             prev_map_x = map_x;
@@ -4065,6 +4631,60 @@ impl ApplicationHandler for VoxelEngineApp {
                         }
                     }
 
+                    if hit_block.w > 0.5 {
+                        let hit_x = hit_block.x as i32;
+                        let hit_y = hit_block.y as i32;
+                        let hit_z = hit_block.z as i32;
+                        
+                        let hit_chunk_x = (hit_x as f32 / 16.0).floor() as i32;
+                        let hit_chunk_y = (hit_y as f32 / 16.0).floor() as i32;
+                        let hit_chunk_z = (hit_z as f32 / 16.0).floor() as i32;
+                        
+                        let local_x = hit_x.rem_euclid(16);
+                        let local_y = hit_y.rem_euclid(16);
+                        let local_z = hit_z.rem_euclid(16);
+                        
+                        let mut target_block_type = 0;
+                        if let Some(chunk_data) = self.chunk_cache.get(&(hit_chunk_x, hit_chunk_y, hit_chunk_z)) {
+                            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+                            target_block_type = (chunk_data[block_index as usize] & 0xFF) as u32;
+                        }
+                        
+                        if self.is_left_clicking && target_block_type != 0 && target_block_type != 6 {
+                            let current_hit_pos = (hit_x, hit_y, hit_z);
+                            
+                            if let Some(breaking) = self.breaking_pos {
+                                if breaking == current_hit_pos {
+                                    self.breaking_timer += delta_time;
+                                    
+                                    let is_instant = target_block_type >= 26 && target_block_type <= 32;
+                                    let delay = if is_instant || self.game_mode == GameMode::Creative { 0.0 } else { 0.5 };
+                                    
+                                    if self.breaking_timer >= delay {
+                                        if !(self.game_mode == GameMode::Creative && self.has_broken_this_click) {
+                                            self.execute_block_break(hit_x, hit_y, hit_z, hit_chunk_x, hit_chunk_y, hit_chunk_z, local_x, local_y, local_z, target_block_type);
+                                            self.has_broken_this_click = true;
+                                        }
+                                        self.breaking_pos = None;
+                                        self.breaking_timer = 0.0;
+                                    }
+                                } else {
+                                    self.breaking_pos = Some(current_hit_pos);
+                                    self.breaking_timer = 0.0;
+                                }
+                            } else {
+                                self.breaking_pos = Some(current_hit_pos);
+                                self.breaking_timer = 0.0;
+                            }
+                        } else {
+                            self.breaking_pos = None;
+                            self.breaking_timer = 0.0;
+                        }
+                    } else {
+                        self.breaking_pos = None;
+                        self.breaking_timer = 0.0;
+                    }
+
                     // === GÜNDÜZ/GECE DÖNGÜSÜ ===
                     self.day_time += delta_time * (1.0 / 1800.0); // 30 Dakikada bir tam tur (1800 saniye)
                     if self.day_time > 1.0 {
@@ -4154,18 +4774,213 @@ impl ApplicationHandler for VoxelEngineApp {
                             arr
                         },
                         player_stats: cgmath::Vector4::new(
-                            self.player_state.health,
-                            self.player_state.oxygen,
-                            self.player_state.hunger,
+                            if self.game_mode == GameMode::Creative { -1.0 } else { self.player_state.health },
+                            if self.game_mode == GameMode::Creative { -1.0 } else { self.player_state.oxygen },
+                            if self.game_mode == GameMode::Creative { -1.0 } else { self.player_state.hunger },
                             if self.player_state.damage_cooldown > 0.0 { 1.0 } else { 0.0 }, // w -> is_flashing flag
                         ),
                         player_stats_2: cgmath::Vector4::new(
-                            self.player_state.body_temperature,
-                            0.0,
-                            0.0,
+                            if self.game_mode == GameMode::Creative { -100.0 } else { self.player_state.body_temperature },
+                            if self.breaking_timer > 0.0 { self.breaking_timer / 0.5 } else { 0.0 },
+                            if self.game_state == GameState::Playing { 0.0 } else { 1.0 }, // state_id
                             0.0,
                         ),
                     };
+
+                    // === METİN MOTORU (TEXT ENGINE) VERTEX OLUŞTURMA ===
+                    if self.inventory.selected_slot != self.last_selected_slot {
+                        self.last_selected_slot = self.inventory.selected_slot;
+                        self.last_slot_change_time = Instant::now();
+                    }
+
+                    let mut text_vertices = Vec::new();
+                    let ui_scale = ((current_extent.width as f32) / 600.0).floor().max(2.0);
+                    let slot_size = 28.0 * ui_scale;
+                    let hotbar_width = slot_size * 10.0;
+                    let start_x = (current_extent.width as f32 - hotbar_width) / 2.0;
+                    let start_y = current_extent.height as f32 - slot_size - 10.0 * ui_scale;
+
+                    let push_char = |verts: &mut Vec<TextVertex>, c: char, x: f32, y: f32, size: f32, color: [f32; 4]| {
+                        let mut c_int = c as u32;
+                        if c_int > 255 {
+                            match c {
+                                'Ç' => c_int = 128, 'ç' => c_int = 129, 'Ğ' => c_int = 130, 'ğ' => c_int = 131,
+                                'İ' => c_int = 132, 'ı' => c_int = 133, 'Ö' => c_int = 134, 'ö' => c_int = 135,
+                                'Ş' => c_int = 136, 'ş' => c_int = 137, 'Ü' => c_int = 138, 'ü' => c_int = 139,
+                                _ => c_int = 63,
+                            }
+                        }
+                        
+                        let u = (c_int % 16) as f32 * (32.0 / 512.0);
+                        let v = (c_int / 16) as f32 * (32.0 / 512.0);
+                        let uw = 32.0 / 512.0;
+                        let vh = 32.0 / 512.0;
+                        
+                        let v0 = TextVertex { pos_uv: [x, y, u, v], color };
+                        let v1 = TextVertex { pos_uv: [x + size, y, u + uw, v], color };
+                        let v2 = TextVertex { pos_uv: [x, y + size, u, v + vh], color };
+                        let v3 = TextVertex { pos_uv: [x + size, y + size, u + uw, v + vh], color };
+                        
+                        verts.push(v0); verts.push(v1); verts.push(v2);
+                        verts.push(v2); verts.push(v1); verts.push(v3);
+                    };
+
+                    let mut push_string = |verts: &mut Vec<TextVertex>, s: &str, mut x: f32, y: f32, size: f32, color: [f32; 4]| {
+                        for c in s.chars() {
+                            push_char(verts, c, x, y, size, color);
+                            x += size * 0.55; 
+                        }
+                    };
+
+                    if self.game_state == GameState::Playing {
+                        // Envanterdeki eşya sayılarını (count) yaz
+                        for (i, slot) in self.inventory.slots.iter().enumerate() {
+                            if let Some(item) = slot {
+                                if item.count > 1 {
+                                    let text = format!("{}", item.count);
+                                    let text_size = 10.0 * ui_scale;
+                                    let text_width = text.chars().count() as f32 * text_size * 0.55;
+                                    let slot_x = start_x + (i as f32) * slot_size;
+                                    let text_x = slot_x + slot_size - text_width - 2.0 * ui_scale;
+                                    let text_y = start_y + slot_size - text_size - 2.0 * ui_scale; // Sağ alt köşe
+                                    push_string(&mut text_vertices, &text, text_x, text_y, text_size, [0.75, 0.75, 0.75, 1.0]);
+                                }
+                            }
+                        }
+
+                        // Seçili bloğun adını yaz (3 saniye sonra kaybolsun)
+                        let selected_block_id = self.inventory.get_selected_block_id();
+                        let elapsed_time = self.last_slot_change_time.elapsed().as_secs_f32();
+                        
+                        if selected_block_id > 0 && elapsed_time < 3.0 {
+                            let name = match selected_block_id {
+                                1 => "Çimen", 2 => "Taş", 3 => "Toprak", 4 => "Meşe Kütüğü",
+                                5 => "Kum", 6 | 100..=106 => "Su", 7 => "Meşe Yaprağı", 8 => "Cam",
+                                9 => "Işık Taşı", 10 => "Çakıl", 11 => "Kil", 12 => "Çamur",
+                                13 => "Kireçtaşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür Cevheri",
+                                17 => "Bakır Cevheri", 18 => "Demir Cevheri", 19 => "Obsidyen",
+                                20 => "Kerpiç Tuğla", 21 => "Kırık Taş", 22 => "Yontulmuş Taş",
+                                23 => "Meşe Kalas", 24 => "Çam Kalas", 25 => "Huş Kalas",
+                                26 => "Çimen Bitkisi", 27 => "Eğrelti Otu", 28 => "Çalı",
+                                29 => "Meyveli Çalı", 30 => "Kırmızı Mantar", 31 => "Kahverengi Mantar",
+                                32 => "Sazlık", 33 => "Çam Kütüğü", 34 => "Huş Kütüğü",
+                                35 => "Saman Balyası", 36 => "Kamp Ateşi", 37 => "Kil Fırın",
+                                38 => "Kurutma Askısı", 39 => "Sandık", 40 => "Huş Yaprağı",
+                                41 => "Çam Yaprağı", 42 => "Elma",
+                                _ => "Bilinmeyen Blok",
+                            };
+                            
+                            let size = 16.0 * ui_scale;
+                            let text_width = name.chars().count() as f32 * size * 0.55;
+                            let cx = (current_extent.width as f32 - text_width) / 2.0;
+                            let cy = start_y - size - 35.0 * ui_scale; 
+                            
+                            let alpha = if elapsed_time > 2.0 { 3.0 - elapsed_time } else { 1.0 };
+                            push_string(&mut text_vertices, name, cx, cy, size, [0.75, 0.75, 0.75, alpha]);
+                        }
+                    } else if self.game_state == GameState::MainMenu {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let cy = current_extent.height as f32 / 2.0;
+                        let size = 24.0 * ui_scale;
+                        
+                        let title = "PROJECT M - Alpha v0.1.5";
+                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 0.2, 0.2, 1.0]);
+
+                        let btn1 = "[ TEK OYUNCULU ]";
+                        push_string(&mut text_vertices, btn1, cx - (btn1.chars().count() as f32 * size * 0.55) / 2.0, cy - 20.0 * ui_scale, size, [1.0, 1.0, 1.0, 1.0]);
+                        
+                        let btn2 = "[ AYARLAR ]";
+                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 30.0 * ui_scale, size, [0.5, 0.5, 0.5, 1.0]);
+                        
+                        let btn3 = "[ OYUNDAN CIK ]";
+                        push_string(&mut text_vertices, btn3, cx - (btn3.chars().count() as f32 * size * 0.55) / 2.0, cy + 80.0 * ui_scale, size, [1.0, 1.0, 1.0, 1.0]);
+                        
+                    } else if self.game_state == GameState::WorldSelect {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let size = 16.0 * ui_scale;
+                        let mut cy = 50.0 * ui_scale;
+                        
+                        let title = "DUNYALAR";
+                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
+                        cy += 60.0 * ui_scale;
+                        
+                        for (i, w) in self.worlds_list.iter().enumerate() {
+                            let mut color = [0.8, 0.8, 0.8, 1.0];
+                            if i == self.menu_selection { color = [1.0, 1.0, 0.2, 1.0]; }
+                            let text = format!("{} ({:?})", w.name, w.mode);
+                            push_string(&mut text_vertices, &text, cx - (text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, color);
+                            cy += 30.0 * ui_scale;
+                        }
+                        
+                        cy += 20.0 * ui_scale;
+                        if self.worlds_list.is_empty() {
+                            let text = "Hic dunya yok!";
+                            push_string(&mut text_vertices, text, cx - (text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.5, 0.5, 0.5, 1.0]);
+                            cy += 30.0 * ui_scale;
+                        } else {
+                            let btn_load = "[ SECILENI YUKLE ]";
+                            push_string(&mut text_vertices, btn_load, cx - (btn_load.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.4, 1.0, 0.4, 1.0]);
+                            cy += 30.0 * ui_scale;
+                            let btn_del = "[ SECILENI SIL ]";
+                            push_string(&mut text_vertices, btn_del, cx - (btn_del.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 0.4, 0.4, 1.0]);
+                            cy += 30.0 * ui_scale;
+                        }
+                        
+                        cy += 20.0 * ui_scale;
+                        let btn_new = "[ YENI DUNYA OLUSTUR ]";
+                        push_string(&mut text_vertices, btn_new, cx - (btn_new.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
+                        cy += 30.0 * ui_scale;
+                        let btn_back = "[ GERI ]";
+                        push_string(&mut text_vertices, btn_back, cx - (btn_back.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
+
+                    } else if self.game_state == GameState::WorldCreate {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let size = 16.0 * ui_scale;
+                        let mut cy = 100.0 * ui_scale;
+                        
+                        let title = "YENI DUNYA OLUSTUR";
+                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
+                        cy += 80.0 * ui_scale;
+                        
+                        let input_text = format!("DUNYA ADI: {}", self.input_buffer);
+                        push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
+                        cy += 60.0 * ui_scale;
+                        
+                        let mode_str = match self.game_mode { GameMode::Survival => "HAYATTA KALMA", GameMode::Creative => "YARATICILIK" };
+                        let mode_text = format!("[ MOD: {} ]", mode_str);
+                        push_string(&mut text_vertices, &mode_text, cx - (mode_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.4, 0.8, 1.0, 1.0]);
+                        cy += 60.0 * ui_scale;
+                        
+                        let btn_create = "[ OLUSTUR VE BASLA ]";
+                        push_string(&mut text_vertices, btn_create, cx - (btn_create.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.4, 1.0, 0.4, 1.0]);
+                        cy += 40.0 * ui_scale;
+                        let btn_back = "[ IPTAL ]";
+                        push_string(&mut text_vertices, btn_back, cx - (btn_back.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
+                    } else if self.game_state == GameState::PauseMenu {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let cy = current_extent.height as f32 / 2.0;
+                        let size = 24.0 * ui_scale;
+                        
+                        let title = "DURAKLATILDI";
+                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
+
+                        let btn1 = "[ OYUNA DON ]";
+                        push_string(&mut text_vertices, btn1, cx - (btn1.chars().count() as f32 * size * 0.55) / 2.0, cy - 20.0 * ui_scale, size, [0.4, 1.0, 0.4, 1.0]);
+                        
+                        let btn2 = "[ KAYDET VE MENUYE DON ]";
+                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 40.0 * ui_scale, size, [1.0, 0.4, 0.4, 1.0]);
+                    }
+
+                    // Dinamik Text Buffer'a Kopyala
+                    let text_vertex_count = text_vertices.len();
+                    if text_vertex_count > 0 {
+                        let size = (text_vertex_count * std::mem::size_of::<TextVertex>()) as u64;
+                        unsafe {
+                            let data_ptr = device.map_memory(self.text_vertex_buffers_memory[image_index as usize], 0, size, vk::MemoryMapFlags::empty()).unwrap();
+                            std::ptr::copy_nonoverlapping(text_vertices.as_ptr(), data_ptr.cast(), text_vertices.len());
+                            device.unmap_memory(self.text_vertex_buffers_memory[image_index as usize]);
+                        }
+                    }
 
                     // === GÜNEŞ MESH'İNİ GÜNCELLE (BILLBOARD) ===
                     let cam_right = cam_front.cross(cam_up).normalize();
@@ -4375,6 +5190,22 @@ impl ApplicationHandler for VoxelEngineApp {
                     );
                     device.cmd_draw(command_buffer, 3, 1, 0, 0); // 3 vertex (Tam ekran üçgeni)
 
+                    // 5. TEXT PASS (Yazılar)
+                    if text_vertex_count > 0 {
+                        device.cmd_bind_pipeline(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.text_pipeline.unwrap(),
+                        );
+                        device.cmd_bind_vertex_buffers(
+                            command_buffer,
+                            0,
+                            &[self.text_vertex_buffers[image_index as usize]],
+                            &[0],
+                        );
+                        device.cmd_draw(command_buffer, text_vertex_count as u32, 1, 0, 0);
+                    }
+
                     // 6. Kaydı Bitir
                     device.cmd_end_render_pass(command_buffer);
                     device.end_command_buffer(command_buffer).unwrap();
@@ -4518,6 +5349,8 @@ impl ApplicationHandler for VoxelEngineApp {
         _device_id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
+        if self.game_state != GameState::Playing { return; }
+
         if let DeviceEvent::MouseMotion { delta } = event {
             let x_offset = delta.0 as f32 * self.mouse_sensitivity;
             let y_offset = delta.1 as f32 * self.mouse_sensitivity;

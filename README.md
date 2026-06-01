@@ -1,8 +1,8 @@
-# Deadly Sins Engine (Vulkan Voxel Engine) - v0.8.0
+# Project M - Alpha v0.1.5
 
 Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, devasa ölçekli, yüksek performanslı ve modern bir Voxel oyun motorudur.
 
-## 🌟 Yeni Eklenen Özellikler (v0.8.0 - Audio, Atlas & UI Güncellemesi)
+## 🌟 Yeni Eklenen Özellikler (v0.1.5 - Audio, Atlas & UI Güncellemesi)
 Motorumuz basit bir prototipten, gerçek bir hayatta kalma oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile devasa özellikler eklendi:
 
 - **Ses Motoru (Rodio):** Blok kırma sesleri ve arka plan müzikleri entegre edildi.

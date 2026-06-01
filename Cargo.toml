@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ab_glyph = "0.2.32"
 ash = "0.38.0"
 ash-window = "0.13.0"
 cgmath = "0.18.0"
