@@ -119,11 +119,23 @@ void main() {
     vec4 final_color = vec4(0.0);
     vec2 center = ubo.screen_res.xy / 2.0;
     
-    // Eğer menüdeysek arka planı karart ve HUD'u gizle
+    // Eğer menüdeysek arka planı toprak dokusuyla kapla
     float game_state = ubo.player_stats_2.z;
     if (game_state > 0.5) {
-        // Yarı saydam siyah arka plan
-        outColor = vec4(0.0, 0.0, 0.0, 0.7);
+        float tex_index = 2.0; // Toprak (Dirt)
+        float tile_size = 64.0;
+        vec2 tile_uv = fract(pixel_pos / tile_size);
+        
+        vec2 atlas_uv;
+        atlas_uv.x = (mod(tex_index, 16.0) + tile_uv.x) / 16.0;
+        atlas_uv.y = (floor(tex_index / 16.0) + tile_uv.y) / 16.0;
+        
+        vec4 bg_color = texture(texSampler, atlas_uv);
+        
+        // Yazıların okunabilmesi için dokuyu koyulaştır
+        bg_color.rgb *= 0.35;
+        
+        outColor = vec4(bg_color.rgb, 1.0);
         return;
     }
     

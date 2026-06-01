@@ -2874,7 +2874,7 @@ impl ApplicationHandler for VoxelEngineApp {
 
             // === UI PIPELINE OLUŞTURMA ===
             let ui_vert_code = include_bytes!("shaders/ui_vert.spv");
-            let ui_frag_code = include_bytes!("shaders/ui_frag.spv");
+            let ui_frag_code = include_bytes!("shaders/ui_frag.spv"); // Updated for background
             let ui_vert_module = create_shader_module(&device, ui_vert_code);
             let ui_frag_module = create_shader_module(&device, ui_frag_code);
             let ui_vert_stage = vk::PipelineShaderStageCreateInfo::default()

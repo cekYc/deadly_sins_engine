@@ -5,21 +5,19 @@ Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, devasa öl�
 ## 🌟 Yeni Eklenen Özellikler (v0.1.5 - Audio, Atlas & UI Güncellemesi)
 Motorumuz basit bir prototipten, gerçek bir hayatta kalma oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile devasa özellikler eklendi:
 
+- **Oyun Menüleri ve Dünya Sistemi:** Gelişmiş "Ana Menü", "Dünyalar" (World Select), "Yeni Dünya Oluştur" ve "Oyunu Duraklat" (Pause Menu) arayüzleri eklendi. Dünyalar artık farklı dosyalarda (.bin, .meta, .player) ayrı ayrı tutuluyor.
+- **Yaratıcılık Modu (Creative Mode):** Uçma yeteneği (Noclip) aktif, hasar alma kapatıldı, açlık/oksijen barı gizlendi, her şeye tek tıkla anında kırma özelliği eklendi.
+- **Font Rendering (Metin Çizimi):** Vulkan üzerinden UV tabanlı metin çizim sistemi (Text Pipeline) yazıldı. Tüm arayüz ve menüler bu sistemle çalışıyor.
+- **Gelişmiş Arayüz (SDF UI):** Vulkan Shader üzerinden matematiksel (Procedural SDF) olarak çizilen Kalp (Can), Baloncuk (Oksijen) ve dinamik renkli **Termometre (Isı)** barları.
+- **Oyuncu Kayıt Sistemi:** Mevcut can, açlık, ısı, envanter, haritadaki pozisyon, oyun modu ve bakış açıları dünya özelinde `.player` dosyasına otomatik kaydedilir.
+- **Yapısal Bütünlük ve Statik Fiziği (Structural Integrity):** Altı boşaltılan veya yeterince desteklenmeyen yapılar havada asılı kalmaz, kırılarak yığınlar (Collapse Group) halinde aşağı çöker.
 - **Ses Motoru (Rodio):** Blok kırma sesleri ve arka plan müzikleri entegre edildi.
-- **Texture Atlas (Doku Haritası):** Performansı artırmak için ayrı ayrı görseller yerine, tüm blok dokularının tek bir `block.png` (Atlas) üzerinden okunması sağlandı.
-- **Gelişmiş Culling & Şeffaf Bloklar:** Backface Culling aktif edildi. Cam, Buz, Yaprak ve Su gibi blokların iç içe geçme/çizim hataları Greedy Meshing algoritmalarıyla düzeltildi.
-- **Termodinamik ve Isı (BFS Propagation):** 
-  - Tıpkı ışıklar gibi Isı da 3 boyutlu bir alanda yayılır. Meşaleler ortamı ısıtır.
-  - Vücut ısısı ortam sıcaklığına uyum sağlar. Sıcaklıklar biyomlara ve derinliğe göre otomatik ayarlanır.
-  - **Hipotermi (Donma):** Vücut sıcaklığı 32.0°C'nin altına düşerse oyuncu donarak hasar alır.
-  - **Hipertermi (Isı Çarpması):** Vücut sıcaklığı 41.0°C'nin üzerine çıkarsa lav veya güneş yanığından hasar alınır.
-- **Dinamik Işıklandırma (BFS Propagation):** Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı. Şeffaf bloklardan ışık sızması desteği.
-- **Gelişmiş Arayüz (SDF UI):** Vulkan Shader üzerinden matematiksel (Procedural SDF) olarak çizilen Kalp (Can), Baloncuk (Oksijen) ve dinamik renkli **Termometre (Isı)** barları. Resim kullanılmadan pürüzsüz arayüz!
-- **32-Bit Voxel Mimarisi:** Dünyadaki chunk'lar `[u32; 4096]` mimarisine geçirilerek her bir bloğun "Isı" (Heat) değeri tutması sağlandı.
-- **Yapısal Bütünlük ve Statik Fiziği (Structural Integrity):** Altı boşaltılan veya yeterince desteklenmeyen yapılar (dağlar, çatılar vb.) havada asılı kalmaz, kırılarak yığınlar (Collapse Group) halinde aşağı çöker.
-- **Asenkron Chunk Yükleme & Örme (Rayon):** Dünyadaki chunk'lar artık ana döngüyü bloklamadan, arka planda paralel işçiler ile üretilir.
-- **Vulkan Memory Suballocation (Megabuffer):** Dev Vertex/Index Megabuffer tahsis edilip içinden offsetler ile alt-tahsisler yapılır. Out of memory hataları yaşanmaz.
-- **Hata Düzeltmeleri (Bug Fixes):** Dünyayı diskten yüklerken termodinamik/ısı verisinin sıfırlanmasına ve oyuncunun donmasına sebep olan güneş ışığı hesaplama (Bitwise Mask) hatası düzeltildi. Dünya kayıtları artık tüm katmanları kusursuz saklar.
+- **Texture Atlas (Doku Haritası):** Performans artırmak için tek bir `block.png` (Atlas) üzerinden okunması sağlandı.
+- **Gelişmiş Culling & Şeffaf Bloklar:** Backface Culling aktif. Cam, Buz, Yaprak gibi blokların iç içe geçme hataları Greedy Meshing algoritmalarıyla düzeltildi.
+- **Termodinamik ve Isı (BFS Propagation):** Işık gibi ısı da yayılır, hipertermi ve hipotermi durumlarında hasar mekanikleri bulunur.
+- **Asenkron Chunk Yükleme & Örme (Rayon):** Paralel işçiler ile ana döngüyü bloklamadan chunk üretilir.
+- **Vulkan Memory Suballocation (Megabuffer):** Dev Vertex/Index buffer içinde offsetler ile alt-tahsisler yapılarak Out of memory engellendi.
+
 ## 🛠️ Sistem Gereksinimleri
 - Rust (2024 Edition)
 - Vulkan destekli bir Ekran Kartı (GPU)
