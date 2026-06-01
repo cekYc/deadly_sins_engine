@@ -101,37 +101,37 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                             if floor_noise > 0.3 { 11 } // Kil
                             else if floor_noise < -0.3 { 10 } // Çakıl
                             else { 5 } // Kum
-                        } else { 3 }; 
+                        } else { 2 }; // Taş (Eski: 3, Yeni: 2)
                     } else if expected_z < 68 {
                         // Sahil
                         let beach_noise = perlin.get([(global_x as f64) * 0.1, (global_y as f64) * 0.1]);
                         block_type = if global_z > expected_z - 3 { 
                             if beach_noise > 0.5 { 10 } else { 5 } // Çakıl veya Kum
-                        } else { 3 }; 
+                        } else { 2 }; // Taş
                     } else {
                         // Dağlar (Zirve)
                         if expected_z >= 110 && heat < 0.2 {
                             block_type = if global_z == expected_z { 14 } // Kar
-                            else if global_z > expected_z - 4 { 3 } // Taş
-                            else { 3 };
+                            else if global_z > expected_z - 4 { 2 } // Taş
+                            else { 2 };
                         }
                         // Biyomlara göre yüzey
                         else if heat > 0.3 && moist < 0.0 {
                             // Çöl
-                            block_type = if global_z > expected_z - 4 { 5 } else { 3 }; // Kum
+                            block_type = if global_z > expected_z - 4 { 5 } else { 2 }; // Kum
                         } else if moist > 0.4 {
                             // Bataklık
                             block_type = if global_z == expected_z { 12 } // Çamur
-                            else if global_z > expected_z - 4 { 2 } // Toprak
-                            else { 3 };
+                            else if global_z > expected_z - 4 { 3 } // Toprak
+                            else { 2 };
                         } else if heat < 0.0 {
                             // Karlı Düzlükler
                             block_type = if global_z == expected_z { 14 } // Kar
-                            else if global_z > expected_z - 4 { 2 } // Toprak
-                            else { 3 };
+                            else if global_z > expected_z - 4 { 3 } // Toprak
+                            else { 2 };
                         } else {
                             // Orman / Düzlük
-                            block_type = if global_z == expected_z { 1 } else if global_z > expected_z - 4 { 2 } else { 3 }; // Çimen, Toprak, Taş
+                            block_type = if global_z == expected_z { 1 } else if global_z > expected_z - 4 { 3 } else { 2 }; // Çimen, Toprak, Taş
                         }
                     }
                 } else if global_z <= 64 { 
@@ -163,7 +163,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 }
 
                 // MAĞARALAR VE MADENLER
-                if block_type == 3 { 
+                if block_type == 2 { // Taş
                     if global_z < 60 && global_z > 40 {
                         // Kireçtaşı katmanı (13)
                         let lime_noise = perlin.get([(global_x as f64) * 0.02, (global_y as f64) * 0.02, (global_z as f64) * 0.2]);
@@ -258,11 +258,16 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                         }
 
                         if lx >= 0 && lx < 16 && ly >= 0 && ly < 16 {
+                            let leaf_type = match tree_type {
+                                33 => 41, // Çam Yaprağı
+                                34 => 40, // Huş Yaprağı
+                                _ => 7,   // Meşe Yaprağı
+                            };
                             let block_index = (local_z * 256) + (ly * 16) + lx;
                             let current = data[block_index as usize];
                             let existing = current & 0xFF;
                             if existing == 0 {
-                                data[block_index as usize] = (current & 0xFFFFFF00) | 7;
+                                data[block_index as usize] = (current & 0xFFFFFF00) | leaf_type;
                             }
                         }
                     }
@@ -284,11 +289,11 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 let global_z = chunk_z * 16 + lz;
                 let block_index = (lz * 256) + (ly * 16) + lx;
                 let b = data[block_index as usize] & 0xFF;
-                let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
                 
                 // Yüzeyin üstündeki şeffaf bloklar her zaman tam güneş ışığı (15) alır
                 if is_transparent && global_z >= ez {
-                    data[block_index as usize] = (data[block_index as usize] & 0xF0FF) | (15 << 8);
+                    data[block_index as usize] = (data[block_index as usize] & 0xFFFF_F0FF) | (15 << 8);
                 }
             }
         }

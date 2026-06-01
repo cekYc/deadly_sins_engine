@@ -115,6 +115,8 @@ pub struct PlayerState {
     pub oxygen: f32,
     pub max_oxygen: f32,
     pub body_temperature: f32,
+    pub hunger: f32,
+    pub max_hunger: f32,
     pub damage_cooldown: f32,
 }
 
@@ -126,6 +128,8 @@ impl Default for PlayerState {
             oxygen: 20.0,
             max_oxygen: 20.0,
             body_temperature: 36.5,
+            hunger: 100.0,
+            max_hunger: 100.0,
             damage_cooldown: 0.0,
         }
     }
@@ -237,8 +241,13 @@ pub struct VoxelEngineApp {
     // Debug ve Noclip
     is_noclip: bool,
     show_debug_menu: bool,
-    sys: System,
+            sys: System,
     engine_vram_usage: u64,
+
+    // Audio Engine
+    audio_engine: Option<crate::audio::AudioEngine>,
+    step_timer: f32,
+    was_underwater: bool,
     last_debug_update: Option<Instant>,
     window_resized: bool,
     physics_accumulator: f32,
@@ -320,6 +329,10 @@ impl Default for VoxelEngineApp {
             cached_transparent_index_count: 0,
             chunk_cache: HashMap::new(),
             current_chunk_data: [0u32; 4096],
+
+            audio_engine: crate::audio::AudioEngine::new(),
+            step_timer: 0.0,
+            was_underwater: false,
             current_chunk: (0, 0, 0),
             mesh_cache: HashMap::new(),
             player_velocity: Vector3::new(0.0, 0.0, 0.0),
@@ -442,7 +455,7 @@ impl VoxelEngineApp {
                         if let Some(data) = self.chunk_cache.get_mut(&(cx, cy, chunk_z)) {
                             let idx = (local_z * 256) + (ly * 16) + lx;
                             let b = data[idx as usize] & 0xFF;
-                            let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                            let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
                             
                             if is_transparent && !hit_opaque {
                                 data[idx as usize] = (data[idx as usize] & 0xF0FF) | (15 << 8);
@@ -467,7 +480,7 @@ impl VoxelEngineApp {
                 let n_light = self.get_sunlight(nx, ny, nz);
                 if n_light < light - 1 {
                     let b = self.get_block_at(nx, ny, nz);
-                    let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                    let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
                     if is_transparent {
                         self.set_sunlight(nx, ny, nz, light - 1);
                     }
@@ -779,7 +792,7 @@ impl VoxelEngineApp {
                 let nz = z + dz;
                 
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
+                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || block_id == 40 || block_id == 41 || block_id == 42 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
                 
                 if is_transparent {
                     let mut drop = 1;
@@ -857,7 +870,7 @@ impl VoxelEngineApp {
                 
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
                 
-                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
+                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || block_id == 40 || block_id == 41 || block_id == 42 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
                 
                 if is_transparent {
                     let mut drop = 4; // Isı çabuk kaybolur (blok başına 4 derece)
@@ -901,7 +914,7 @@ impl VoxelEngineApp {
                 let nz = z + dz;
                 
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
+                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || block_id == 40 || block_id == 41 || block_id == 42 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106);
                 
                 if is_transparent {
                     let mut drop = 1;
@@ -1169,13 +1182,29 @@ impl VoxelEngineApp {
         }
 
         let is_sneaking = self.keys_down.contains(&KeyCode::ControlLeft);
-        let is_sprinting = self.keys_down.contains(&KeyCode::ShiftLeft);
+        let mut is_sprinting = self.keys_down.contains(&KeyCode::ShiftLeft);
+        if self.player_state.hunger < 30.0 {
+            is_sprinting = false; // Açken koşulamaz!
+        }
 
         let mut current_speed = self.movement_speed;
         if is_sprinting {
             current_speed = 10.0;
         } else if is_sneaking {
             current_speed = 2.5;
+        }
+
+        // Ayak sesleri (Footsteps)
+        if self.is_grounded && input_dir.magnitude2() > 0.0 && !self.is_noclip {
+            self.step_timer += current_speed * delta_time;
+            if self.step_timer > 3.5 { // Her 3.5 birimlik adımda bir ses çal
+                self.step_timer = 0.0;
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/step.ogg");
+                }
+            }
+        } else {
+            self.step_timer = 0.0;
         }
 
         // 2. İvme Uygulama (Hızı belirle)
@@ -1193,6 +1222,13 @@ impl VoxelEngineApp {
         let in_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
 
         if in_water {
+            if !self.was_underwater {
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/splash.ogg");
+                }
+                self.was_underwater = true;
+            }
+
             // Su altında oksijen azalır
             self.player_state.oxygen -= delta_time * 2.0; // 10 saniyede boğulur (0'dan 20'ye)
             if self.player_state.oxygen <= 0.0 {
@@ -1214,6 +1250,12 @@ impl VoxelEngineApp {
                 self.player_velocity.z -= 50.0 * delta_time; // Yavaşça batma (Hızlandırıldı)
             }
         } else {
+            if self.was_underwater {
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/splash.ogg");
+                }
+                self.was_underwater = false;
+            }
             // Sudan çıkınca oksijen hızla yenilenir
             self.player_state.oxygen += delta_time * 10.0;
             if self.player_state.oxygen > self.player_state.max_oxygen {
@@ -1346,8 +1388,8 @@ impl VoxelEngineApp {
                     // Eğer aşağı düşerken çarptıysak, yere ayak basmışız demektir!
                     self.is_grounded = true;
                     // Düşme Hasarı (Fall Damage)
-                    if self.player_velocity.z < -15.0 {
-                        let damage = ((self.player_velocity.z.abs() - 15.0) * 1.5) as f32;
+                    if self.player_velocity.z < -22.0 {
+                        let damage = ((self.player_velocity.z.abs() - 22.0) * 0.8) as f32;
                         self.player_state.take_damage(damage);
                     }
                 }
@@ -1374,9 +1416,9 @@ impl VoxelEngineApp {
         let ambient_temp = 20.0 + (heat_val as f32 - 128.0) * 0.5; 
         
         let target_body_temp = if ambient_temp > 35.0 {
-            36.5 + (ambient_temp - 35.0) * 0.5 // Çok sıcaksa vücut ısısı yükselir
+            36.5 + (ambient_temp - 35.0) * 0.1 // çok sıcaksa vücut ısısı hafif yükselir
         } else if ambient_temp < 10.0 {
-            36.5 - (10.0 - ambient_temp) * 0.5 // Çok soğuksa vücut ısısı düşer
+            36.5 - (10.0 - ambient_temp) * 0.1 // çok soğuksa vücut ısısı hafif düşer
         } else {
             36.5 // İdeal sıcaklıkta (10-35 derece) vücut kendini 36.5'te korur
         };
@@ -1386,14 +1428,38 @@ impl VoxelEngineApp {
         self.player_state.body_temperature += temp_diff * delta_time * 0.05; // Yavaş adaptasyon
         
         // Hipotermi (Donma)
-        if self.player_state.body_temperature < 35.0 {
-            // Eğer vücut sıcaklığı 35.0'in altındaysa saniyede 1 can hasar alır
+        if self.player_state.body_temperature < 32.0 {
+            // Eğer vücut sıcaklığı 32.0'in altındaysa saniyede 1 can hasar alır
             self.player_state.take_damage(1.0); // take_damage içerisindeki 1.0 saniye cooldown devrede
         }
         // Hipertermi (Isı Çarpması)
         else if self.player_state.body_temperature > 41.0 {
             // Lav yanı, çok yüksek ısı
             self.player_state.take_damage(1.0);
+        }
+
+        // 9. Metabolizma (Açlık ve Yorgunluk)
+        let mut hunger_drain = 0.1; // Bazal metabolizma (saniyede 0.1)
+        if input_dir.magnitude2() > 0.0 {
+            if is_sprinting {
+                hunger_drain = 1.0; // Koşarken çok daha hızlı acıkır
+            } else {
+                hunger_drain = 0.3; // Yürürken normal acıkma
+            }
+        }
+        
+        self.player_state.hunger -= hunger_drain * delta_time;
+        
+        if self.player_state.hunger < 0.0 {
+            self.player_state.hunger = 0.0;
+            self.player_state.take_damage(0.5); // Açlıktan saniyede 0.5 hasar
+        } else if self.player_state.hunger > 90.0 && self.player_state.health < self.player_state.max_health {
+            // Tokluk durumunda can yenilenir
+            self.player_state.health += 0.5 * delta_time;
+            self.player_state.hunger -= 1.0 * delta_time; // Can yenilemek fazladan enerji harcar
+            if self.player_state.health > self.player_state.max_health {
+                self.player_state.health = self.player_state.max_health;
+            }
         }
 
         // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
@@ -2039,7 +2105,7 @@ impl ApplicationHandler for VoxelEngineApp {
                 .rasterizer_discard_enable(false)
                 .polygon_mode(vk::PolygonMode::FILL)
                 .line_width(1.0)
-                .cull_mode(vk::CullModeFlags::NONE) // Debug: Culling kapali, gorunmezlik kontrolu
+                .cull_mode(vk::CullModeFlags::BACK)
                 // DÜZELTME: Ekranı kamerada ters çevirdiğimiz için artık ön yüzeyimiz saat yönünün tersi!
                 .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
                 .depth_bias_enable(false);
@@ -2729,6 +2795,12 @@ impl ApplicationHandler for VoxelEngineApp {
                                 if self.is_noclip { "AÇIK" } else { "KAPALI" }
                             );
                         }
+                        
+                        if keycode == KeyCode::KeyM && !kb_event.repeat {
+                            if let Some(audio) = &mut self.audio_engine {
+                                audio.toggle_music();
+                            }
+                        }
                         if keycode == KeyCode::F3 && !kb_event.repeat {
                             self.show_debug_menu = !self.show_debug_menu;
                             if !self.show_debug_menu {
@@ -2759,15 +2831,15 @@ impl ApplicationHandler for VoxelEngineApp {
                     let block_name = match self.inventory.get_selected_block_id() {
                         0 => "Boş",
                         1 => "Çimen",
-                        2 => "Toprak",
-                        3 => "Taş",
+                        2 => "Taş",
+                        3 => "Toprak",
                         4 => "Kütük",
                         5 => "Kum",
                         6 => "Su",
-                        7 => "Yaprak",
+                        7 => "Meşe Yaprağı",
                         8 => "Cam",
                         9 => "Işık Taşı",
-                        _ => "Bilinmeyen",
+                        10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", _ => "Bilinmeyen",
                     };
                     println!("Seçilen Slot: {} | Blok: {} ({})", self.inventory.selected_slot, block_name, self.inventory.get_selected_block_id());
                 }
@@ -2852,12 +2924,23 @@ impl ApplicationHandler for VoxelEngineApp {
                                     if block_type != 0 && !is_water {
                                         // SOL TIK: KIR
                                         if button == winit::event::MouseButton::Left {
+                                            if let Some(audio) = &self.audio_engine {
+                                                audio.play_sound("sounds/break.ogg");
+                                            }
                                             println!(
                                                 "💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}",
                                                 map_x, map_y, map_z
                                             );
-                                            // Envantere ekle
-                                            self.inventory.add_item(block_type as u32, 1);
+                                            // Envantere ekle (Eğer yaprak kırıldıysa %10 ihtimalle elma düşsün)
+                                            if block_type == 7 || block_type == 40 || block_type == 41 {
+                                                let hash = (map_x.wrapping_mul(73856093) ^ map_y.wrapping_mul(19349663) ^ map_z.wrapping_mul(83492791)) as u32;
+                                                if hash % 10 == 0 {
+                                                    println!("🍎 Yapraklardan bir elma düştü!");
+                                                    self.inventory.add_item(42, 1);
+                                                }
+                                            } else {
+                                                self.inventory.add_item(block_type as u32, 1);
+                                            }
                                             
                                             // Bloğu ID olarak 0'a çekiyoruz (Işığını falan ellemeyelim ki recalculate ederken bilsin)
                                             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
@@ -2885,10 +2968,29 @@ impl ApplicationHandler for VoxelEngineApp {
                                             );
                                             self.queue_surrounding_blocks(map_x, map_y, map_z);
                                         }
-                                        // SAĞ TIK: KOY (Önceki boşluğa)
+                                        // SAĞ TIK: KOY (Önceki boşluğa) VEYA YEMEK YE
                                         else if button == winit::event::MouseButton::Right {
                                             let selected_block = self.inventory.get_selected_block_id();
-                                            if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
+                                            
+                                            // YEMEK YEME KONTROLÜ
+                                            if selected_block == 42 { // Elma
+                                                if self.player_state.hunger < self.player_state.max_hunger {
+                                                    if self.inventory.consume_selected() {
+                                                        self.player_state.hunger += 30.0;
+                                                        if self.player_state.hunger > self.player_state.max_hunger {
+                                                            self.player_state.hunger = self.player_state.max_hunger;
+                                                        }
+                                                        if let Some(audio) = &self.audio_engine {
+                                                            audio.play_sound("sounds/eat.ogg");
+                                                        }
+                                                        println!("🍎 Elma yedin! +30 Tokluk");
+                                                    }
+                                                } else {
+                                                    println!("Miden tamamen dolu, daha fazla yiyemezsin!");
+                                                }
+                                            } 
+                                            // NORMAL BLOK KOYMA
+                                            else if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
                                                 // === YENİ: KENDİ İÇİMİZE BLOK KOYMAYI ENGELLE ===
                                                 let min_x = (cam_pos.x - 0.4).floor() as i32; // p_width / 2 = 0.4
                                                 let max_x = (cam_pos.x + 0.4).floor() as i32;
@@ -2920,6 +3022,9 @@ impl ApplicationHandler for VoxelEngineApp {
                                                         
                                                         if existing_block == 0 || is_water {
                                                             if self.inventory.consume_selected() {
+                                                                if let Some(audio) = &self.audio_engine {
+                                                                    audio.play_sound("sounds/place.ogg");
+                                                                }
                                                                 p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFFFFFF00) | (selected_block as u32 & 0xFF);
 
                                                                 if selected_block == 9 {
@@ -2927,7 +3032,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                                                     self.propagate_torchlight(prev_map_x, prev_map_y, prev_map_z, 15);
                                                                     self.propagate_heat(prev_map_x, prev_map_y, prev_map_z, 160); // Torch emits heat
                                                                 } else {
-                                                                    let is_transparent = selected_block == 0 || selected_block == 6 || selected_block == 7 || selected_block == 8 || selected_block == 15 || (selected_block >= 26 && selected_block <= 32) || (selected_block >= 100 && selected_block <= 106);
+                                                                    let is_transparent = selected_block == 0 || selected_block == 6 || selected_block == 7 || selected_block == 8 || selected_block == 15 || selected_block == 40 || selected_block == 41 || selected_block == 42 || (selected_block >= 26 && selected_block <= 32) || (selected_block >= 100 && selected_block <= 106);
                                                                     self.light_sources.remove(&(prev_map_x, prev_map_y, prev_map_z));
                                                                     if !is_transparent {
                                                                         self.remove_torchlight(prev_map_x, prev_map_y, prev_map_z);
@@ -3681,8 +3786,14 @@ impl ApplicationHandler for VoxelEngineApp {
                         player_stats: cgmath::Vector4::new(
                             self.player_state.health,
                             self.player_state.oxygen,
+                            self.player_state.hunger,
+                            if self.player_state.damage_cooldown > 0.0 { 1.0 } else { 0.0 }, // w -> is_flashing flag
+                        ),
+                        player_stats_2: cgmath::Vector4::new(
                             self.player_state.body_temperature,
-                            self.player_state.damage_cooldown,
+                            0.0,
+                            0.0,
+                            0.0,
                         ),
                     };
 
@@ -3705,6 +3816,11 @@ impl ApplicationHandler for VoxelEngineApp {
                             light: -1.0,
                         },
                         Vertex {
+                            pos: [p3.x, p3.y, p3.z],
+                            tex_coord: [1.0, 1.0],
+                            light: -1.0,
+                        },
+                        Vertex {
                             pos: [p2.x, p2.y, p2.z],
                             tex_coord: [1.0, 0.0],
                             light: -1.0,
@@ -3715,18 +3831,13 @@ impl ApplicationHandler for VoxelEngineApp {
                             light: -1.0,
                         },
                         Vertex {
-                            pos: [p3.x, p3.y, p3.z],
-                            tex_coord: [1.0, 1.0],
+                            pos: [p1.x, p1.y, p1.z],
+                            tex_coord: [0.0, 0.0],
                             light: -1.0,
                         },
                         Vertex {
                             pos: [p4.x, p4.y, p4.z],
                             tex_coord: [0.0, 1.0],
-                            light: -1.0,
-                        },
-                        Vertex {
-                            pos: [p1.x, p1.y, p1.z],
-                            tex_coord: [0.0, 0.0],
                             light: -1.0,
                         },
                     ];
@@ -3954,12 +4065,12 @@ impl ApplicationHandler for VoxelEngineApp {
                         let block_name = match self.inventory.get_selected_block_id() {
                             0 => "Boş",
                             1 => "Çimen",
-                            2 => "Toprak",
-                            3 => "Taş",
+                            2 => "Taş",
+                            3 => "Toprak",
                             4 => "Kütük",
                             5 => "Kum",
                             6 => "Su",
-                            7 => "Yaprak",
+                            7 => "Meşe Yaprağı",
                             8 => "Cam",
                             9 => "Işık Taşı",
                             10 => "Çakıl",
@@ -3992,7 +4103,7 @@ impl ApplicationHandler for VoxelEngineApp {
                             37 => "Kil Fırın",
                             38 => "Kurutma Askısı",
                             39 => "Sandık",
-                            _ => "Bilinmeyen",
+                            10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", _ => "Bilinmeyen",
                         };
 
                         println!("\x1B[2J\x1B[1;1H"); // Terminali Temizle

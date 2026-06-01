@@ -1,6 +1,7 @@
 pub mod app;
 pub mod vulkan;
 pub mod world;
+pub mod audio;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

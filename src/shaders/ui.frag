@@ -12,7 +12,8 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 sky_color;
     vec4 sun_intensity;
     vec4 inventory_slots[10]; // x: block_id, y: count, z: is_selected
-    vec4 player_stats; // x: health, y: oxygen, z: hunger, w: body_temp
+    vec4 player_stats; // x: health, y: oxygen, z: hunger, w: is_flashing
+    vec4 player_stats_2; // x: body_temp
 } ubo;
 
 void main() {
@@ -71,14 +72,15 @@ void main() {
                     vec2 tex_uv = (slot_uv - padding) / (1.0 - 2.0 * padding);
                     
                     int bid = int(block_id);
-                    int tex[40] = int[](
-                        0, 3, 2, 1, 4, 6, 7, 8, 9, 10,
+                    int tex[43] = int[](
+                        0, 0, 1, 2, 4, 6, 7, 8, 9, 10,
                         11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-                        21, 22, 23, 24, 25, 26, 27, 28, 29, 31,
-                        34, 37, 39, 41, 43, 46, 48, 51, 54, 57
+                        21, 22, 23, 24, 25, 26, 27, 28, 30, 32,
+                        34, 37, 39, 41, 43, 46, 48, 51, 54, 57,
+                        59, 60, 61
                     );
                     float tex_id = 0.0;
-                    if (bid >= 1 && bid <= 39) {
+                    if (bid >= 1 && bid <= 42) {
                         tex_id = float(tex[bid]);
                     }
         
@@ -156,11 +158,56 @@ void main() {
         }
     }
     
+    // === 3.5 HUNGER BAR (Food) ===
+    // Sağdan sola doğru çizilir.
+    float hunger_start_x = start_x + (28.0 * ui_scale * 10.0) - stat_size * 10.0;
+    float hunger_start_y = health_start_y; // Kalplerle aynı yükseklikte
+    
+    if (final_color.a < 0.01 && 
+        pixel_pos.x > hunger_start_x && pixel_pos.x < hunger_start_x + stat_size * 10.0 &&
+        pixel_pos.y > hunger_start_y && pixel_pos.y < hunger_start_y + stat_size) {
+        
+        int hunger_index = 9 - int(floor((pixel_pos.x - hunger_start_x) / stat_size)); // Sağdan sola indeksleme
+        vec2 h_uv = vec2(
+            fract((pixel_pos.x - hunger_start_x) / stat_size),
+            fract((pixel_pos.y - hunger_start_y) / stat_size)
+        );
+        
+        // Basit bir daire/elma SDF'si
+        vec2 p = (h_uv - 0.5) * 2.0;
+        float d = length(p) - 0.7; // Yarıçap 0.7
+        
+        if (d < 0.0) {
+            float hunger_val = ubo.player_stats.z;
+            float food_val = hunger_val / 10.0; // 100 açlık, 10 ikon = her ikon 10 açlık
+            
+            bool is_starving = hunger_val <= 0.0;
+            
+            if (float(hunger_index) < floor(food_val)) {
+                // Tok - Kahverengi/Turuncu renk
+                final_color = is_starving ? vec4(0.5, 0.0, 0.0, 1.0) : vec4(0.8, 0.5, 0.2, 1.0); 
+            } else if (float(hunger_index) < food_val) {
+                // Yarım
+                if (h_uv.x > 0.5) { // Sağdan sola olduğu için sağı dolu sol yarısı boş
+                    final_color = is_starving ? vec4(0.5, 0.0, 0.0, 1.0) : vec4(0.8, 0.5, 0.2, 1.0);
+                } else {
+                    final_color = vec4(0.2, 0.1, 0.0, 0.6); // Boş yarım
+                }
+            } else {
+                // Aç
+                final_color = vec4(0.2, 0.1, 0.0, 0.6);
+            }
+        } else if (d < 0.2) {
+            // Siyah çerçeve
+            final_color = vec4(0.0, 0.0, 0.0, 0.8);
+        }
+    }
+    
     // === 4. OXYGEN BAR (Bubbles) ===
     float oxygen_val = ubo.player_stats.y;
     if (final_color.a < 0.01 && oxygen_val < 20.0) { // Sadece su altında azalmaya başlayınca göster
         float ox_start_x = start_x + hotbar_width - stat_size * 10.0; // Sağ hizada
-        float ox_start_y = health_start_y; // Kalplerle aynı hizada
+        float ox_start_y = hunger_start_y - stat_size - 5.0 * ui_scale; // Açlık barının bir üstünde
         
         if (pixel_pos.x > ox_start_x && pixel_pos.x < ox_start_x + stat_size * 10.0 &&
             pixel_pos.y > ox_start_y && pixel_pos.y < ox_start_y + stat_size) {
@@ -193,6 +240,54 @@ void main() {
                     // Boş baloncuk
                     if (dist > 0.5 && dist < 0.7) final_color = vec4(0.0, 0.0, 0.0, 0.5); // Boş çerçeve
                 }
+            }
+        }
+    }
+    
+    // === 5. TEMPERATURE BAR ===
+    float temp_val = ubo.player_stats_2.x;
+    float temp_start_x = health_start_x; // Sol hizada (Kalplerin üstünde)
+    float temp_start_y = health_start_y - stat_size - 5.0 * ui_scale; 
+    
+    if (final_color.a < 0.01 && 
+        pixel_pos.x > temp_start_x && pixel_pos.x < temp_start_x + stat_size * 10.0 &&
+        pixel_pos.y > temp_start_y && pixel_pos.y < temp_start_y + stat_size) {
+        
+        int temp_index = int(floor((pixel_pos.x - temp_start_x) / stat_size)); // Soldan sağa
+        vec2 t_uv = vec2(
+            fract((pixel_pos.x - temp_start_x) / stat_size),
+            fract((pixel_pos.y - temp_start_y) / stat_size)
+        );
+        
+        vec2 tp = (t_uv - vec2(0.5, 0.5)) * 2.0;
+        float dist = length(tp);
+        
+        // Termometre yuvarlağı şekli (damla)
+        if (dist < 0.6 || (abs(tp.x) < 0.3 && tp.y < 0.0 && length(tp - vec2(0.0, -0.3)) < 0.4)) { 
+            float fill_val = temp_val - 31.5; // 31.5 derece = 0 ikon, 36.5 = 5 ikon, 41.5 = 10 ikon
+            
+            vec4 icon_color;
+            if (temp_val < 35.0) icon_color = vec4(0.3, 0.8, 1.0, 1.0); // Soğuk (Mavi)
+            else if (temp_val > 38.0) icon_color = vec4(1.0, 0.4, 0.1, 1.0); // Sıcak (Turuncu)
+            else icon_color = vec4(0.4, 0.9, 0.4, 1.0); // Normal (Yeşil)
+            
+            if (float(temp_index) < floor(fill_val)) {
+                // Dolu
+                if (dist > 0.4 && dist < 0.6) final_color = vec4(0.0, 0.0, 0.0, 0.8); // Çerçeve
+                else final_color = icon_color;
+            } else if (float(temp_index) < fill_val) {
+                // Yarım
+                if (t_uv.x < 0.5) {
+                    if (dist > 0.4 && dist < 0.6) final_color = vec4(0.0, 0.0, 0.0, 0.8); // Çerçeve
+                    else final_color = icon_color;
+                } else {
+                    if (dist > 0.4 && dist < 0.6) final_color = vec4(0.0, 0.0, 0.0, 0.5); // Çerçeve
+                    else final_color = vec4(0.2, 0.2, 0.2, 0.6); // Boş yarım
+                }
+            } else {
+                // Boş
+                if (dist > 0.4 && dist < 0.6) final_color = vec4(0.0, 0.0, 0.0, 0.5); // Çerçeve
+                else final_color = vec4(0.2, 0.2, 0.2, 0.6); // Boş
             }
         }
     }

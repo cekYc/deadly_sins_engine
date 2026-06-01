@@ -1,8 +1,8 @@
 #version 450
 
 layout(location = 0) in vec2 fragTexCoord;
-layout(location = 1) in float fragLight;
-layout(location = 2) in vec3 fragWorldPos; // YENİ
+layout(location = 1) in vec2 fragLight;
+layout(location = 2) in vec3 fragWorldPos;
 
 layout(location = 0) out vec4 outColor;
 layout(binding = 1) uniform sampler2D texSampler;
@@ -33,11 +33,16 @@ void main() {
     vec4 color = texture(texSampler, final_uv);
     if (color.a < 0.1) discard;
 
-    vec3 lit_color = color.rgb * fragLight;
+    float sl = fragLight.x / 15.0;
+    float tl = fragLight.y / 15.0;
+
+    vec3 lit_color_sun = color.rgb * sl * ubo.sun_intensity.x;
+    vec3 lit_color_torch = color.rgb * tl * vec3(1.0, 0.9, 0.8); // Meşale ışığı hafif sıcak sarımtırak
+    
+    vec3 lit_color = max(lit_color_sun, lit_color_torch);
     
     // Gündüz/Gece aydınlatması
-    vec3 ambient = lit_color * ubo.sun_intensity.x * 0.1;
-    lit_color = (lit_color * ubo.sun_intensity.x) * fragLight;
+    vec3 ambient = color.rgb * ubo.sun_intensity.x * 0.1;
 
     lit_color = min(lit_color + ambient, vec3(1.0));
 
@@ -48,7 +53,7 @@ void main() {
     }
 
     // Fiziksel Güneş Objesi için (light < 0.0)
-    if (fragLight < 0.0) {
+    if (fragLight.x < 0.0) {
         outColor = vec4(1.0, 0.95, 0.6, 1.0); // Güneş rengi
         return;
     }

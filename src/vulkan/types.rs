@@ -18,4 +18,5 @@ pub struct UniformBufferObject {
     pub sun_intensity: cgmath::Vector4<f32>,
     pub inventory_slots: [cgmath::Vector4<f32>; 10],
     pub player_stats: cgmath::Vector4<f32>,
+    pub player_stats_2: cgmath::Vector4<f32>,
 }

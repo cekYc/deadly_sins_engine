@@ -1,18 +1,21 @@
-# Deadly Sins Engine (Vulkan Voxel Engine) - v0.7.0
+# Deadly Sins Engine (Vulkan Voxel Engine) - v0.8.0
 
 Rust ve Vulkan API (`ash`) kullanılarak sıfırdan geliştirilmiş, devasa ölçekli, yüksek performanslı ve modern bir Voxel oyun motorudur.
 
-## 🌟 Yeni Eklenen Özellikler (v0.7.0 - Survival & Termodinamik Güncellemesi)
+## 🌟 Yeni Eklenen Özellikler (v0.8.0 - Audio, Atlas & UI Güncellemesi)
 Motorumuz basit bir prototipten, gerçek bir hayatta kalma oyun motoru altyapısına dönüşmüştür. Son güncellemeler ile devasa özellikler eklendi:
 
-- **32-Bit Voxel Mimarisi:** Dünyadaki chunk'lar `[u32; 4096]` mimarisine geçirilerek her bir bloğun "Isı" (Heat) değeri tutması sağlandı.
+- **Ses Motoru (Rodio):** Blok kırma sesleri ve arka plan müzikleri entegre edildi.
+- **Texture Atlas (Doku Haritası):** Performansı artırmak için ayrı ayrı görseller yerine, tüm blok dokularının tek bir `block.png` (Atlas) üzerinden okunması sağlandı.
+- **Gelişmiş Culling & Şeffaf Bloklar:** Backface Culling aktif edildi. Cam, Buz, Yaprak ve Su gibi blokların iç içe geçme/çizim hataları Greedy Meshing algoritmalarıyla düzeltildi.
 - **Termodinamik ve Isı (BFS Propagation):** 
-  - Tıpkı ışıklar gibi Isı da 3 boyutlu bir alanda yayılır. Meşaleler ortamı ısıtır. Biyoma ve yüksekliğe göre bazal bir sıcaklık mevcuttur.
-  - Vücut ısısı ortam sıcaklığına uyum sağlar.
-  - **Hipotermi (Donma):** Vücut sıcaklığı 35.0°C'nin altına düşerse oyuncu donarak hasar alır.
+  - Tıpkı ışıklar gibi Isı da 3 boyutlu bir alanda yayılır. Meşaleler ortamı ısıtır.
+  - Vücut ısısı ortam sıcaklığına uyum sağlar. Sıcaklıklar biyomlara ve derinliğe göre otomatik ayarlanır.
+  - **Hipotermi (Donma):** Vücut sıcaklığı 32.0°C'nin altına düşerse oyuncu donarak hasar alır.
   - **Hipertermi (Isı Çarpması):** Vücut sıcaklığı 41.0°C'nin üzerine çıkarsa lav veya güneş yanığından hasar alınır.
-- **Dinamik Işıklandırma (BFS Propagation):** Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı. Şeffaf bloklardan (Buz, Cam, Bitkiler, Su) ışık sızması desteği.
-- **Gelişmiş Arayüz (SDF UI):** Vulkan Shader üzerinden matematiksel (Procedural SDF) olarak çizilen Kalp (Can) ve Baloncuk (Oksijen) barları. Resim kullanılmadan pürüzsüz arayüz!
+- **Dinamik Işıklandırma (BFS Propagation):** Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı. Şeffaf bloklardan ışık sızması desteği.
+- **Gelişmiş Arayüz (SDF UI):** Vulkan Shader üzerinden matematiksel (Procedural SDF) olarak çizilen Kalp (Can), Baloncuk (Oksijen) ve dinamik renkli **Termometre (Isı)** barları. Resim kullanılmadan pürüzsüz arayüz!
+- **32-Bit Voxel Mimarisi:** Dünyadaki chunk'lar `[u32; 4096]` mimarisine geçirilerek her bir bloğun "Isı" (Heat) değeri tutması sağlandı.
 - **Asenkron Chunk Yükleme & Örme (Rayon):** Dünyadaki chunk'lar artık ana döngüyü bloklamadan, arka planda paralel işçiler ile üretilir.
 - **Vulkan Memory Suballocation (Megabuffer):** Dev Vertex/Index Megabuffer tahsis edilip içinden offsetler ile alt-tahsisler yapılır. Out of memory hataları yaşanmaz.
 
