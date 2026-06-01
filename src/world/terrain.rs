@@ -203,8 +203,9 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 // Heat'i 0-255 arasına sıkıştır (128 = 0 Derece Nötr)
                 let heat_val = ((heat.clamp(-1.0, 1.0) * 127.0) + 128.0) as u32;
                 
-                // data format: [Bits 0-7: BlockID] [Bits 8-11: Torch] [Bits 12-15: Sun] [Bits 16-23: Heat]
-                data[block_index as usize] = block_type | (heat_val << 16);
+                // data format: [Bits 0-7: BlockID] [Bits 8-11: Torch] [Bits 12-15: Sun] [Bits 16-23: Heat] [Bits 24-27: Support]
+                let support_val = if block_type != 0 { 15u32 } else { 0u32 };
+                data[block_index as usize] = block_type | (heat_val << 16) | (support_val << 24);
             }
         }
     }
@@ -225,7 +226,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                     let local_z = global_z - chunk_z * 16;
                     let block_index = (local_z * 256) + (ty * 16) + tx;
                     let current = data[block_index as usize];
-                    data[block_index as usize] = (current & 0xFFFFFF00) | (tree_type as u32 & 0xFF);
+                    data[block_index as usize] = (current & 0xF0FFFF00) | (tree_type as u32 & 0xFF) | (15 << 24);
                 }
             }
         }
@@ -267,7 +268,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                             let current = data[block_index as usize];
                             let existing = current & 0xFF;
                             if existing == 0 {
-                                data[block_index as usize] = (current & 0xFFFFFF00) | leaf_type;
+                                data[block_index as usize] = (current & 0xF0FFFF00) | leaf_type | (15 << 24);
                             }
                         }
                     }

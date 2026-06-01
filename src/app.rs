@@ -145,6 +145,14 @@ impl PlayerState {
     }
 }
 
+pub struct CollapseGroup {
+    pub base_x: i32,
+    pub base_y: i32,
+    pub base_z: f32,
+    pub velocity_z: f32,
+    pub blocks: Vec<(i32, i32, i32, u32)>, // dx, dy, dz, block_id
+}
+
 pub struct VoxelEngineApp {
     window: Option<Window>,
     entry: Option<ash::Entry>,
@@ -251,6 +259,7 @@ pub struct VoxelEngineApp {
     last_debug_update: Option<Instant>,
     window_resized: bool,
     physics_accumulator: f32,
+    collapses: Vec<CollapseGroup>,
 }
 
 impl Default for VoxelEngineApp {
@@ -354,6 +363,7 @@ impl Default for VoxelEngineApp {
             last_debug_update: None,
             window_resized: false,
             physics_accumulator: 0.0,
+            collapses: Vec::new(),
         }
     }
 }
@@ -413,6 +423,29 @@ impl VoxelEngineApp {
                     );
                 }
 
+                // Eski dünyalar için Support ve Heat yaması
+                for i in 0..4096 {
+                    let b_type = data[i] & 0xFF;
+                    let support = (data[i] >> 24) & 0xF;
+                    let heat = (data[i] >> 16) & 0xFF;
+                    
+                    if b_type != 0 && support == 0 {
+                        data[i] |= 15 << 24;
+                    }
+                    
+                    if heat == 0 {
+                        data[i] |= 128 << 16;
+                    }
+                }
+
+                if cx == -8 && cy == 4 && cz == 1 {
+                    let lx = (-115i32).rem_euclid(16);
+                    let ly = 68i32.rem_euclid(16);
+                    let lz = 30i32.rem_euclid(16);
+                    let idx = (lz * 256) + (ly * 16) + lx;
+                    println!("DEBUG: Chunk(-8, 4, 1) loaded. Block({}, {}, {}) heat = {}", lx, ly, lz, (data[idx as usize] >> 16) & 0xFF);
+                }
+
                 self.chunk_cache.insert((cx, cy, cz), data);
                 offset += chunk_size;
             }
@@ -458,7 +491,7 @@ impl VoxelEngineApp {
                             let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
                             
                             if is_transparent && !hit_opaque {
-                                data[idx as usize] = (data[idx as usize] & 0xF0FF) | (15 << 8);
+                                data[idx as usize] = (data[idx as usize] & 0xFFFFF0FF) | (15 << 8);
                                 queue.push_back((world_x, world_y, world_z, 15));
                             } else {
                                 hit_opaque = true;
@@ -722,6 +755,281 @@ impl VoxelEngineApp {
         }
     }
 
+    pub fn get_support(&self, world_x: i32, world_y: i32, world_z: i32) -> u8 {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            ((data[block_index as usize] >> 24) & 0xF) as u8
+        } else {
+            0
+        }
+    }
+
+    pub fn set_support(&mut self, world_x: i32, world_y: i32, world_z: i32, val: u8) {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            let current = data[block_index as usize];
+            data[block_index as usize] = (current & 0xF0FFFFFF) | ((val as u32 & 0xF) << 24);
+            self.mesh_dirty = true;
+        }
+    }
+
+    pub fn get_block_support_drop(block_type: u32) -> u8 {
+        match block_type {
+            0 => 15,
+            2 => 1,
+            3 => 3,
+            4 => 3,
+            5 => 15, // Sand drops 15 support horizontally
+            6 => 15, // Water
+            7 => 2,  // Leaves
+            10 => 15, // Gravel
+            15 => 5, // Glass
+            16..=23 => 1,
+            24 => 2,
+            33..=34 => 1,
+            _ => 1,
+        }
+    }
+
+    pub fn trigger_collapse(&mut self, x: i32, y: i32, z: i32, block_id: u32) {
+        // Break block without support update
+        let chunk_x = x.div_euclid(16);
+        let chunk_y = y.div_euclid(16);
+        let chunk_z = z.div_euclid(16);
+        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let local_x = x.rem_euclid(16);
+            let local_y = y.rem_euclid(16);
+            let local_z = z.rem_euclid(16);
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
+            self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
+            self.mesh_dirty = true;
+        }
+
+        self.light_sources.remove(&(x, y, z));
+        self.remove_torchlight(x, y, z);
+        self.remove_sunlight(x, y, z);
+        self.queue_surrounding_blocks(x, y, z);
+
+        self.collapses.push(CollapseGroup {
+            base_x: x,
+            base_y: y,
+            base_z: z as f32,
+            velocity_z: 0.0,
+            blocks: vec![(0, 0, 0, block_id)],
+        });
+    }
+
+    pub fn spawn_collapse_group(&mut self, blocks: Vec<(i32, i32, i32, u32)>) {
+        if blocks.is_empty() { return; }
+        
+        let mut min_x = blocks[0].0;
+        let mut min_y = blocks[0].1;
+        let mut min_z = blocks[0].2;
+        
+        for &(x, y, z, _) in &blocks {
+            if x < min_x { min_x = x; }
+            if y < min_y { min_y = y; }
+            if z < min_z { min_z = z; }
+        }
+        
+        let mut local_blocks = Vec::new();
+        for (x, y, z, b_id) in blocks {
+            local_blocks.push((x - min_x, y - min_y, z - min_z, b_id));
+            
+            let chunk_x = x.div_euclid(16);
+            let chunk_y = y.div_euclid(16);
+            let chunk_z = z.div_euclid(16);
+            if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+                let local_x = x.rem_euclid(16);
+                let local_y = y.rem_euclid(16);
+                let local_z = z.rem_euclid(16);
+                let block_index = (local_z * 256) + (local_y * 16) + local_x;
+                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
+                self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
+            }
+            
+            self.light_sources.remove(&(x, y, z));
+            self.remove_torchlight(x, y, z);
+            self.remove_sunlight(x, y, z);
+            self.queue_surrounding_blocks(x, y, z);
+        }
+        
+        self.mesh_dirty = true;
+        
+        self.collapses.push(CollapseGroup {
+            base_x: min_x,
+            base_y: min_y,
+            base_z: min_z as f32,
+            velocity_z: 0.0,
+            blocks: local_blocks,
+        });
+    }
+
+    pub fn evaluate_and_propagate_support(&mut self, start_x: i32, start_y: i32, start_z: i32) {
+        let block_id = self.get_block_at(start_x, start_y, start_z);
+        if block_id == 0 || block_id == 6 || block_id == 8 { return; }
+
+        let mut max_support = 0;
+        
+        if start_z <= 0 {
+            max_support = 15;
+        } else {
+            let below_id = self.get_block_at(start_x, start_y, start_z - 1);
+            if below_id != 0 && below_id != 6 && below_id != 8 {
+                let below_sup = self.get_support(start_x, start_y, start_z - 1);
+                if below_sup > 0 {
+                    max_support = 15;
+                }
+            }
+
+            if max_support < 15 {
+                let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0)];
+                for &(dx, dy, dz) in &dirs {
+                    let nx = start_x + dx;
+                    let ny = start_y + dy;
+                    let nz = start_z + dz;
+                    let n_id = self.get_block_at(nx, ny, nz);
+                    if n_id != 0 && n_id != 6 && n_id != 8 {
+                        let n_sup = self.get_support(nx, ny, nz);
+                        let drop = Self::get_block_support_drop(n_id);
+                        if n_sup > drop {
+                            let sup = n_sup - drop;
+                            if sup > max_support {
+                                max_support = sup;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        if block_id == 5 || block_id == 10 { // Sand, Gravel
+            if max_support < 15 {
+                max_support = 0;
+            }
+        }
+        
+        if max_support == 0 {
+            self.trigger_collapse(start_x, start_y, start_z, block_id);
+        } else {
+            self.propagate_support(start_x, start_y, start_z, max_support);
+        }
+    }
+
+    pub fn propagate_support(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_sup: u8) {
+        let mut queue = std::collections::VecDeque::new();
+        self.set_support(start_x, start_y, start_z, initial_sup);
+        queue.push_back((start_x, start_y, start_z, initial_sup));
+        
+        let all_dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, sup)) = queue.pop_front() {
+            for &(dx, dy, dz) in &all_dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                
+                let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
+                
+                if block_id != 0 && block_id != 6 && block_id != 8 {
+                    let mut drop = Self::get_block_support_drop(block_id);
+                    if dz == 1 {
+                        drop = 0;
+                    }
+                    
+                    if sup > drop {
+                        let new_sup = sup - drop;
+                        let current_sup = self.get_support(nx, ny, nz);
+                        
+                        // Check if block is sand and cannot handle horizontal support
+                        let is_sand = block_id == 5 || block_id == 10;
+                        let valid = !is_sand || (dz == 1);
+                        
+                        if valid && new_sup > current_sup {
+                            self.set_support(nx, ny, nz, new_sup);
+                            queue.push_back((nx, ny, nz, new_sup));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn remove_support(&mut self, start_x: i32, start_y: i32, start_z: i32) {
+        let mut queue = std::collections::VecDeque::new();
+        let mut refill_queue = std::collections::VecDeque::new();
+        let mut check_collapse_queue = std::collections::VecDeque::new();
+        
+        let val = self.get_support(start_x, start_y, start_z);
+        queue.push_back((start_x, start_y, start_z, val));
+        self.set_support(start_x, start_y, start_z, 0);
+        
+        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
+        
+        while let Some((x, y, z, sup)) = queue.pop_front() {
+            if x != start_x || y != start_y || z != start_z {
+                check_collapse_queue.push_back((x, y, z));
+            }
+            
+            for &(dx, dy, dz) in &dirs {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                let neighbor_sup = self.get_support(nx, ny, nz);
+                
+                if neighbor_sup != 0 {
+                    let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
+                    
+                    let mut drop = Self::get_block_support_drop(block_id);
+                    if dz == 1 { drop = 0; }
+                    
+                    if neighbor_sup < sup || (drop == 0 && neighbor_sup == sup) {
+                        self.set_support(nx, ny, nz, 0);
+                        queue.push_back((nx, ny, nz, neighbor_sup));
+                    } else if neighbor_sup >= sup {
+                        refill_queue.push_back((nx, ny, nz, neighbor_sup));
+                    }
+                }
+            }
+        }
+        
+        while let Some((x, y, z, sup)) = refill_queue.pop_front() {
+            self.propagate_support(x, y, z, sup);
+        }
+        
+        let mut falling = Vec::new();
+        for (x, y, z) in check_collapse_queue {
+            if self.get_support(x, y, z) == 0 {
+                let b_id = self.get_block_at(x, y, z);
+                if b_id != 0 && b_id != 6 && b_id != 8 {
+                    if z > 0 {
+                        falling.push((x, y, z, b_id));
+                    } else {
+                        self.propagate_support(x, y, z, 15);
+                    }
+                }
+            }
+        }
+        
+        if !falling.is_empty() {
+            self.spawn_collapse_group(falling);
+        }
+    }
     pub fn get_block_at(&self, world_x: i32, world_y: i32, world_z: i32) -> u32 {
         let chunk_x = world_x.div_euclid(16);
         let chunk_y = world_y.div_euclid(16);
@@ -1463,6 +1771,66 @@ impl VoxelEngineApp {
         }
 
         // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
+        let mut i = 0;
+        let mut landed_blocks = Vec::new();
+        while i < self.collapses.len() {
+            self.collapses[i].velocity_z -= 20.0 * delta_time; // Gravity
+            let prev_z = self.collapses[i].base_z;
+            self.collapses[i].base_z += self.collapses[i].velocity_z * delta_time;
+            
+            let current_floor = self.collapses[i].base_z.floor() as i32;
+            let prev_floor = prev_z.floor() as i32;
+            
+            if current_floor < prev_floor {
+                let mut collided = false;
+                for &(dx, dy, dz, _) in &self.collapses[i].blocks {
+                    let check_x = self.collapses[i].base_x + dx;
+                    let check_y = self.collapses[i].base_y + dy;
+                    let check_z = current_floor + dz;
+                    
+                    if check_z <= -128 {
+                        collided = true;
+                        break;
+                    }
+                    
+                    let b_type = self.get_block_at(check_x, check_y, check_z);
+                    if b_type != 0 && b_type != 6 && b_type != 8 {
+                        collided = true;
+                        break;
+                    }
+                }
+                
+                if collided {
+                    let collapse = self.collapses.remove(i);
+                    for (dx, dy, dz, b_id) in collapse.blocks {
+                        let px = collapse.base_x + dx;
+                        let py = collapse.base_y + dy;
+                        let pz = current_floor + 1 + dz;
+                        landed_blocks.push((px, py, pz, b_id));
+                    }
+                    continue;
+                }
+            }
+            i += 1;
+        }
+
+        for (x, y, z, block_id) in landed_blocks {
+            let chunk_x = x.div_euclid(16);
+            let chunk_y = y.div_euclid(16);
+            let chunk_z = z.div_euclid(16);
+            if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+                let local_x = x.rem_euclid(16);
+                let local_y = y.rem_euclid(16);
+                let local_z = z.rem_euclid(16);
+                let block_index = (local_z * 256) + (local_y * 16) + local_x;
+                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | (block_id as u32 & 0xFF);
+                self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
+            }
+            self.mesh_dirty = true;
+            self.queue_surrounding_blocks(x, y, z);
+            self.evaluate_and_propagate_support(x, y, z);
+        }
+
         self.camera_pos = Some(cam_pos);
     }
 
@@ -2967,6 +3335,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                                 local_x, local_y, local_z,
                                             );
                                             self.queue_surrounding_blocks(map_x, map_y, map_z);
+                                            self.remove_support(map_x, map_y, map_z);
                                         }
                                         // SAĞ TIK: KOY (Önceki boşluğa) VEYA YEMEK YE
                                         else if button == winit::event::MouseButton::Right {
@@ -3049,6 +3418,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                                                 self.queue_surrounding_blocks(
                                                                     prev_map_x, prev_map_y, prev_map_z,
                                                                 );
+                                                                self.evaluate_and_propagate_support(prev_map_x, prev_map_y, prev_map_z);
                                                             }
                                                         }
                                                     }

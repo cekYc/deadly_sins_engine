@@ -16,9 +16,10 @@ Motorumuz basit bir prototipten, gerçek bir hayatta kalma oyun motoru altyapıs
 - **Dinamik Işıklandırma (BFS Propagation):** Gerçek zamanlı Güneş Işığı (Sunlight) ve Meşale/Işık Taşı (Torchlight) yayılımı. Şeffaf bloklardan ışık sızması desteği.
 - **Gelişmiş Arayüz (SDF UI):** Vulkan Shader üzerinden matematiksel (Procedural SDF) olarak çizilen Kalp (Can), Baloncuk (Oksijen) ve dinamik renkli **Termometre (Isı)** barları. Resim kullanılmadan pürüzsüz arayüz!
 - **32-Bit Voxel Mimarisi:** Dünyadaki chunk'lar `[u32; 4096]` mimarisine geçirilerek her bir bloğun "Isı" (Heat) değeri tutması sağlandı.
+- **Yapısal Bütünlük ve Statik Fiziği (Structural Integrity):** Altı boşaltılan veya yeterince desteklenmeyen yapılar (dağlar, çatılar vb.) havada asılı kalmaz, kırılarak yığınlar (Collapse Group) halinde aşağı çöker.
 - **Asenkron Chunk Yükleme & Örme (Rayon):** Dünyadaki chunk'lar artık ana döngüyü bloklamadan, arka planda paralel işçiler ile üretilir.
 - **Vulkan Memory Suballocation (Megabuffer):** Dev Vertex/Index Megabuffer tahsis edilip içinden offsetler ile alt-tahsisler yapılır. Out of memory hataları yaşanmaz.
-
+- **Hata Düzeltmeleri (Bug Fixes):** Dünyayı diskten yüklerken termodinamik/ısı verisinin sıfırlanmasına ve oyuncunun donmasına sebep olan güneş ışığı hesaplama (Bitwise Mask) hatası düzeltildi. Dünya kayıtları artık tüm katmanları kusursuz saklar.
 ## 🛠️ Sistem Gereksinimleri
 - Rust (2024 Edition)
 - Vulkan destekli bir Ekran Kartı (GPU)
