@@ -28,6 +28,7 @@ pub enum GameState {
     WorldCreate,
     Playing,
     PauseMenu,
+    Loading,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -41,6 +42,7 @@ pub struct WorldMetadata {
     pub name: String,
     pub mode: GameMode,
     pub created_at: u64,
+    pub seed: u32,
 }
 
 use crate::vulkan::allocator::{ChunkAllocation, MegabufferAllocator};
@@ -290,7 +292,8 @@ pub struct VoxelEngineApp {
     // Debug ve Noclip
     is_noclip: bool,
     show_debug_menu: bool,
-            sys: System,
+    is_new_world: bool,
+    sys: System,
     engine_vram_usage: u64,
 
     // Audio Engine
@@ -306,6 +309,7 @@ pub struct VoxelEngineApp {
     pub game_state: GameState,
     pub game_mode: GameMode,
     pub world_name: String,
+    pub world_seed: u32,
     pub worlds_list: Vec<WorldMetadata>,
     pub input_buffer: String,
     pub menu_selection: usize,
@@ -425,6 +429,7 @@ impl Default for VoxelEngineApp {
             light_sources: HashSet::new(),
             is_noclip: false,
             show_debug_menu: false,
+            is_new_world: false,
             sys: System::new_all(),
             engine_vram_usage: 0,
             last_debug_update: None,
@@ -435,6 +440,7 @@ impl Default for VoxelEngineApp {
             game_state: GameState::MainMenu,
             game_mode: GameMode::Survival,
             world_name: String::new(),
+            world_seed: 0,
             worlds_list: Vec::new(),
             input_buffer: String::new(),
             menu_selection: 0,
@@ -480,6 +486,13 @@ impl VoxelEngineApp {
         if self.world_name.is_empty() { return; }
         self.chunk_cache.clear();
         self.mesh_cache.clear();
+        self.chunk_allocations.clear();
+        if let Some(va) = &mut self.vertex_allocator { va.reset(); }
+        if let Some(ia) = &mut self.index_allocator { ia.reset(); }
+        self.cached_opaque_index_count = 0;
+        self.cached_transparent_index_count = 0;
+        self.is_noclip = false;
+        
         let file_path = format!("worlds/{}.bin", self.world_name);
         if let Ok(mut file) = File::open(&file_path) {
             println!("📂 Kayıtlı dünya bulundu, yüklendi: {}", file_path);
@@ -543,8 +556,17 @@ impl VoxelEngineApp {
         self.load_player_data();
     }
 
-    fn save_metadata(&self) {
+    fn save_metadata(&mut self) {
         if self.world_name.is_empty() { return; }
+        
+        if self.world_seed == 0 {
+            let time_now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(std::time::Duration::ZERO)
+                .as_millis();
+            self.world_seed = (time_now % u32::MAX as u128) as u32;
+        }
+        
         std::fs::create_dir_all("worlds").unwrap_or(());
         let file_path = format!("worlds/{}.meta", self.world_name);
         if let Ok(mut file) = std::fs::File::create(&file_path) {
@@ -556,6 +578,7 @@ impl VoxelEngineApp {
             writeln!(file, "mode={}", mode_str).unwrap();
             let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or(std::time::Duration::ZERO).as_secs();
             writeln!(file, "created_at={}", timestamp).unwrap();
+            writeln!(file, "seed={}", self.world_seed).unwrap();
         }
     }
 
@@ -593,6 +616,7 @@ impl VoxelEngineApp {
         self.inventory.slots = [None; 10];
         
         if let Ok(content) = std::fs::read_to_string(&file_path) {
+            self.is_new_world = false;
             for line in content.lines() {
                 if let Some(rest) = line.strip_prefix("pos=") {
                     let parts: Vec<&str> = rest.split(',').collect();
@@ -638,6 +662,7 @@ impl VoxelEngineApp {
             }
         } else {
             // Hiç player verisi yoksa varsayılan envanter (tamamen boş)
+            self.is_new_world = true;
         }
     }
 
@@ -652,6 +677,7 @@ impl VoxelEngineApp {
                         let mut name = String::new();
                         let mut mode = GameMode::Survival;
                         let mut created_at = 0;
+                        let mut seed = 0;
                         for line in content.lines() {
                             if let Some(rest) = line.strip_prefix("name=") {
                                 name = rest.to_string();
@@ -661,10 +687,12 @@ impl VoxelEngineApp {
                                 }
                             } else if let Some(rest) = line.strip_prefix("created_at=") {
                                 created_at = rest.parse().unwrap_or(0);
+                            } else if let Some(rest) = line.strip_prefix("seed=") {
+                                seed = rest.parse().unwrap_or(0);
                             }
                         }
                         if !name.is_empty() {
-                            self.worlds_list.push(WorldMetadata { name, mode, created_at });
+                            self.worlds_list.push(WorldMetadata { name, mode, created_at, seed });
                         }
                     }
                 }
@@ -2297,7 +2325,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha v0.1.5")
+                .with_title("Project M - Alpha v0.1.6")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -3496,7 +3524,7 @@ impl ApplicationHandler for VoxelEngineApp {
 
             // 2. Eğer kayıtlı dünya yoksa veya merkez chunk (0,0,0)
             if !self.chunk_cache.contains_key(&(0, 0, 0)) {
-                let start_data = worker_generate_chunk(0, 0, 0, 1);
+                let start_data = worker_generate_chunk(0, 0, 0, self.world_seed);
                 self.chunk_cache.insert((0, 0, 0), start_data);
             }
             // Başlangıç noktasındaki blok verisini güncelle
@@ -3716,8 +3744,9 @@ impl ApplicationHandler for VoxelEngineApp {
                             if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
                                 self.world_name = self.worlds_list[self.menu_selection].name.clone();
                                 self.game_mode = self.worlds_list[self.menu_selection].mode;
+                                self.world_seed = self.worlds_list[self.menu_selection].seed;
                                 self.load_world();
-                                self.game_state = GameState::Playing;
+                                self.game_state = GameState::Loading;
                                 if let Some(window) = &self.window {
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                     window.set_cursor_visible(false);
@@ -3793,11 +3822,12 @@ impl ApplicationHandler for VoxelEngineApp {
                             }
                             
                             self.world_name = self.input_buffer.clone();
+                            self.world_seed = 0; // Force generating a new seed
                             self.save_metadata();
                             self.chunk_cache.clear();
                             self.mesh_cache.clear();
                             self.load_world(); // Loads if exists, else starts empty
-                            self.game_state = GameState::Playing;
+                            self.game_state = GameState::Loading;
                             if let Some(window) = &self.window {
                                 let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                 window.set_cursor_visible(false);
@@ -4260,6 +4290,36 @@ impl ApplicationHandler for VoxelEngineApp {
                         self.mesh_dirty = true;
                     }
 
+                    // === 1.5 LOADING -> PLAYING GEÇİŞİ ===
+                    if self.game_state == GameState::Loading {
+                        if self.mesh_cache.len() > 200 {
+                            self.game_state = GameState::Playing;
+                            println!("✅ Dünya başarıyla yüklendi! ({} mesh hazır)", self.mesh_cache.len());
+                            
+                            if self.is_new_world {
+                                println!("🌍 Yeni dünyadasınız, güvenli zemin aranıyor...");
+                                let mut spawn_z = 100.0;
+                                // Merkez (0,0) koordinatlarında gökyüzünden aşağı inerek en yüksek katı bloğu bul
+                                'z_search: for cz in (0..=23).rev() {
+                                    if let Some(chunk_data) = self.chunk_cache.get(&(0, 0, cz)) {
+                                        for lz in (0..16).rev() {
+                                            let block_index = (lz * 256) + (0 * 16) + 0;
+                                            let block_type = chunk_data[block_index as usize] & 0xFF;
+                                            // Katı zemin kontrolü (Boşluk=0, Su=6, Buz=15, Yaprak=7)
+                                            if block_type != 0 && block_type != 6 && block_type != 15 && block_type != 7 {
+                                                spawn_z = (cz * 16 + lz) as f32 + 2.5; // Zeminin 2.5 blok üstü
+                                                break 'z_search;
+                                            }
+                                        }
+                                    }
+                                }
+                                println!("📍 Karakter {} yüksekliğine ışınlanıyor.", spawn_z);
+                                self.camera_pos = Some(cgmath::Point3::new(0.5, 0.5, spawn_z));
+                                self.is_new_world = false;
+                            }
+                        }
+                    }
+
                     // === 2. RADAR VE İŞÇİ ATAMASI (ASENKRON ÜRETİM) ===
                     let player_chunk_x = (cam_pos.x / 16.0).floor() as i32;
                     let player_chunk_y = (cam_pos.y / 16.0).floor() as i32;
@@ -4336,8 +4396,9 @@ impl ApplicationHandler for VoxelEngineApp {
                         self.generating_chunks
                             .insert((target_x, target_y, target_z));
                         let tx = self.chunk_sender.as_ref().unwrap().clone();
+                        let chunk_seed = self.world_seed;
                         rayon::spawn(move || {
-                            let data = worker_generate_chunk(target_x, target_y, target_z, 1);
+                            let data = worker_generate_chunk(target_x, target_y, target_z, chunk_seed);
                             let _ = tx.send(((target_x, target_y, target_z), data));
                         });
                     }
@@ -4782,7 +4843,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         player_stats_2: cgmath::Vector4::new(
                             if self.game_mode == GameMode::Creative { -100.0 } else { self.player_state.body_temperature },
                             if self.breaking_timer > 0.0 { self.breaking_timer / 0.5 } else { 0.0 },
-                            if self.game_state == GameState::Playing { 0.0 } else { 1.0 }, // state_id
+                            if self.game_state == GameState::Playing { 0.0 } else if self.game_state == GameState::Loading { 3.0 } else { 1.0 }, // state_id
                             0.0,
                         ),
                     };
@@ -4878,12 +4939,16 @@ impl ApplicationHandler for VoxelEngineApp {
                             let alpha = if elapsed_time > 2.0 { 3.0 - elapsed_time } else { 1.0 };
                             push_string(&mut text_vertices, name, cx, cy, size, [0.75, 0.75, 0.75, alpha]);
                         }
+                    } else if self.game_state == GameState::Loading {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let cy = current_extent.height as f32 / 2.0;
+                        push_string(&mut text_vertices, "Dunya Yukleniyor...", cx, cy, 32.0, [1.0, 1.0, 1.0, 1.0]);
                     } else if self.game_state == GameState::MainMenu {
                         let cx = current_extent.width as f32 / 2.0;
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.1.5";
+                        let title = "PROJECT M - Alpha v0.1.6";
                         push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 0.2, 0.2, 1.0]);
 
                         let btn1 = "[ TEK OYUNCULU ]";
@@ -5137,6 +5202,7 @@ impl ApplicationHandler for VoxelEngineApp {
                     );
 
                     // 1. OPAQUE PASS
+                    if self.game_state != GameState::Loading {
                     if self.cached_opaque_index_count > 0 {
                         device.cmd_bind_pipeline(
                             command_buffer,
@@ -5151,8 +5217,10 @@ impl ApplicationHandler for VoxelEngineApp {
                             std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
                         );
                     }
+                    }
 
                     // 2. TRANSPARENT PASS
+                    if self.game_state != GameState::Loading {
                     if self.cached_transparent_index_count > 0 {
                         device.cmd_bind_pipeline(
                             command_buffer,
@@ -5167,8 +5235,10 @@ impl ApplicationHandler for VoxelEngineApp {
                             std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
                         );
                     }
+                    }
 
                     // 3. SUN PASS
+                    if self.game_state != GameState::Loading {
                     device.cmd_bind_pipeline(
                         command_buffer,
                         vk::PipelineBindPoint::GRAPHICS,
@@ -5181,6 +5251,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         &[0],
                     );
                     device.cmd_draw(command_buffer, 6, 1, 0, 0);
+                    }
 
                     // 4. UI PASS (Envanter ve Crosshair)
                     device.cmd_bind_pipeline(
@@ -5524,3 +5595,4 @@ impl Drop for VoxelEngineApp {
         }
     }
 }
+

@@ -1,8 +1,8 @@
-# Project M - Alpha v0.1.5
+# Project M - Alpha v0.1.6
 
 Rust ve Vulkan API (`ash`) kullanÄ±larak sÄ±fÄ±rdan geliÅŸtirilmiÅŸ, devasa Ã¶lÃ§ekli, yÃ¼ksek performanslÄ± ve modern bir Voxel oyun motorudur.
 
-## ğŸŒŸ Yeni Eklenen Ã–zellikler (v0.1.5 - Audio, Atlas & UI GÃ¼ncellemesi)
+## ğŸŒŸ Yeni Eklenen Ã–zellikler (v0.1.6 - Audio, Atlas & UI GÃ¼ncellemesi)
 Motorumuz basit bir prototipten, gerÃ§ek bir hayatta kalma oyun motoru altyapÄ±sÄ±na dÃ¶nÃ¼ÅŸmÃ¼ÅŸtÃ¼r. Son gÃ¼ncellemeler ile devasa Ã¶zellikler eklendi:
 
 - **Oyun MenÃ¼leri ve DÃ¼nya Sistemi:** GeliÅŸmiÅŸ "Ana MenÃ¼", "DÃ¼nyalar" (World Select), "Yeni DÃ¼nya OluÅŸtur" ve "Oyunu Duraklat" (Pause Menu) arayÃ¼zleri eklendi. DÃ¼nyalar artÄ±k farklÄ± dosyalarda (.bin, .meta, .player) ayrÄ± ayrÄ± tutuluyor.
@@ -49,3 +49,8 @@ glslc src/shaders/shader.vert -o src/shaders/vert.spv
 glslc src/shaders/shader.frag -o src/shaders/frag.spv
 glslc src/shaders/ui.frag -o src/shaders/ui_frag.spv
 ```
+
+### v0.1.6 Geliştirmeleri:
+- Bounding Box ve Yeryüzü Aramasındaki (Z Ekseni) hatalar giderilerek karakterin yeraltına veya dağların içine (Hitbox sıkışması) doğması sorunu %100 çözüldü.
+- Dünya yükleme eşiği 200 Mesh'e çıkarılarak yükleme ekranı (Loading Screen) geçişi düzeltildi ve eski chunk'ların ekranda titreşme hatası giderildi.
+- Noclip modunun yeni dünyalara taşınması ve save esnasında kapatılabilmesi eklendi.
