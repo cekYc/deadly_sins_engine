@@ -7,7 +7,7 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 ## [v0.1.6] - 2026-06-03
 
 ### Yeni Eklenen Özellikler (New Features)
-* **Yenilenmiş Dünya Üretimi (World Gen Overhaul):** Dünya oluşumu Minecraft tarzına daha yakın, dinamik ve mantıklı bir hale getirildi. Artık tepeler, mağaralar, çöller, ormanlar ve karlı biyomlar çok daha doğal bir şekilde oluşuyor.
+* **Yenilenmiş Dünya Üretimi (World Gen Overhaul):** Dünya oluşumu dinamik ve mantıklı bir hale getirildi. Artık tepeler, mağaralar, çöller, ormanlar ve karlı biyomlar çok daha doğal bir şekilde oluşuyor.
 * **Seed (Tohum) Mekaniği:** Artık her oluşturulan yeni dünya tamamen eşsiz bir rastgele Seed ile yaratılıyor. Kaydedilen dünya `dünyam.meta` dosyasında kendi seed değerini tutuyor, böylece oyun her açıldığında aynı yapı korunuyor.
 * **Akıllı Doğma Sistemi (Safe Spawn):** Yeni bir dünyaya ilk defa girildiğinde, oyun otomatik olarak merkezdeki (0,0) yeryüzü yüksekliğini hesaplayıp oyuncuyu gökyüzünden çimlerin veya dağların üstüne güvenli bir şekilde indiriyor.
 * **Yükleme Ekranı Sistemi:** Oyun menüden dünyaya geçerken "Oynanıyor" durumuna atlamadan önce `200` Mesh'lik (3D Obje) bir yükleme eşiği bekliyor ve bu esnada "Dunya Yukleniyor..." yazısını göstererek yumuşak bir geçiş sağlııyor.
@@ -31,3 +31,5 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Temel Fizik ve Çarpışma:** Voxel dünyasıyla AABB tabanlı çarpışma tespiti, yerçekimi ve zıplama mekanikleri.
 * **Işıklandırma Motoru (Lighting Engine):** Güneş ışığı (Sunlight) tabanlı voxel ışık yayılım sistemi.
 * **Envanter ve Blok Etkileşimi:** Sol tık ile blok kırma, sağ tık ile blok yerleştirme mekanikleri ve seçilebilir hotbar tasarımı.
+* **Is� Sistemi (Heat System):** Bloklar aras� �s� transferini hesaplayan ve s�cakl��� yayan b�lgesel �s� motoru.
+* **Yap�sal B�t�nl�k (Structural Integrity):** Bloklar�n desteksiz durmalar�n� kontrol eden ve fiziksel mant�k kuran yap�sal b�t�nl�k sim�lasyonu.
