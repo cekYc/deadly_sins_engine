@@ -51,6 +51,10 @@ glslc src/shaders/ui.frag -o src/shaders/ui_frag.spv
 ```
 
 ### v0.1.6 Geliþtirmeleri:
+- **Yeni Dünya Üretimi & Seed Sistemi:** Harita oluþumu dinamikleþtirilerek maðaralar, çöller ve karlý biyomlar eklendi. Her dünya benzersiz bir Seed ile üretiliyor.
+- **Akýllý Doðma Sistemi:** Yeni dünyalarda karakterin yeryüzündeki güvenli bloðun merkezine (Hitbox hatasý giderilerek) inmesi saðlandý.
+- **Yükleme Ekraný:** Dünyalar arasý geçiþte 200 Mesh'lik yükleme eþiði getirilerek eski dünyalarýn ekranda yanýp sönmesi (GPU temizliði ile birlikte) düzeltildi.
+- **Noclip Sabitlemesi:** Dünyalar arasý geçiþlerde eski noclip kayýtlarýnýn yenileri bozmasý engellendi.
 - Bounding Box ve Yeryüzü Aramasýndaki (Z Ekseni) hatalar giderilerek karakterin yeraltýna veya daðlarýn içine (Hitbox sýkýþmasý) doðmasý sorunu %100 çözüldü.
 - Dünya yükleme eþiði 200 Mesh'e çýkarýlarak yükleme ekraný (Loading Screen) geçiþi düzeltildi ve eski chunk'larýn ekranda titreþme hatasý giderildi.
 - Noclip modunun yeni dünyalara taþýnmasý ve save esnasýnda kapatýlabilmesi eklendi.
