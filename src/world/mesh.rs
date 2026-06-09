@@ -57,6 +57,11 @@ pub fn worker_add_face(
         40 => 59, // Huş Yaprağı
         41 => 60, // Çam Yaprağı
         42 => 61, // Elma
+        43 | 48 | 49 => 69, // Çakmak Taşı ve Keskin Çakmak Taşı
+        44 => 70, // Çakıl Taşı
+        45 | 50 | 51 | 52 => 71, // Çubuk ve kılıç taslakları
+        46 => 72, // Bitki Halatı
+        47 => 73, // Çakmak Taşı Kılıcı
         _ => 0, // Varsayılan
     } as f32;
 
@@ -84,6 +89,8 @@ pub fn worker_add_face(
             z_top = (level as f32 + 2.0) / 9.0;
         } else if block_type == 6 {
             z_top = 0.9;
+        } else if block_type == 44 || (block_type >= 48 && block_type <= 52) {
+            z_top = 0.0625; // 1 pixel height
         }
     }
 
@@ -251,8 +258,9 @@ fn is_transparent_to(block: u32, neighbor: u32) -> bool {
     if neighbor == 0 { return true; }
     
     // Şeffaf olan (arkasını gösteren) bloklar listesi
-    // 6..=106 (Su), 7, 40, 41 (Yapraklar), 8 (Cam), 15 (Buz), 26..=32 (Çimen, Eğrelti, Çalılar, Mantarlar, Sazlık), 36 (Kamp ateşi), 38 (Kurutma askısı), 42 (Elma)
-    if block == neighbor && (block == 15 || block == 8 || block == 7 || block == 40 || block == 41) { return false; } if neighbor == 8 || neighbor == 7 || neighbor == 40 || neighbor == 41 || neighbor == 15 || (neighbor >= 26 && neighbor <= 32) || neighbor == 36 || neighbor == 38 || neighbor == 42 { return true; }
+    // 6..=106 (Su), 7, 40, 41 (Yapraklar), 8 (Cam), 15 (Buz), 26..=32 (Çimen, Eğrelti, Çalılar, Mantarlar, Sazlık), 36 (Kamp ateşi), 38 (Kurutma askısı), 42 (Elma), 44, 48..=52 (Craft Itemleri)
+    if block == neighbor && (block == 15 || block == 8 || block == 7 || block == 40 || block == 41) { return false; } 
+    if neighbor == 8 || neighbor == 7 || neighbor == 40 || neighbor == 41 || neighbor == 15 || (neighbor >= 26 && neighbor <= 32) || neighbor == 36 || neighbor == 38 || neighbor == 42 || neighbor == 44 || (neighbor >= 47 && neighbor <= 52) { return true; }
     
     let is_block_water = block == 6 || (block >= 100 && block <= 106);
     let is_neighbor_water = neighbor == 6 || (neighbor >= 100 && neighbor <= 106);
@@ -270,7 +278,7 @@ fn is_transparent_to(block: u32, neighbor: u32) -> bool {
 
 #[inline]
 fn is_inset_block(b: u32) -> bool {
-    b >= 28 && b <= 32
+    (b >= 28 && b <= 32) || b == 44 || (b >= 47 && b <= 52)
 }
 
 pub fn worker_build_chunk_mesh(

@@ -12,8 +12,11 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 sky_color;
     vec4 sun_intensity;
     vec4 inventory_slots[10]; // x: block_id, y: count, z: is_selected
+    vec4 main_inventory[30]; // 0..15 left, 15..30 right
+    vec4 crafting_area[5]; // 5 slots in center
+    vec4 mouse_item;
     vec4 player_stats; // x: health, y: oxygen, z: hunger, w: is_flashing
-    vec4 player_stats_2; // x: body_temp
+    vec4 player_stats_2; // w: is_inventory_open
 } ubo;
 
 float get_tex_id(float block_id, int face) {
@@ -105,15 +108,113 @@ float get_tex_id(float block_id, int face) {
     if (b == 40) return 59.0;
     if (b == 41) return 60.0;
     if (b == 42) return 61.0;
+    if (b == 43) return 69.0;
+    if (b == 44) return 70.0;
+    if (b == 45) return 71.0;
+    if (b == 46) return 72.0;
+    if (b == 47) return 73.0;
+    if (b == 48) return 69.0;
+    if (b == 49) return 69.0;
+    if (b >= 50 && b <= 52) return 71.0;
     return 0.0;
 }
 
 bool is_flat(float block_id) {
     int b = int(block_id + 0.1);
-    return (b >= 26 && b <= 32) || b == 42; 
+    return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52); 
+}
+
+
+vec4 render_slot(float block_id, bool is_selected, vec2 slot_uv) {
+    vec4 final_color = vec4(0.0);
+    float border = 0.05;
+    bool is_border = slot_uv.x < border || slot_uv.x > 1.0 - border ||
+                     slot_uv.y < border || slot_uv.y > 1.0 - border;
+                     
+    if (is_border) {
+        if (is_selected) {
+            final_color = vec4(1.0, 1.0, 1.0, 1.0); // Selected
+        } else {
+            final_color = vec4(0.1, 0.1, 0.1, 0.9); // Normal border
+        }
+    } else {
+        float padding = 0.15;
+        if (block_id > 0.0 && slot_uv.x > padding && slot_uv.x < 1.0 - padding &&
+            slot_uv.y > padding && slot_uv.y < 1.0 - padding) {
+            
+            vec2 tex_uv = (slot_uv - padding) / (1.0 - 2.0 * padding);
+            float atlas_cols = 16.0;
+            float atlas_rows = 16.0; 
+            
+            if (is_flat(block_id)) {
+                float tex_id = get_tex_id(block_id, 1);
+                float t_x = mod(tex_id, atlas_cols);
+                float t_y = floor(tex_id / atlas_cols);
+                vec2 final_uv = vec2((t_x + tex_uv.x) / atlas_cols, (t_y + tex_uv.y) / atlas_rows);
+                vec4 ui_tex = texture(texSampler, final_uv);
+                
+                if (ui_tex.a > 0.1) {
+                    final_color = vec4(ui_tex.rgb, 1.0);
+                } else {
+                    final_color = vec4(0.2, 0.2, 0.2, 0.7);
+                }
+            } else {
+                vec2 p_norm = (tex_uv - 0.5) * 2.0; 
+                p_norm.x *= 0.866; 
+                
+                vec2 f_uv = vec2(0.0);
+                int face = -1;
+                
+                if (p_norm.y < -abs(p_norm.x) * 0.57735) {
+                    f_uv.x = p_norm.x * 0.57735 + p_norm.y + 1.0;
+                    f_uv.y = -p_norm.x * 0.57735 + p_norm.y + 1.0;
+                    face = 0;
+                } else if (p_norm.x < 0.0) {
+                    f_uv.x = p_norm.x * 1.1547 + 1.0;
+                    f_uv.y = p_norm.y - p_norm.x * 0.57735;
+                    face = 2; 
+                } else {
+                    f_uv.x = p_norm.x * 1.1547;
+                    f_uv.y = p_norm.y + p_norm.x * 0.57735;
+                    face = 1; 
+                }
+                
+                if (f_uv.x >= 0.0 && f_uv.x <= 1.0 && f_uv.y >= 0.0 && f_uv.y <= 1.0) {
+                    float tex_id = get_tex_id(block_id, face);
+                    float t_x = mod(tex_id, atlas_cols);
+                    float t_y = floor(tex_id / atlas_cols);
+                    vec2 final_uv = vec2((t_x + f_uv.x) / atlas_cols, (t_y + f_uv.y) / atlas_rows);
+                    vec4 ui_tex = texture(texSampler, final_uv);
+                    
+                    if (ui_tex.a > 0.1) {
+                        float shade = 1.0;
+                        if (face == 1) shade = 0.8;
+                        if (face == 2) shade = 0.6;
+                        final_color = vec4(ui_tex.rgb * shade, 1.0);
+                    } else {
+                        final_color = vec4(0.2, 0.2, 0.2, 0.7);
+                    }
+                } else {
+                    final_color = vec4(0.2, 0.2, 0.2, 0.7);
+                }
+            }
+            
+            if (is_selected && final_color.a > 0.9) {
+                final_color.rgb += vec3(0.2); 
+            }
+
+        } else {
+            final_color = vec4(0.2, 0.2, 0.2, 0.7); 
+            if (is_selected) {
+                final_color.rgb += vec3(0.2); 
+            }
+        }
+    }
+    return final_color;
 }
 
 void main() {
+
     // Ekran koordinatlarını hesapla (Piksel cinsinden)
     vec2 pixel_pos = vec2(fragTexCoord.x * ubo.screen_res.x, fragTexCoord.y * ubo.screen_res.y);
     vec4 final_color = vec4(0.0);
@@ -146,30 +247,8 @@ void main() {
         final_color = vec4(1.0, 1.0, 1.0, 0.8); 
     }
     
-    // Kırılma efekti (Progress Bar)
-    float break_progress = ubo.player_stats_2.y;
-    if (break_progress > 0.0 && final_color.a < 0.1) {
-        float dx = pixel_pos.x - center.x;
-        float dy = pixel_pos.y - center.y;
-        float dist = sqrt(dx*dx + dy*dy);
-        
-        float ui_scale = max(2.0, floor(ubo.screen_res.x / 600.0));
-        float radius = 10.0 * ui_scale;
-        float thickness = 2.0 * ui_scale;
-        
-        if (dist > radius - thickness && dist < radius + thickness) {
-            float angle = atan(dy, dx); 
-            // Ekran Y aşağı doğrudur. Üst orta = -PI/2
-            float norm_angle = (angle + 1.570796) / 6.283185;
-            if (norm_angle < 0.0) norm_angle += 1.0;
-            
-            if (norm_angle <= break_progress) {
-                final_color = vec4(1.0, 1.0, 1.0, 0.9); // Dolan kısım
-            } else {
-                final_color = vec4(0.0, 0.0, 0.0, 0.4); // Boş kısım
-            }
-        }
-    }
+    // (Progress Bar kaldırıldı, overlay olarak dünyada çizilecek)
+    
     
     // === 2. HOTBAR (Envanter Çubuğu) ===
     // Dinamik ölçekleme (Ekrana göre)
@@ -180,6 +259,12 @@ void main() {
     float start_x = center.x - hotbar_width / 2.0;
     float start_y = ubo.screen_res.y - slot_size - 10.0 * ui_scale; // Alt kenardan boşluk
     
+    bool is_inv_open = ubo.player_stats_2.w > 0.5;
+    
+    if (is_inv_open && final_color.a < 0.01) {
+        final_color = vec4(0.0, 0.0, 0.0, 0.6); // Karanlık arkaplan overlay
+    }
+    
     // Eğer piksel Hotbar bölgesinin içindeyse
     if (pixel_pos.x > start_x && pixel_pos.x < start_x + hotbar_width &&
         pixel_pos.y > start_y && pixel_pos.y < start_y + slot_size) {
@@ -187,105 +272,88 @@ void main() {
         int slot_index = int(floor((pixel_pos.x - start_x) / slot_size));
         if (slot_index >= 0 && slot_index < 10) {
             float block_id = ubo.inventory_slots[slot_index].x;
-            bool is_selected = ubo.inventory_slots[slot_index].z > 0.5;
+            bool is_selected = (!is_inv_open) && (ubo.inventory_slots[slot_index].z > 0.5); // Only glow when playing
             
             vec2 slot_uv = vec2(
                 fract((pixel_pos.x - start_x) / slot_size),
                 fract((pixel_pos.y - start_y) / slot_size)
             );
             
-            // Kenarlık hesapla (%5 kalınlık)
-            float border = 0.05;
-            bool is_border = slot_uv.x < border || slot_uv.x > 1.0 - border ||
-                             slot_uv.y < border || slot_uv.y > 1.0 - border;
-                             
-            if (is_border) {
-                if (is_selected) {
-                    final_color = vec4(1.0, 1.0, 1.0, 1.0); // Seçili olanın çerçevesi parlak beyaz
-                } else {
-                    final_color = vec4(0.1, 0.1, 0.1, 0.9); // Normal çerçeverler koyu gri
-                }
-            } else {
-                // İç kutunun içine bloğun resmini çiz!
-                float padding = 0.15; // Çerçeve ile ikon arasındaki boşluk
-                if (block_id > 0.0 && slot_uv.x > padding && slot_uv.x < 1.0 - padding &&
-                    slot_uv.y > padding && slot_uv.y < 1.0 - padding) {
-                    
-                    vec2 tex_uv = (slot_uv - padding) / (1.0 - 2.0 * padding);
-                    float atlas_cols = 16.0;
-                    float atlas_rows = 16.0; 
-                    
-                    if (is_flat(block_id)) {
-                        float tex_id = get_tex_id(block_id, 1);
-                        float t_x = mod(tex_id, atlas_cols);
-                        float t_y = floor(tex_id / atlas_cols);
-                        vec2 final_uv = vec2((t_x + tex_uv.x) / atlas_cols, (t_y + tex_uv.y) / atlas_rows);
-                        vec4 ui_tex = texture(texSampler, final_uv);
-                        
-                        if (ui_tex.a > 0.1) {
-                            final_color = vec4(ui_tex.rgb, 1.0);
-                        } else {
-                            final_color = vec4(0.2, 0.2, 0.2, 0.7);
-                        }
-                    } else {
-                        // 3D İzometrik Küp Çizimi
-                        vec2 p_norm = (tex_uv - 0.5) * 2.0; 
-                        p_norm.x *= 0.866; // Hexagon'un tam genişliğe oturması için
-                        
-                        vec2 f_uv = vec2(0.0);
-                        int face = -1;
-                        
-                        if (p_norm.y < -abs(p_norm.x) * 0.57735) {
-                            // Top Face
-                            f_uv.x = p_norm.x * 0.57735 + p_norm.y + 1.0;
-                            f_uv.y = -p_norm.x * 0.57735 + p_norm.y + 1.0;
-                            face = 0;
-                        } else if (p_norm.x < 0.0) {
-                            // Left Face
-                            f_uv.x = p_norm.x * 1.1547 + 1.0;
-                            f_uv.y = p_norm.y - p_norm.x * 0.57735;
-                            face = 2; 
-                        } else {
-                            // Right Face
-                            f_uv.x = p_norm.x * 1.1547;
-                            f_uv.y = p_norm.y + p_norm.x * 0.57735;
-                            face = 1; 
-                        }
-                        
-                        if (f_uv.x >= 0.0 && f_uv.x <= 1.0 && f_uv.y >= 0.0 && f_uv.y <= 1.0) {
-                            float tex_id = get_tex_id(block_id, face);
-                            float t_x = mod(tex_id, atlas_cols);
-                            float t_y = floor(tex_id / atlas_cols);
-                            vec2 final_uv = vec2((t_x + f_uv.x) / atlas_cols, (t_y + f_uv.y) / atlas_rows);
-                            vec4 ui_tex = texture(texSampler, final_uv);
-                            
-                            if (ui_tex.a > 0.1) {
-                                float shade = 1.0;
-                                if (face == 1) shade = 0.8;
-                                if (face == 2) shade = 0.6;
-                                final_color = vec4(ui_tex.rgb * shade, 1.0);
-                            } else {
-                                final_color = vec4(0.2, 0.2, 0.2, 0.7);
-                            }
-                        } else {
-                            final_color = vec4(0.2, 0.2, 0.2, 0.7);
-                        }
-                    }
-                    
-                    if (is_selected && final_color.a > 0.9) {
-                        final_color.rgb += vec3(0.2); 
-                    }
-
-                } else {
-                    final_color = vec4(0.2, 0.2, 0.2, 0.7); // İç arkaplan koyu
-                    if (is_selected) {
-                        final_color.rgb += vec3(0.2); // Seçili slotun arkası da biraz açık
+            final_color = render_slot(block_id, is_selected, slot_uv);
+        }
+    }
+    
+    if (is_inv_open) {
+        // Left Main (3x5)
+        float left_start_x = center.x - 8.0 * slot_size;
+        float main_start_y = center.y - 1.5 * slot_size;
+        
+        if (pixel_pos.x > left_start_x && pixel_pos.x < left_start_x + 5.0 * slot_size &&
+            pixel_pos.y > main_start_y && pixel_pos.y < main_start_y + 3.0 * slot_size) {
+            
+            int col = int(floor((pixel_pos.x - left_start_x) / slot_size));
+            int row = int(floor((pixel_pos.y - main_start_y) / slot_size));
+            int idx = row * 5 + col;
+            
+            float block_id = ubo.main_inventory[idx].x;
+            vec2 slot_uv = vec2(
+                fract((pixel_pos.x - left_start_x) / slot_size),
+                fract((pixel_pos.y - main_start_y) / slot_size)
+            );
+            final_color = render_slot(block_id, false, slot_uv);
+        }
+        
+        // Right Main (3x5)
+        float right_start_x = center.x + 3.0 * slot_size;
+        if (pixel_pos.x > right_start_x && pixel_pos.x < right_start_x + 5.0 * slot_size &&
+            pixel_pos.y > main_start_y && pixel_pos.y < main_start_y + 3.0 * slot_size) {
+            
+            int col = int(floor((pixel_pos.x - right_start_x) / slot_size));
+            int row = int(floor((pixel_pos.y - main_start_y) / slot_size));
+            int idx = 15 + row * 5 + col;
+            
+            float block_id = ubo.main_inventory[idx].x;
+            vec2 slot_uv = vec2(
+                fract((pixel_pos.x - right_start_x) / slot_size),
+                fract((pixel_pos.y - main_start_y) / slot_size)
+            );
+            final_color = render_slot(block_id, false, slot_uv);
+        }
+        
+        // Crafting Mat (1x5)
+        float mat_start_x = center.x - 2.5 * slot_size;
+        float mat_y = center.y - slot_size / 2.0;
+        if (pixel_pos.x > mat_start_x && pixel_pos.x < mat_start_x + 5.0 * slot_size &&
+            pixel_pos.y > mat_y && pixel_pos.y < mat_y + slot_size) {
+            
+            int col = int(floor((pixel_pos.x - mat_start_x) / slot_size));
+            float block_id = ubo.crafting_area[col].x;
+            vec2 slot_uv = vec2(
+                fract((pixel_pos.x - mat_start_x) / slot_size),
+                fract((pixel_pos.y - mat_y) / slot_size)
+            );
+            final_color = render_slot(block_id, false, slot_uv);
+        }
+        
+        // Dynamic Craft Results (1x5 max)
+        float result_start_x = center.x - 2.5 * slot_size;
+        float result_y = center.y + slot_size;
+        if (pixel_pos.y > result_y && pixel_pos.y < result_y + slot_size) {
+            for (int i = 0; i < 5; i++) {
+                float block_id = ubo.crafting_area[i].z;
+                if (block_id > 0.0) {
+                    float slot_x = result_start_x + float(i) * slot_size;
+                    if (pixel_pos.x > slot_x && pixel_pos.x < slot_x + slot_size) {
+                        vec2 slot_uv = vec2(
+                            fract((pixel_pos.x - slot_x) / slot_size),
+                            fract((pixel_pos.y - result_y) / slot_size)
+                        );
+                        final_color = render_slot(block_id, false, slot_uv);
                     }
                 }
             }
         }
     }
-    
     // === 3. HEALTH BAR (Hearts) ===
     float stat_size = 13.0 * ui_scale; // Kalp boyutu
     float health_start_x = start_x; // Sol hizada

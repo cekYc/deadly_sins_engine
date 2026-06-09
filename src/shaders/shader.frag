@@ -77,6 +77,19 @@ void main() {
             if (edge_count >= 2) {
                 lit_color = vec3(0.0); // Çerçeveyi siyaha boya
             }
+            
+            // Kırma animasyonu overlay
+            float break_stage = ubo.sun_intensity.y;
+            if (break_stage >= 0.0) {
+                float break_tex_id = 62.0 + floor(break_stage);
+                float bt_x = mod(break_tex_id, atlas_cols);
+                float bt_y = floor(break_tex_id / atlas_cols);
+                vec2 break_uv = vec2((bt_x + local_u) / atlas_cols, (bt_y + local_v) / atlas_rows);
+                vec4 break_color = texture(texSampler, break_uv);
+                if (break_color.a > 0.1) {
+                    lit_color = mix(lit_color, break_color.rgb * 0.3, break_color.a);
+                }
+            }
         }
     }
 

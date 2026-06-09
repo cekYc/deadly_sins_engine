@@ -147,8 +147,10 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 if block_type == 0 && global_z == expected_z + 1 && expected_z >= 68 {
                     if heat <= 0.3 { // Çöl değilse
                         let flora_hash = ((global_x.wrapping_mul(17) ^ global_y.wrapping_mul(31)) as u32).wrapping_add(seed) % 1000;
-                        if flora_hash < 80 { // %8 şans
-                            if moist > 0.2 { // Orman/Bataklık
+                        if flora_hash < 85 { // %8.5 şans
+                            if flora_hash >= 80 {
+                                block_type = 44; // Çakıl Taşı (Pebble)
+                            } else if moist > 0.2 { // Orman/Bataklık
                                 if flora_hash < 20 { block_type = 27; } // Eğrelti
                                 else if flora_hash < 30 { block_type = 30; } // Kırmızı Mantar
                                 else if flora_hash < 40 { block_type = 31; } // Kahverengi Mantar

@@ -59,6 +59,11 @@ impl MegabufferAllocator {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.free_blocks.clear();
+        self.free_blocks.push(FreeBlock { offset: 0, size: self.capacity });
+    }
+
     pub fn free(&mut self, offset: u32, mut size: u32) {
         if size == 0 {
             return;
