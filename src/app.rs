@@ -2700,7 +2700,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha v0.1.6")
+                .with_title("Project M - Alpha v0.1.7")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -5528,7 +5528,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.1.6";
+                        let title = "PROJECT M - Alpha v0.1.7";
                         push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 0.2, 0.2, 1.0]);
 
                         let btn1 = "[ TEK OYUNCULU ]";
