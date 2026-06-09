@@ -1,21 +1,19 @@
-﻿@everyone 🚀 **Project M - v0.1.7 Güncellemesi Yayında!** 🚀
+@everyone 🔧 **Project M - v0.1.7 Hotfix Yayında!** 🔧
 
-Herkese selam! Geliştirme sürecimize hız kesmeden devam ediyoruz. Yeni güncellememiz (v0.1.7) an itibarıyla yayında ve bu sürümle birlikte oyunumuz gerçek bir hayatta kalma altyapısına kavuşuyor!
+Herkese selam! Intel ve bazı AMD ekran kartlarında oyunun açılışta çökmesine neden olan kritik bir hata tespit edildi ve düzeltildi.
 
-👉 **Hemen Oyna / İndir:** https://ceky-project-m.vercel.app/
+👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
 
-**Bu Sürümde (v0.1.7) Neler Yeni?**
-🎒 **Gelişmiş Devasa Envanter:** Artık sağda ve solda toplam 30 slotluk yepyeni devasa bir envanterimiz var! Üstelik yığın (stack) özelliği sayesinde aynı eşyaları birbirinin üstüne sürükleyerek birleştirebilir veya sağ tık ile bölebilirsiniz.
-🪓 **The Forest Tarzı Dinamik Üretim (Crafting):** Hantal butonlara elveda! Üretim matının üzerine bıraktığınız materyaller anlık olarak analiz edilir ve doğru eşyaları (örneğin kılıç için çakmak taşı, çubuk ve halat) bir araya getirdiğiniz anda sonucun ikonu anında matın altında belirir.
-🔢 **Sayısal Eşya Miktarları:** Envanterinizdeki eşyaların miktarları (Text Rendering ile) artık sağ alt köşelerinde dinamik olarak yazıyor.
-🌿 **Doğadan Gelen Yeni Eşyalar:** Yaprakları kırınca **Çubuk**, uzun çimenlerden **Bitki Halatı** ve çakıllardan **Çakmak Taşı** elde edebilirsiniz!
-🗡️ **İlk Silahımız (Çakmak Taşı Kılıcı):** Topladığınız malzemeleri mat üzerinde birleştirerek yepyeni 2D görünümlü kılıcınızı üretebilirsiniz.
+**Ne Olmuştu?**
+🐛 Vulkan motorundaki Descriptor Pool'da yeterli bellek ayrılmadığı için bazı ekran kartlarında (özellikle Intel Arc serisi) oyun `ERROR_OUT_OF_POOL_MEMORY` hatası vererek açılmıyordu. NVIDIA sürücüleri bu duruma tolerans gösteriyordu ama Intel ve bazı AMD sürücüleri bu hatayı yakalayıp oyunu çökertiyordu.
 
-*(Düzeltilen tüm hatalara ve detaylı Changelog'a siteden veya oyun dosyalarından ulaşabilirsiniz.)*
+**Ne Düzeltildi?**
+✅ GPU bellek havuzu hesaplaması düzeltildi. Artık tüm ekran kartlarında (NVIDIA, AMD, Intel) sorunsuz çalışması gerekiyor.
 
-**Sizden Gelen Fikirler Benim İçin Çok Önemli!** 💡
-Sizlerin desteği sayesinde oyunu her geçen gün daha da ileriye taşıyorum.
-- Yeni envanter ve The Forest tarzı üretim mekaniğini nasıl buldunuz?
-- Gelecek güncellemelerde oyuna **hangi silahların, aletlerin veya düşmanların** eklenmesini istersiniz?
+**⚠️ AMD Kullanıcılarına Özel Çağrı:**
+Bu güncellemeyi henüz AMD ekran kartında test edemedim. Eğer AMD (Radeon RX serisi vb.) kullanıyorsanız, lütfen oyunu indirip denedikten sonra şu bilgileri buraya yazın:
+- 🟢 **Çalıştı** veya 🔴 **Çöktü**
+- Ekran kartı modeliniz (örn: RX 6600, RX 7800 XT)
+- Çöktüyse terminaldeki hata mesajının ekran görüntüsü
 
-Lütfen fikirlerinizi, önerilerinizi ve bulduğunuz tüm bug'ları bu kanalda benimle paylaşmayı unutmayın. Hepinize iyi oyunlar dilerim! ❤️
+Geri bildirimleriniz çok önemli, bu sayede motoru her donanımda kusursuz çalışacak hale getirebilirim! ❤️

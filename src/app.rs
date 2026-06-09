@@ -3747,10 +3747,11 @@ impl ApplicationHandler for VoxelEngineApp {
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(swapchain_images_count as u32),
-                // YENİ: Doku için havuzda yer açıyoruz
+                // Her set'te 2 adet sampler var (block texture + font texture)
+                // Bu yüzden havuzda swapchain_images_count * 2 kadar yer lazım!
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .descriptor_count(swapchain_images_count as u32),
+                    .descriptor_count(swapchain_images_count as u32 * 2),
             ];
 
             let pool_info = vk::DescriptorPoolCreateInfo::default()
