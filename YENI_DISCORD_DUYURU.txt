@@ -1,0 +1,21 @@
+﻿@everyone 🚀 **Project M - v0.1.7 Güncellemesi Yayında!** 🚀
+
+Herkese selam! Geliştirme sürecimize hız kesmeden devam ediyoruz. Yeni güncellememiz (v0.1.7) an itibarıyla yayında ve bu sürümle birlikte oyunumuz gerçek bir hayatta kalma altyapısına kavuşuyor!
+
+👉 **Hemen Oyna / İndir:** https://ceky-project-m.vercel.app/
+
+**Bu Sürümde (v0.1.7) Neler Yeni?**
+🎒 **Gelişmiş Devasa Envanter:** Artık sağda ve solda toplam 30 slotluk yepyeni devasa bir envanterimiz var! Üstelik yığın (stack) özelliği sayesinde aynı eşyaları birbirinin üstüne sürükleyerek birleştirebilir veya sağ tık ile bölebilirsiniz.
+🪓 **The Forest Tarzı Dinamik Üretim (Crafting):** Hantal butonlara elveda! Üretim matının üzerine bıraktığınız materyaller anlık olarak analiz edilir ve doğru eşyaları (örneğin kılıç için çakmak taşı, çubuk ve halat) bir araya getirdiğiniz anda sonucun ikonu anında matın altında belirir.
+🔢 **Sayısal Eşya Miktarları:** Envanterinizdeki eşyaların miktarları (Text Rendering ile) artık sağ alt köşelerinde dinamik olarak yazıyor.
+🌿 **Doğadan Gelen Yeni Eşyalar:** Yaprakları kırınca **Çubuk**, uzun çimenlerden **Bitki Halatı** ve çakıllardan **Çakmak Taşı** elde edebilirsiniz!
+🗡️ **İlk Silahımız (Çakmak Taşı Kılıcı):** Topladığınız malzemeleri mat üzerinde birleştirerek yepyeni 2D görünümlü kılıcınızı üretebilirsiniz.
+
+*(Düzeltilen tüm hatalara ve detaylı Changelog'a siteden veya oyun dosyalarından ulaşabilirsiniz.)*
+
+**Sizden Gelen Fikirler Benim İçin Çok Önemli!** 💡
+Sizlerin desteği sayesinde oyunu her geçen gün daha da ileriye taşıyorum.
+- Yeni envanter ve The Forest tarzı üretim mekaniğini nasıl buldunuz?
+- Gelecek güncellemelerde oyuna **hangi silahların, aletlerin veya düşmanların** eklenmesini istersiniz?
+
+Lütfen fikirlerinizi, önerilerinizi ve bulduğunuz tüm bug'ları bu kanalda benimle paylaşmayı unutmayın. Hepinize iyi oyunlar dilerim! ❤️
