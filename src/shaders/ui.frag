@@ -16,7 +16,8 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 crafting_area[5]; // 5 slots in center
     vec4 mouse_item;
     vec4 player_stats; // x: health, y: oxygen, z: hunger, w: is_flashing
-    vec4 player_stats_2; // w: is_inventory_open
+    vec4 player_stats_2; // y: is_chest_open, z: game_state, w: is_inventory_open
+    vec4 chest_inventory[24]; // 3x8 chest slots
 } ubo;
 
 float get_tex_id(float block_id, int face) {
@@ -116,12 +117,23 @@ float get_tex_id(float block_id, int face) {
     if (b == 48) return 69.0;
     if (b == 49) return 69.0;
     if (b >= 50 && b <= 52) return 71.0;
+    if (b == 110) return 24.0;
+    if (b == 111) return 25.0;
+    if (b == 112) return 26.0;
+    if (b == 113) return 74.0;
+    if (b == 114) return 75.0;
+    if (b == 115) return 76.0;
+    if (b == 116) return 77.0;
+    if (b == 117) return 78.0;
+    if (b == 118) return 79.0;
+    if (b == 119) return 80.0;
+    if (b == 120) return 81.0;
     return 0.0;
 }
 
 bool is_flat(float block_id) {
     int b = int(block_id + 0.1);
-    return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52); 
+    return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52) || b == 113 || b == 114 || (b >= 115 && b <= 120); 
 }
 
 
@@ -284,6 +296,28 @@ void main() {
     }
     
     if (is_inv_open) {
+        // Chest UI (3x8)
+        bool is_chest_open = ubo.player_stats_2.y > 0.5;
+        if (is_chest_open) {
+            float chest_start_x = center.x - 4.0 * slot_size;
+            float chest_start_y = center.y - 4.5 * slot_size;
+            
+            if (pixel_pos.x > chest_start_x && pixel_pos.x < chest_start_x + 8.0 * slot_size &&
+                pixel_pos.y > chest_start_y && pixel_pos.y < chest_start_y + 3.0 * slot_size) {
+                
+                int col = int(floor((pixel_pos.x - chest_start_x) / slot_size));
+                int row = int(floor((pixel_pos.y - chest_start_y) / slot_size));
+                int idx = row * 8 + col;
+                
+                float block_id = ubo.chest_inventory[idx].x;
+                vec2 slot_uv = vec2(
+                    fract((pixel_pos.x - chest_start_x) / slot_size),
+                    fract((pixel_pos.y - chest_start_y) / slot_size)
+                );
+                final_color = render_slot(block_id, false, slot_uv);
+            }
+        }
+
         // Left Main (3x5)
         float left_start_x = center.x - 8.0 * slot_size;
         float main_start_y = center.y - 1.5 * slot_size;

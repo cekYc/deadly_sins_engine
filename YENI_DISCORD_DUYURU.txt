@@ -1,19 +1,32 @@
-@everyone 🔧 **Project M - v0.1.7 Hotfix Yayında!** 🔧
+﻿@everyone ⛏️🪵 **Project M - v0.1.8 Yayında! — Sandıklar, Aletler ve Madencilik** ⛏️🪵
 
-Herkese selam! Intel ve bazı AMD ekran kartlarında oyunun açılışta çökmesine neden olan kritik bir hata tespit edildi ve düzeltildi.
+Herkese selam! Bugün ikinci bir güncelleme daha geliyor 🔥 Bu sefer oyuna hayatta kalma hissini gerçekten verecek mekanikler eklendi!
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
 
-**Ne Olmuştu?**
-🐛 Vulkan motorundaki Descriptor Pool'da yeterli bellek ayrılmadığı için bazı ekran kartlarında (özellikle Intel Arc serisi) oyun `ERROR_OUT_OF_POOL_MEMORY` hatası vererek açılmıyordu. NVIDIA sürücüleri bu duruma tolerans gösteriyordu ama Intel ve bazı AMD sürücüleri bu hatayı yakalayıp oyunu çökertiyordu.
+---
 
-**Ne Düzeltildi?**
-✅ GPU bellek havuzu hesaplaması düzeltildi. Artık tüm ekran kartlarında (NVIDIA, AMD, Intel) sorunsuz çalışması gerekiyor.
+📦 **Sandık Sistemi**
+Artık eşyalarınızı güvenle saklayabileceğiniz sandıklar var! 10 Kalas + 2 Çubuk ile bir sandık üretip yere koyabilirsiniz. Sağ tıklayarak 24 slotluk geniş depolama alanına erişin. Sandığı kırdığınızda içindeki her şey envanterinize geri dönüyor.
 
-**⚠️ AMD Kullanıcılarına Özel Çağrı:**
-Bu güncellemeyi henüz AMD ekran kartında test edemedim. Eğer AMD (Radeon RX serisi vb.) kullanıyorsanız, lütfen oyunu indirip denedikten sonra şu bilgileri buraya yazın:
-- 🟢 **Çalıştı** veya 🔴 **Çöktü**
-- Ekran kartı modeliniz (örn: RX 6600, RX 7800 XT)
-- Çöktüyse terminaldeki hata mesajının ekran görüntüsü
+⛏️ **Alet Mekanikleri**
+Aletler artık gerçek bir işe yarıyor!
+- 🪓 **Balta:** Kütük, kalas ve ahşap türevlerini çok daha hızlı kırıyor.
+- ⛏️ **Kazma:** Taş, kireç taşı, kömür ve bakır madeni kazabiliyor. Kazmasız bu blokları kırmaya çalışırsanız çok yavaş kırılır ve elinize hiçbir şey geçmez!
+- ⚔️ **Kılıç:** Yaprakları hızlıca biçebiliyor.
 
-Geri bildirimleriniz çok önemli, bu sayede motoru her donanımda kusursuz çalışacak hale getirebilirim! ❤️
+🪨 **Taş → Kırık Taş**
+Kazma ile taş kırdığınızda artık düz taş yerine "Kırık Taş" düşüyor. İlerideki sürümlerde gelişmiş kazma ve fırın sistemiyle birlikte madencilik ilerleme zinciri tamamlanacak!
+
+🧱 **Yarım Basamak ve Dikey Kalas Düzeltmeleri**
+- Yarım basamakların üstüne artık zıplamadan çıkabiliyorsunuz.
+- Dikey kalaslar artık düzgün hizalanıyor ve saydamlık hataları giderildi.
+- Aletler (balta, kazma, kılıç) artık yanlışlıkla blok olarak yerleştirilemez.
+
+🏗️ **Ek İyileştirmeler**
+- Bir kütükten artık 2 kalas üretiliyor.
+- 12 Kil ile Fırın bloğu üretilebiliyor (pişirme mekanikleri yakında!).
+
+---
+
+Keyifli oyunlar! Geri bildirimlerinizi bekliyorum 🎮❤️

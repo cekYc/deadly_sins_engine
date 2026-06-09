@@ -21,29 +21,7 @@ use winit::{
     window::{Window, WindowId, CursorGrabMode},
 };
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum GameState {
-    MainMenu,
-    WorldSelect,
-    WorldCreate,
-    Playing,
-    PauseMenu,
-    Loading,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum GameMode {
-    Survival,
-    Creative,
-}
-
-#[derive(Clone, Debug)]
-pub struct WorldMetadata {
-    pub name: String,
-    pub mode: GameMode,
-    pub created_at: u64,
-    pub seed: u32,
-}
+use crate::game_state::{GameState, GameMode, WorldMetadata};
 
 use crate::vulkan::allocator::{ChunkAllocation, MegabufferAllocator};
 use crate::vulkan::helpers::{
@@ -54,463 +32,12 @@ use crate::vulkan::types::{UniformBufferObject, Vertex, TextVertex};
 use crate::world::mesh::{ChunkMesh, worker_build_chunk_mesh};
 use crate::world::terrain::worker_generate_chunk;
 
-#[derive(Clone, Copy, Debug)]
-pub struct ItemStack {
-    pub block_id: u32,
-    pub count: u32,
-}
+use crate::inventory::{Inventory, ItemStack};
 
-#[derive(Clone, Copy, Debug)]
-pub struct Inventory {
-    pub slots: [Option<ItemStack>; 10], // Hotbar
-    pub main: [Option<ItemStack>; 30], // Main Inventory
-    pub crafting_mat: [Option<ItemStack>; 5], // Crafting slots
-    pub selected_slot: usize,
-    pub dragged_item: Option<ItemStack>,
-    pub is_open: bool,
-}
+use crate::player::PlayerState;
+use crate::physics::CollapseGroup;
 
-impl Inventory {
-    pub fn new() -> Self {
-        Self {
-            slots: [None; 10],
-            main: [None; 30],
-            crafting_mat: [None; 5],
-            selected_slot: 0,
-            dragged_item: None,
-            is_open: false,
-        }
-    }
-
-    pub fn get_selected_block_id(&self) -> u32 {
-        if let Some(item) = self.slots[self.selected_slot] {
-            item.block_id
-        } else {
-            0
-        }
-    }
-
-    pub fn add_item(&mut self, block_id: u32, count: u32) {
-        if block_id == 0 { return; }
-        
-        let mut remaining = count;
-        
-        // 1. Önce var olan aynı block_id'li ve dolmamış slotlara ekle (Hotbar)
-        for slot in self.slots.iter_mut() {
-            if let Some(item) = slot {
-                if item.block_id == block_id && item.count < 128 {
-                    let space = 128 - item.count;
-                    if remaining <= space {
-                        item.count += remaining;
-                        return;
-                    } else {
-                        item.count = 128;
-                        remaining -= space;
-                    }
-                }
-            }
-        }
-        
-        // 2. Ana envanterde var olan aynı block_id'li ve dolmamış slotlara ekle
-        for slot in self.main.iter_mut() {
-            if let Some(item) = slot {
-                if item.block_id == block_id && item.count < 128 {
-                    let space = 128 - item.count;
-                    if remaining <= space {
-                        item.count += remaining;
-                        return;
-                    } else {
-                        item.count = 128;
-                        remaining -= space;
-                    }
-                }
-            }
-        }
-        
-        // 3. Eğer hala kalan varsa, Hotbar'daki boş slotlara ekle
-        for slot in self.slots.iter_mut() {
-            if slot.is_none() {
-                if remaining <= 128 {
-                    *slot = Some(ItemStack { block_id, count: remaining });
-                    return;
-                } else {
-                    *slot = Some(ItemStack { block_id, count: 128 });
-                    remaining -= 128;
-                }
-            }
-        }
-        
-        // 4. Eğer hala kalan varsa, Ana envanterdeki boş slotlara ekle
-        for slot in self.main.iter_mut() {
-            if slot.is_none() {
-                if remaining <= 128 {
-                    *slot = Some(ItemStack { block_id, count: remaining });
-                    return;
-                } else {
-                    *slot = Some(ItemStack { block_id, count: 128 });
-                    remaining -= 128;
-                }
-            }
-        }
-    }
-
-    pub fn consume_selected(&mut self) -> bool {
-        if let Some(mut item) = self.slots[self.selected_slot] {
-            item.count -= 1;
-            if item.count == 0 {
-                self.slots[self.selected_slot] = None;
-            } else {
-                self.slots[self.selected_slot] = Some(item);
-            }
-            true
-        } else {
-            false
-        }
-    }
-    
-    pub fn handle_left_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32) {
-        let slot_size = 28.0 * ui_scale;
-        
-        // Helper to check if click is inside a rect
-        let is_inside = |x, y, w, h| mx >= x && mx <= x + w && my >= y && my <= y + h;
-        
-        let mut swap_or_merge = |slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>| {
-            if let (Some(s), Some(d)) = (slot.as_mut(), dragged.as_mut()) {
-                if s.block_id == d.block_id {
-                    let total = s.count + d.count;
-                    if total <= 128 {
-                        s.count = total;
-                        *dragged = None;
-                    } else {
-                        s.count = 128;
-                        d.count = total - 128;
-                    }
-                    return;
-                }
-            }
-            std::mem::swap(dragged, slot);
-        };
-
-        // 1. Check Hotbar (10 slots)
-        let hotbar_y = cy * 2.0 - slot_size - 10.0 * ui_scale;
-        let hotbar_start_x = cx - 5.0 * slot_size;
-        for i in 0..10 {
-            let sx = hotbar_start_x + i as f32 * slot_size;
-            if is_inside(sx, hotbar_y, slot_size, slot_size) {
-                swap_or_merge(&mut self.slots[i], &mut self.dragged_item);
-                return;
-            }
-        }
-        
-        // 2. Check Left Main (15 slots: 3 rows, 5 cols)
-        let left_start_x = cx - 8.0 * slot_size;
-        let main_start_y = cy - 1.5 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = left_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    swap_or_merge(&mut self.main[row * 5 + col], &mut self.dragged_item);
-                    return;
-                }
-            }
-        }
-        
-        // 3. Check Right Main (15 slots: 3 rows, 5 cols)
-        let right_start_x = cx + 3.0 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = right_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    swap_or_merge(&mut self.main[15 + row * 5 + col], &mut self.dragged_item);
-                    return;
-                }
-            }
-        }
-        
-        // 4. Check Crafting Mat (5 slots)
-        let mat_start_x = cx - 2.5 * slot_size;
-        let mat_y = cy - slot_size / 2.0;
-        for i in 0..5 {
-            let sx = mat_start_x + i as f32 * slot_size;
-            if is_inside(sx, mat_y, slot_size, slot_size) {
-                swap_or_merge(&mut self.crafting_mat[i], &mut self.dragged_item);
-                return;
-            }
-        }
-        
-        // 5. Check Dynamic Craft Slots (Up to 5 options)
-        let options = self.get_craftable_options();
-        let btn_y = cy + slot_size;
-        for i in 0..options.len().min(5) {
-            let btn_x = cx - 2.5 * slot_size + i as f32 * slot_size;
-            if is_inside(btn_x, btn_y, slot_size, slot_size) {
-                self.craft_recipe(options[i].0, &options[i].1);
-                return;
-            }
-        }
-    }
-    
-    pub fn handle_right_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32) {
-        let slot_size = 28.0 * ui_scale;
-        
-        let is_inside = |x, y, w, h| mx >= x && mx <= x + w && my >= y && my <= y + h;
-        
-        let move_one = |slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>| {
-            if let Some(mut item) = slot.take() {
-                if let Some(d) = dragged {
-                    if d.block_id == item.block_id && d.count < 128 {
-                        d.count += 1;
-                        item.count -= 1;
-                    } else if d.block_id != item.block_id {
-                        // Swap entire stack if different items
-                        std::mem::swap(dragged, &mut Some(item.clone()));
-                        return;
-                    }
-                } else {
-                    *dragged = Some(ItemStack { block_id: item.block_id, count: 1 });
-                    item.count -= 1;
-                }
-                if item.count > 0 {
-                    *slot = Some(item);
-                }
-            } else if let Some(d) = dragged.as_mut() {
-                // Eger slot bossa, imlecten 1 tane koy
-                *slot = Some(ItemStack { block_id: d.block_id, count: 1 });
-                d.count -= 1;
-                if d.count == 0 {
-                    *dragged = None;
-                }
-            }
-        };
-
-        // 1. Check Hotbar
-        let hotbar_y = cy * 2.0 - slot_size - 10.0 * ui_scale;
-        let hotbar_start_x = cx - 5.0 * slot_size;
-        for i in 0..10 {
-            let sx = hotbar_start_x + i as f32 * slot_size;
-            if is_inside(sx, hotbar_y, slot_size, slot_size) {
-                move_one(&mut self.slots[i], &mut self.dragged_item);
-                return;
-            }
-        }
-        
-        // 2. Check Left Main
-        let left_start_x = cx - 8.0 * slot_size;
-        let main_start_y = cy - 1.5 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = left_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    move_one(&mut self.main[row * 5 + col], &mut self.dragged_item);
-                    return;
-                }
-            }
-        }
-        
-        let right_start_x = cx + 3.0 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = right_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    move_one(&mut self.main[15 + row * 5 + col], &mut self.dragged_item);
-                    return;
-                }
-            }
-        }
-        
-        let mat_start_x = cx - 2.5 * slot_size;
-        let mat_y = cy - slot_size / 2.0;
-        for i in 0..5 {
-            let sx = mat_start_x + i as f32 * slot_size;
-            if is_inside(sx, mat_y, slot_size, slot_size) {
-                move_one(&mut self.crafting_mat[i], &mut self.dragged_item);
-                return;
-            }
-        }
-    }
-    
-    pub fn get_craftable_options(&self) -> Vec<(u32, std::collections::HashMap<u32, u32>)> {
-        let mut mat_counts = std::collections::HashMap::new();
-        for item in self.crafting_mat.iter().filter_map(|x| *x) {
-            *mat_counts.entry(item.block_id).or_insert(0) += item.count;
-        }
-
-        let mut options = Vec::new();
-        if mat_counts.is_empty() { return options; }
-
-        let mut add_if_exact_types = |result_id: u32, reqs: &[(u32, u32)]| {
-            let mut req_map = std::collections::HashMap::new();
-            for &(id, count) in reqs {
-                req_map.insert(id, count);
-            }
-            
-            // Matta tarifte olmayan fazladan bir eşya türü varsa kabul etme
-            let mut exact_types = true;
-            for key in mat_counts.keys() {
-                if !req_map.contains_key(key) {
-                    exact_types = false;
-                    break;
-                }
-            }
-            if !exact_types { return; }
-            
-            // Gerekli miktarlar sağlanıyor mu kontrol et (fazlası olabilir, stacklenmişse sorun yok)
-            let mut has_enough = true;
-            for (req_id, req_count) in &req_map {
-                if *mat_counts.get(req_id).unwrap_or(&0) < *req_count {
-                    has_enough = false;
-                    break;
-                }
-            }
-            
-            if has_enough {
-                options.push((result_id, req_map));
-            }
-        };
-
-        // 1. 1x Çakmak Taşı (43) + 1x Çakıl Taşı (44) -> 1x Keskin Çakmak Taşı (49)
-        add_if_exact_types(49, &[(43, 1), (44, 1)]);
-        
-        // 2. 2x Keskin Çakmak Taşı (49) -> 1x Çift Bıçaklı Taban (51)
-        add_if_exact_types(51, &[(49, 2)]);
-        
-        // 3. 1x Çift Bıçaklı Taban (51) + 1x Çubuk (45) -> 1x Saplı Kılıç (52)
-        add_if_exact_types(52, &[(51, 1), (45, 1)]);
-        
-        // 4. 1x Saplı Kılıç (52) + 1x Bitki Halatı (46) -> 1x Çakmak Taşı Kılıcı (47)
-        add_if_exact_types(47, &[(52, 1), (46, 1)]);
-        
-        // 5. Kısayol: Tüm hammaddeler aynı anda konursa -> 1x Çakmak Taşı Kılıcı (47)
-        add_if_exact_types(47, &[(49, 2), (45, 1), (46, 1)]);
-
-        options
-    }
-
-    pub fn craft_recipe(&mut self, result_id: u32, consumed: &std::collections::HashMap<u32, u32>) {
-        if let Some(d) = self.dragged_item {
-            if d.block_id != result_id || d.count >= 128 {
-                return; // Cursor dolu veya yığın sınırında
-            }
-        }
-
-        // Tüket
-        let mut to_consume = consumed.clone();
-        for slot in self.crafting_mat.iter_mut() {
-            if let Some(mut item) = slot.take() {
-                if let Some(req) = to_consume.get_mut(&item.block_id) {
-                    if *req > 0 {
-                        let take = std::cmp::min(item.count, *req);
-                        item.count -= take;
-                        *req -= take;
-                    }
-                }
-                if item.count > 0 {
-                    *slot = Some(item); // Kalanı geri koy
-                }
-            }
-        }
-
-        // Sonucu ver
-        if let Some(mut d) = self.dragged_item {
-            d.count += 1;
-            self.dragged_item = Some(d);
-        } else {
-            self.dragged_item = Some(ItemStack { block_id: result_id, count: 1 });
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct PlayerState {
-    pub health: f32,
-    pub max_health: f32,
-    pub oxygen: f32,
-    pub max_oxygen: f32,
-    pub body_temperature: f32,
-    pub hunger: f32,
-    pub max_hunger: f32,
-    pub damage_cooldown: f32,
-}
-
-impl Default for PlayerState {
-    fn default() -> Self {
-        Self {
-            health: 20.0,
-            max_health: 20.0,
-            oxygen: 20.0,
-            max_oxygen: 20.0,
-            body_temperature: 36.5,
-            hunger: 100.0,
-            max_hunger: 100.0,
-            damage_cooldown: 0.0,
-        }
-    }
-}
-
-impl PlayerState {
-    pub fn take_damage(&mut self, amount: f32) {
-        if self.damage_cooldown <= 0.0 {
-            self.health -= amount;
-            if self.health < 0.0 { self.health = 0.0; }
-            self.damage_cooldown = 1.0; // 1 saniye hasar alınmaz
-        }
-    }
-    
-    pub fn is_dead(&self) -> bool {
-        self.health <= 0.0
-    }
-}
-
-pub struct CollapseGroup {
-    pub base_x: i32,
-    pub base_y: i32,
-    pub base_z: f32,
-    pub velocity_z: f32,
-    pub blocks: Vec<(i32, i32, i32, u32)>, // dx, dy, dz, block_id
-}
-
-pub fn get_block_hardness(block_type: u32) -> f32 {
-    match block_type {
-        // Bitkiler, mantarlar — anlık
-        26..=32 | 42 | 44 => 0.0,
-        // Yumuşak bloklar
-        1 | 3 | 5 | 11 | 12 | 14 => 0.5,
-        // Kütükler, kalaslar, saman
-        4 | 23..=25 | 33 | 34 | 35 => 1.0,
-        // Çakıl, kireçtaşı
-        7 | 10 | 13 | 40 | 41 => 0.8,
-        // Taş, kırık taş, vb.
-        2 | 19 | 20 | 21 | 22 => 1.5,
-        // Cevherler
-        16..=18 => 2.0,
-        // Cam, buz
-        8 | 15 => 0.3,
-        // Işık taşı
-        9 => 0.6,
-        // Özel item/objeler
-        36..=39 => 1.2,
-        48..=52 => 0.2, // Craft aşamaları kolay kırılır
-        _ => 1.0,
-    }
-}
-
-pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
-    match tool_id {
-        47 => { // Çakmak taşı kılıcı
-            match block_type {
-                26..=32 => 2.0,
-                1 | 3 | 5 => 1.5,
-                _ => 1.2,
-            }
-        }
-        _ => 1.0, // Çıplak el
-    }
-}
-
+use crate::blocks::{get_block_hardness, get_tool_speed_multiplier};
 pub struct VoxelEngineApp {
     window: Option<Window>,
     entry: Option<ash::Entry>,
@@ -644,6 +171,10 @@ pub struct VoxelEngineApp {
     pub input_buffer: String,
     pub menu_selection: usize,
     pub mouse_pos: (f64, f64),
+    
+    // YENİ: Sandık (Chest) Sistemi
+    pub chest_inventories: HashMap<(i32, i32, i32), Vec<Option<ItemStack>>>,
+    pub open_chest_pos: Option<(i32, i32, i32)>,
 }
 
 impl Default for VoxelEngineApp {
@@ -775,6 +306,9 @@ impl Default for VoxelEngineApp {
             input_buffer: String::new(),
             menu_selection: 0,
             mouse_pos: (0.0, 0.0),
+            
+            chest_inventories: HashMap::new(),
+            open_chest_pos: None,
         }
     }
 }
@@ -1133,9 +667,30 @@ impl VoxelEngineApp {
                     // 0: Hava, Su ve Bitkiler is passable
                     let is_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
                     let is_plant = block_type >= 26 && block_type <= 32;
-                    let is_item = block_type >= 42 && block_type <= 52;
+                    let is_item = (block_type >= 42 && block_type <= 52) || block_type == 113 || block_type == 114;
                     if block_type != 0 && !is_water && !is_plant && !is_item {
-                        return true;
+                        let mut b_max_x = (x as f32) + 1.0;
+                        let mut b_max_y = (y as f32) + 1.0;
+                        let mut b_max_z = (z as f32) + 1.0;
+
+                        if block_type >= 115 && block_type <= 117 {
+                            b_max_z -= 0.5;
+                        } else if block_type >= 118 && block_type <= 120 {
+                            b_max_y -= 0.5;
+                        }
+
+                        let p_min_x = pos.x - width / 2.0;
+                        let p_max_x = pos.x + width / 2.0;
+                        let p_min_y = pos.y - width / 2.0;
+                        let p_max_y = pos.y + width / 2.0;
+                        let p_min_z = pos.z - height;
+                        let p_max_z = pos.z + 0.2;
+
+                        if p_min_x < b_max_x && (x as f32) < p_max_x &&
+                           p_min_y < b_max_y && (y as f32) < p_max_y &&
+                           p_min_z < b_max_z && (z as f32) < p_max_z {
+                            return true;
+                        }
                     }
                 }
             }
@@ -1156,57 +711,83 @@ impl VoxelEngineApp {
         println!("💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}", map_x, map_y, map_z);
         let hash = (map_x.wrapping_mul(73856093) ^ map_y.wrapping_mul(19349663) ^ map_z.wrapping_mul(83492791)) as u32;
         
-        match block_type {
-            // Yapraklar: %10 elma, %20 çubuk
-            7 | 40 | 41 => {
-                if hash % 10 == 0 {
-                    println!("🍎 Yapraklardan bir elma düştü!");
-                    self.inventory.add_item(42, 1);
-                } else if hash % 5 == 0 {
-                    println!("🌿 Yapraklardan bir çubuk düştü!");
-                    self.inventory.add_item(45, 1);
+        let tool_id = self.inventory.get_selected_block_id();
+        let can_harvest = crate::blocks::can_harvest_block(tool_id, block_type);
+        
+        if can_harvest || self.game_mode == GameMode::Creative {
+            match block_type {
+                // Taş (Kırıldığında Kırık Taş düşer)
+                2 => {
+                    self.inventory.add_item(21, 1);
+                }
+                // Sandık (Kırıldığında içindekiler düşer)
+                39 => {
+                    if let Some(chest) = self.chest_inventories.remove(&(map_x, map_y, map_z)) {
+                        for item_opt in chest {
+                            if let Some(item) = item_opt {
+                                self.inventory.add_item(item.block_id, item.count);
+                            }
+                        }
+                    }
+                    if self.open_chest_pos == Some((map_x, map_y, map_z)) {
+                        self.inventory.is_open = false;
+                        self.open_chest_pos = None;
+                    }
+                    self.inventory.add_item(39, 1); // Sandığın kendisi
+                }
+                // Yapraklar: %10 elma, %20 çubuk
+                7 | 40 | 41 => {
+                    if hash % 10 == 0 {
+                        println!("🍎 Yapraklardan bir elma düştü!");
+                        self.inventory.add_item(42, 1);
+                    } else if hash % 5 == 0 {
+                        println!("🌿 Yapraklardan bir çubuk düştü!");
+                        self.inventory.add_item(45, 1);
+                    }
+                }
+                // Çimen Bloğu: Toprak düşürür
+                1 => {
+                    self.inventory.add_item(3, 1); // Toprak (Dirt)
+                }
+                // Uzun Çimen: %50 bitki halatı, yoksa hiçbir şey
+                26 => {
+                    if hash % 2 == 0 {
+                        println!("🌱 Çimenden bitki halatı düştü!");
+                        self.inventory.add_item(46, 1);
+                    }
+                }
+                // Çakıl: Kendini ve %20 ihtimalle çakmak taşı
+                10 => {
+                    self.inventory.add_item(10, 1);
+                    if hash % 5 == 0 {
+                        println!("🪨 Çakıldan çakmak taşı düştü!");
+                        self.inventory.add_item(43, 1);
+                    }
+                }
+                // Crafting aşamaları
+                48 => {
+                    self.inventory.add_item(43, 1); // Yerleştirilmiş çakmak taşı kırılınca normal çakmak taşı düşer
+                }
+                49 => {
+                    self.inventory.add_item(49, 1); // Keskinleştirilmiş çakmak taşı yerden alınabilir
+                }
+                50 => {
+                    self.inventory.add_item(49, 1); // Yarım kılıç bozuldu
+                }
+                51 => {
+                    self.inventory.add_item(49, 2); // Çift kılıç tabanı bozuldu
+                }
+                52 => {
+                    self.inventory.add_item(49, 2);
+                    self.inventory.add_item(45, 1); // Çubuk geri verilir
+                }
+                // Diğerleri kendini düşürür
+                _ => {
+                    self.inventory.add_item(block_type, 1);
                 }
             }
-            // Çimen Bloğu: Toprak düşürür
-            1 => {
-                self.inventory.add_item(3, 1); // Toprak (Dirt)
-            }
-            // Uzun Çimen: %50 bitki halatı, yoksa hiçbir şey
-            26 => {
-                if hash % 2 == 0 {
-                    println!("🌱 Çimenden bitki halatı düştü!");
-                    self.inventory.add_item(46, 1);
-                }
-            }
-            // Çakıl: Kendini ve %20 ihtimalle çakmak taşı
-            10 => {
-                self.inventory.add_item(10, 1);
-                if hash % 5 == 0 {
-                    println!("🪨 Çakıldan çakmak taşı düştü!");
-                    self.inventory.add_item(43, 1);
-                }
-            }
-            // Crafting aşamaları
-            48 => {
-                self.inventory.add_item(43, 1); // Yerleştirilmiş çakmak taşı kırılınca normal çakmak taşı düşer
-            }
-            49 => {
-                self.inventory.add_item(49, 1); // Keskinleştirilmiş çakmak taşı yerden alınabilir
-            }
-            50 => {
-                self.inventory.add_item(49, 1); // Yarım kılıç bozuldu
-            }
-            51 => {
-                self.inventory.add_item(49, 2); // Çift kılıç tabanı bozuldu
-            }
-            52 => {
-                self.inventory.add_item(49, 2);
-                self.inventory.add_item(45, 1); // Çubuk geri verilir
-            }
-            // Diğerleri kendini düşürür
-            _ => {
-                self.inventory.add_item(block_type, 1);
-            }
+        } else {
+            println!("Blok kırıldı ama uygun alet kullanılmadığı için hiçbir şey düşmedi!");
         }
 
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
@@ -2314,6 +1895,14 @@ impl VoxelEngineApp {
                 cam_pos.z,
             );
             let mut can_move_x = !self.check_collision(next_x, p_width, p_height);
+            if !can_move_x && self.is_grounded {
+                let mut step_x = next_x;
+                step_x.z += 0.55;
+                if !self.check_collision(step_x, p_width, p_height) {
+                    cam_pos.z += 0.55;
+                    can_move_x = true;
+                }
+            }
             if can_move_x && is_sneaking && self.is_grounded && !in_water {
                 let check_z = (cam_pos.z - p_height - 0.1).floor() as i32;
                 let mut any_solid = false;
@@ -2348,6 +1937,14 @@ impl VoxelEngineApp {
                 cam_pos.z,
             );
             let mut can_move_y = !self.check_collision(next_y, p_width, p_height);
+            if !can_move_y && self.is_grounded {
+                let mut step_y = next_y;
+                step_y.z += 0.55;
+                if !self.check_collision(step_y, p_width, p_height) {
+                    cam_pos.z += 0.55;
+                    can_move_y = true;
+                }
+            }
             if can_move_y && is_sneaking && self.is_grounded && !in_water {
                 let check_z = (cam_pos.z - p_height - 0.1).floor() as i32;
                 let mut any_solid = false;
@@ -2700,7 +2297,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha v0.1.7")
+                .with_title("Project M - Alpha v0.1.8")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -4002,7 +3599,14 @@ impl ApplicationHandler for VoxelEngineApp {
                         self.keys_down.insert(keycode);
 
                         if keycode == KeyCode::Escape && !kb_event.repeat {
-                            if self.game_state == GameState::Playing {
+                            if self.inventory.is_open {
+                                self.inventory.is_open = false;
+                                self.open_chest_pos = None;
+                                if let Some(window) = &self.window {
+                                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                    window.set_cursor_visible(false);
+                                }
+                            } else if self.game_state == GameState::Playing {
                                 self.game_state = GameState::PauseMenu;
                                 if let Some(window) = &self.window {
                                     let _ = window.set_cursor_grab(CursorGrabMode::None);
@@ -4037,6 +3641,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                     let _ = window.set_cursor_grab(CursorGrabMode::None);
                                     window.set_cursor_visible(true);
                                 } else {
+                                    self.open_chest_pos = None;
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                     window.set_cursor_visible(false);
                                 }
@@ -4080,7 +3685,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         7 => "Meşe Yaprağı",
                         8 => "Cam",
                         9 => "Işık Taşı",
-                        10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", 43 => "Çakmak Taşı", 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Halat", 47 => "ÇKılıç", 48 => "Çakmak(Y)", 49 => "KeskinÇak", 50 => "Kılıç(Yarım)", 51 => "Kılıç(Çift)", 52 => "Kılıç(Sap)", _ => "Bilinmeyen",
+                        10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", 43 => "Çakmak Taşı", 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Halat", 47 => "ÇKılıç", 48 => "Çakmak(Y)", 49 => "KeskinÇak", 50 => "Kılıç(Yarım)", 51 => "Kılıç(Çift)", 52 => "Kılıç(Sap)", 110 => "Meşe Kalas", 111 => "Çam Kalas", 112 => "Huş Kalas", 113 => "ÇBalta", 114 => "ÇKazma", 115 => "MeşeYBasamak", 116 => "ÇamYBasamak", 117 => "HuşYBasamak", 118 => "MeşeDKalas", 119 => "ÇamDKalas", 120 => "HuşDKalas", _ => "Bilinmeyen",
                     };
                     println!("Seçilen Slot: {} | Blok: {} ({})", self.inventory.selected_slot, block_name, self.inventory.get_selected_block_id());
                 }
@@ -4262,10 +3867,22 @@ impl ApplicationHandler for VoxelEngineApp {
                         let cx = extent.width as f32 / 2.0;
                         let cy = extent.height as f32 / 2.0;
                         
+                        // get_mut cannot be used directly without a temporary binding because it borrows self mutably
+                        // Wait! self.inventory.handle_left_click also borrows self mutably.
+                        // We can't borrow self.chest_inventories mutably and self.inventory mutably at the same time if they are fields of self?
+                        // Yes we can, they are disjoint fields! 
+                        // Let's do it safely:
+                        
+                        let chest_ref = if let Some(pos) = self.open_chest_pos {
+                            self.chest_inventories.get_mut(&pos)
+                        } else {
+                            None
+                        };
+                        
                         if button == winit::event::MouseButton::Left {
-                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy);
+                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy, chest_ref);
                         } else if button == winit::event::MouseButton::Right {
-                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy);
+                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy, chest_ref);
                         }
                     }
                     return; // Envanter açıkken oyun dünyasına tıklamayı engelle
@@ -4352,6 +3969,26 @@ impl ApplicationHandler for VoxelEngineApp {
                                     if button == winit::event::MouseButton::Right {
                                         let selected_block = self.inventory.get_selected_block_id();
                                         
+                                        let chunk_x = (map_x as f32 / 16.0).floor() as i32;
+                                        let chunk_y = (map_y as f32 / 16.0).floor() as i32;
+                                        let chunk_z = (map_z as f32 / 16.0).floor() as i32;
+                                        let target_block = self.get_block_from_cache(chunk_x, chunk_y, chunk_z, map_x.rem_euclid(16), map_y.rem_euclid(16), map_z.rem_euclid(16));
+
+                                        // SANDIK KONTROLÜ
+                                        if target_block == 39 && !self.keys_down.contains(&KeyCode::ShiftLeft) {
+                                            let pos = (map_x, map_y, map_z);
+                                            if !self.chest_inventories.contains_key(&pos) {
+                                                self.chest_inventories.insert(pos, vec![None; 24]);
+                                            }
+                                            self.open_chest_pos = Some(pos);
+                                            self.inventory.is_open = true;
+                                            if let Some(window) = &self.window {
+                                                let _ = window.set_cursor_grab(CursorGrabMode::None);
+                                                window.set_cursor_visible(true);
+                                            }
+                                            break;
+                                        }
+                                        
                                         // YEMEK YEME KONTROLÜ
                                         if selected_block == 42 { // Elma
                                             if self.player_state.hunger < self.player_state.max_hunger {
@@ -4372,12 +4009,6 @@ impl ApplicationHandler for VoxelEngineApp {
                                         // CRAFTING VE BLOK KOYMA
                                         else if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
                                             
-                                            // Hangi bloğa vurduk?
-                                            let chunk_x = (map_x as f32 / 16.0).floor() as i32;
-                                            let chunk_y = (map_y as f32 / 16.0).floor() as i32;
-                                            let chunk_z = (map_z as f32 / 16.0).floor() as i32;
-                                            let target_block = self.get_block_from_cache(chunk_x, chunk_y, chunk_z, map_x.rem_euclid(16), map_y.rem_euclid(16), map_z.rem_euclid(16));
-                                            
                                             let mut final_place_block = selected_block;
                                             let mut placement_x = prev_map_x;
                                             let mut placement_y = prev_map_y;
@@ -4385,7 +4016,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                             let mut replace_target = false;
                                             let mut should_place = true;
 
-                                            if selected_block >= 47 && selected_block <= 52 { // Crafting eşyaları yere konulamaz
+                                            if (selected_block >= 47 && selected_block <= 52) || selected_block == 113 || selected_block == 114 { // Crafting eşyaları yere konulamaz
                                                 should_place = false;
                                             }
                                             
@@ -5111,12 +4742,11 @@ impl ApplicationHandler for VoxelEngineApp {
                                 let block_index = (local_z * 256) + (local_y * 16) + local_x;
                                 let block_type = (chunk_data[block_index as usize] & 0xFF) as u32;
                                 if block_type != 0 && block_type != 6 {
-                                    // Vurduk! Koordinatı ve '1.0' (vurdum) sinyalini GPU'ya yolla
                                     hit_block = cgmath::Vector4::new(
                                         map_x as f32,
                                         map_y as f32,
                                         map_z as f32,
-                                        1.0,
+                                        block_type as f32,
                                     );
                                     break;
                                 }
@@ -5144,6 +4774,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         }
                         
                         if self.is_left_clicking && target_block_type != 0 && target_block_type != 6 {
+                            let tool_id = self.inventory.get_selected_block_id();
                             let current_hit_pos = (hit_x, hit_y, hit_z);
                             
                             if let Some(breaking) = self.breaking_pos {
@@ -5151,7 +4782,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                     self.breaking_timer += delta_time;
                                     
                                     let hardness = get_block_hardness(target_block_type);
-                                    let tool_mult = get_tool_speed_multiplier(self.inventory.get_selected_block_id(), target_block_type);
+                                    let tool_mult = get_tool_speed_multiplier(tool_id, target_block_type);
                                     let delay = if self.game_mode == GameMode::Creative { 0.0 } else { hardness / tool_mult };
                                     
                                     if self.breaking_timer >= delay {
@@ -5330,10 +4961,25 @@ impl ApplicationHandler for VoxelEngineApp {
                         ),
                         player_stats_2: cgmath::Vector4::new(
                             if self.game_mode == GameMode::Creative { -100.0 } else { self.player_state.body_temperature },
-                            0.0, // Eski progress bar kaldırıldı
+                            if self.open_chest_pos.is_some() { 1.0 } else { 0.0 }, // y = is_chest_open
                             if self.game_state == GameState::Playing { 0.0 } else if self.game_state == GameState::Loading { 3.0 } else { 1.0 }, // state_id
                             if self.inventory.is_open { 1.0 } else { 0.0 }, // is_inventory_open flag
                         ),
+                        chest_inventory: {
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 24];
+                            if let Some(pos) = self.open_chest_pos {
+                                if let Some(chest) = self.chest_inventories.get(&pos) {
+                                    for (i, slot) in chest.iter().enumerate() {
+                                        if i < 24 {
+                                            if let Some(item) = slot {
+                                                arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, 0.0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            arr
+                        },
                     };
 
                     // === METİN MOTORU (TEXT ENGINE) VERTEX OLUŞTURMA ===
@@ -5509,6 +5155,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                 41 => "Çam Yaprağı", 42 => "Elma", 43 => "Çakmak Taşı",
                                 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Bitki Halatı", 47 => "Çakmak Taşı Kılıcı",
                                 48 => "Yerleştirilmiş Çakmak", 49 => "Keskin Çakmak Taşı", 50 => "Yarım Kılıç", 51 => "Çift Bıçaklı Taban", 52 => "Saplı Kılıç",
+                                110 => "Meşe Kalas", 111 => "Çam Kalas", 112 => "Huş Kalas", 113 => "ÇBalta", 114 => "ÇKazma", 115 => "MeşeYBasamak", 116 => "ÇamYBasamak", 117 => "HuşYBasamak", 118 => "MeşeDKalas", 119 => "ÇamDKalas", 120 => "HuşDKalas",
                                 _ => "Bilinmeyen Blok",
                             };
                             
@@ -5529,7 +5176,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.1.7";
+                        let title = "PROJECT M - Alpha v0.1.8";
                         push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 0.2, 0.2, 1.0]);
 
                         let btn1 = "[ TEK OYUNCULU ]";
@@ -5956,7 +5603,7 @@ impl ApplicationHandler for VoxelEngineApp {
                             37 => "Kil Fırın",
                             38 => "Kurutma Askısı",
                             39 => "Sandık",
-                            10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", 43 => "Çakmak Taşı", 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Halat", 47 => "ÇKılıç", 48 => "Çakmak(Y)", 49 => "KeskinÇak", 50 => "Kılıç(Yarım)", 51 => "Kılıç(Çift)", 52 => "Kılıç(Sap)", _ => "Bilinmeyen",
+                            10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", 43 => "Çakmak Taşı", 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Halat", 47 => "ÇKılıç", 48 => "Çakmak(Y)", 49 => "KeskinÇak", 50 => "Kılıç(Yarım)", 51 => "Kılıç(Çift)", 52 => "Kılıç(Sap)", 110 => "Meşe Kalas", 111 => "Çam Kalas", 112 => "Huş Kalas", 113 => "ÇBalta", 114 => "ÇKazma", 115 => "MeşeYBasamak", 116 => "ÇamYBasamak", 117 => "HuşYBasamak", 118 => "MeşeDKalas", 119 => "ÇamDKalas", 120 => "HuşDKalas", _ => "Bilinmeyen",
                         };
 
                         println!("\x1B[2J\x1B[1;1H"); // Terminali Temizle

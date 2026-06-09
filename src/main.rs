@@ -2,6 +2,11 @@ pub mod app;
 pub mod vulkan;
 pub mod world;
 pub mod audio;
+pub mod game_state;
+pub mod inventory;
+pub mod player;
+pub mod physics;
+pub mod blocks;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

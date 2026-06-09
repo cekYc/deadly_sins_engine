@@ -61,17 +61,26 @@ void main() {
     // === 1. TEL KAFES (WIREFRAME) HEDEFLEME ===
     // Eğer ışınımız bir bloğa çarpmışsa (w > 0.5)
     if (ubo.hit_block.w > 0.5) { 
-        // Çizilen pikselin, hedeflenen bloğun 'merkezine' olan uzaklığını hesapla
-        vec3 dist_to_center = abs(fragWorldPos - (ubo.hit_block.xyz + vec3(0.5)));
+        float bid = ubo.hit_block.w;
+        vec3 center = ubo.hit_block.xyz + vec3(0.5, 0.5, 0.5);
+        vec3 size = vec3(0.5, 0.5, 0.5);
         
-        // Piksel gerçekten hedef bloğun yüzeyinde mi? (0.5 küpün yarıçapıdır)
-        if (dist_to_center.x <= 0.501 && dist_to_center.y <= 0.501 && dist_to_center.z <= 0.501) {
+        if (bid >= 115.0 && bid <= 117.0) { // Slabs
+            center.z -= 0.25;
+            size.z = 0.25;
+        } else if (bid >= 118.0 && bid <= 120.0) { // Vertical Slabs
+            size.y = 0.25;
+        }
+
+        vec3 dist_to_center = abs(fragWorldPos - center);
+        
+        if (dist_to_center.x <= size.x + 0.001 && dist_to_center.y <= size.y + 0.001 && dist_to_center.z <= size.z + 0.001) {
             int edge_count = 0;
-            float thickness = 0.485; // Çizgi kalınlığı
+            float thickness = 0.015; // Çizgi kalınlığı
             
-            if (dist_to_center.x > thickness) edge_count++;
-            if (dist_to_center.y > thickness) edge_count++;
-            if (dist_to_center.z > thickness) edge_count++;
+            if (dist_to_center.x > size.x - thickness) edge_count++;
+            if (dist_to_center.y > size.y - thickness) edge_count++;
+            if (dist_to_center.z > size.z - thickness) edge_count++;
             
             // Eğer piksel iki eksenin ucundaysa, bloğun köşe çizgisi demektir!
             if (edge_count >= 2) {

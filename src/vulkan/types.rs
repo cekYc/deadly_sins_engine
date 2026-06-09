@@ -22,6 +22,7 @@ pub struct UniformBufferObject {
     pub mouse_item: cgmath::Vector4<f32>, // Item currently dragged by the mouse
     pub player_stats: cgmath::Vector4<f32>,
     pub player_stats_2: cgmath::Vector4<f32>, // w = is_inventory_open
+    pub chest_inventory: [cgmath::Vector4<f32>; 24], // 24 slots for chest
 }
 
 #[repr(C)]
