@@ -1,46 +1,60 @@
-﻿# Project M - Alpha v0.1.7
+<div align="center">
+  <h1>Project M - Voxel Engine</h1>
+  <p><strong>Yüksek Performanslı, Vulkan Tabanlı Özel Voxel Oyun Motoru</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Versiyon-Alpha_v0.1.8-blue.svg" alt="Versiyon" />
+    <img src="https://img.shields.io/badge/Dil-Rust-orange.svg" alt="Rust" />
+    <img src="https://img.shields.io/badge/API-Vulkan-red.svg" alt="Vulkan" />
+  </p>
+</div>
 
-Rust ve Vulkan API (sh) kullanılarak sıfırdan geliştirilmiş, devasa ölçekli, yüksek performanslı ve modern bir Voxel oyun motorudur.
+---
 
-## 🔥 Yeni Eklenen Özellikler (v0.1.7 - Envanter & The Forest Tipi Crafting)
-Motorumuz artık gerçek bir hayatta kalma sistemine sahip!
+**Project M**, Rust ve Vulkan API kullanılarak baştan aşağı özel olarak (from scratch) geliştirilmiş, devasa ölçekli, yüksek performanslı ve modern bir Voxel oyun motorudur. Oyun, Minecraft benzeri blok inşası dinamiklerini *The Forest* tarzı zeki üretim sistemleri, gelişmiş fizik ve termodinamik motoru ile harmanlar.
 
-- **Gelişmiş Devasa Envanter:** Ana envanter kapasitesi genişletildi. Sağda ve solda olmak üzere 15'er slotluk (toplam 30) bir panel, dinamik olarak ui.frag üzerinden renderlanmaktadır.
-- **Dinamik Üretim Matı (Crafting):** Artık hantal ve sabit üretim butonları yok! Matın üzerine bıraktığınız materyalleri anlık analiz eden sistem sayesinde, The Forest'ta olduğu gibi koyduğunuz eşyalara göre anında üretim seçenekleri (ikonları) belirir. Üretim kısayolları ve tam eşleşme (Exact Match) mekanikleriyle pürüzsüz bir deneyim sunulur.
-- **Eşya Miktarı ve Yığın Sistemi (Stacking):** Envanterdeki tüm eşyalar artık altlarında sayılar barındırıyor (Text Rendering Pipeline). Aynı türdeki eşyaları üst üste bırakarak yığın yapabilir (maksimum 128), sağ tık ile yığınları bölerek matın üstüne birer birer bırakabilirsiniz.
-- **Eşya Simüle Sistemi (Flat Rendering):** Yeni eklenen Kılıç, Çubuk, Halat gibi materyaller 3D bloklar yerine 2D objeler (Flat) gibi şık ikonlar şeklinde ele alınabiliyor ve envanterde renderlanabiliyor.
-- **Yeni Materyaller:** Yapraklardan Çubuk, çimenlerden Bitki Halatı, çakıldan Çakmak Taşı gibi materyaller toplanarak Çakmak Taşı Kılıcı oluşturulabilmektedir.
+## 🌟 Temel Özellikler
 
-## 🌟 Önceki Özellikler (v0.1.6 ve öncesi)
-- Oyun Menüleri ve Dünya Sistemi
-- Yaratıcılık Modu (Creative Mode)
-- Font Rendering (Metin Çizimi)
-- Gelişmiş Arayüz (SDF UI) (Isı, Oksijen, Can Barları)
-- Oyuncu Kayıt Sistemi
-- Yapısal Bütünlük ve Statik Fiziği (Structural Integrity)
-- Ses Motoru (Rodio)
-- Texture Atlas (Doku Haritası)
-- Gelişmiş Culling & Şeffaf Bloklar
-- Termodinamik ve Isı (BFS Propagation)
-- Asenkron Chunk Yükleme & Örme (Rayon)
-- Vulkan Memory Suballocation (Megabuffer)
+- 🧱 **Özel Vulkan Render Motoru:** Yüksek FPS ve asenkron Chunk örme sistemi (Rayon) ile pürüzsüz açık dünya deneyimi. Özel memory allocator'lar sayesinde minimum gecikme.
+- 🎒 **Gelişmiş Etkileşimli Envanter ve Sandık Sistemi:** 30 slotluk gelişmiş ana envanter ve dünyaya yerleştirilebilen sandık (Chest) sistemleri. Tüm arayüz (SDF UI) doğrudan Fragment Shader üzerinden çizilir.
+- 🛠️ **Zeki Üretim Sistemi (Crafting):** Hantal arayüzler yerine "üretim matı" mantığı ile çalışır. Koyduğunuz eşyalar anlık olarak analiz edilir ve üretebileceğiniz eşyalar anında hologram/ikon olarak belirir (Exact Match algoritması).
+- ⛏️ **Aletler ve Madencilik (Progression):** Balta, Kazma ve Kılıç gibi aletlerin kullanımına duyarlı bloklar. Alet olmadan kırılan sert bloklardan materyal düşmemesi ve kazmayla taş kırınca "Kırık Taş" elde edilmesi gibi detaylı gelişim dinamikleri.
+- 🌡️ **Termodinamik (Isı) Yayılımı:** Çevredeki bloklar ve yapılar üzerinden BFS algoritması ile hesaplanan dinamik ısı yayılımı ve simülasyonu.
+- 🏗️ **Yapısal Bütünlük (Structural Integrity):** Blokların yerçekimine ve birbirlerine olan fiziksel bağlantılarına göre hesaplanan statik bina mekanikleri. Havada asılı kalan yapılar desteklenmezse yıkılabilir.
+
+## 🚀 Son Güncellemeler (v0.1.8)
+
+- **Sandık Sistemi:** Yeni depolama mekaniği. Arayüzü ile eşya saklayabilme ve kırıldığında eşyaların geri düşmesi.
+- **Alet Optimizasyonları:** Aletlerin doğru madenlerde yüksek hız vermesi (Balta ile odun, Kazma ile taş vb.).
+- **Çarpışma (Hitbox) Düzeltmeleri:** Yarım basamakların (Half-slab) ve dikey kalasların çarpışma ve saydamlık hataları çözüldü, zıplamadan üstlerine çıkabilme eklendi.
 
 ## 💻 Sistem Gereksinimleri
-- Rust (2024 Edition)
-- Vulkan destekli bir Ekran Kartı (GPU)
 
-## 🚀 Kurulum ve Çalıştırma
-Projeyi derleyip maksimum performansla çalıştırmak için:
-`ash
+- **İşletim Sistemi:** Windows 10/11
+- **Derleyici:** Rust (2024 Edition) ve Cargo
+- **Grafik Kartı:** Vulkan desteğine sahip modern bir Ekran Kartı (NVIDIA, AMD, Intel Arc)
+- **Ek Bileşenler:** Vulkan SDK (Eğer shader derlemesi veya geliştirme yapılacaksa)
+
+## 🛠️ Kurulum ve Çalıştırma
+
+Projeyi derlemek ve maksimum performansla oynamak için terminal veya komut satırından aşağıdaki komutu çalıştırın:
+
+```bash
 cargo run --release
-`
+```
+
+*Not: Vulkan shader dosyalarının derlenebilmesi için sisteminizde `glslc` (Vulkan SDK) kurulu olmalıdır.*
 
 ## 🎮 Kontroller
-- **W, A, S, D:** Hareket Etme
-- **Space:** Zıplama / Suda Yükselme
-- **Sol Shift:** Eğilme (Sneak) / Aşağı İnme
-- **Sol Tık:** Blok Kırma / Envanter Yığını Birleştirme
-- **Sağ Tık:** Blok Koyma / Envanterden 1 Adet Eşya Bırakma
-- **Fare Tekerleği:** Envanterdeki Hotbar slotları arasında geçiş.
-- **E Tuşu:** Gelişmiş Envanteri Aç/Kapat
-- **V Tuşu:** Noclip (Duvarlardan geçme) Modu Aç/Kapat
+
+| Tuş | Eylem |
+| :--- | :--- |
+| **W, A, S, D** | Karakter Hareketi |
+| **Space** | Zıplama / Suda Yükselme |
+| **Sol Shift** | Eğilme (Sneak) / Suda Alçalma |
+| **Sol Tık** | Blok Kırma / Envanterdeki Yığınları Birleştirme |
+| **Sağ Tık** | Blok Koyma / Envanterden 1 Adet Eşya Bırakma |
+| **Fare Tekerleği**| Hotbar (Hızlı Erişim) slotları arasında geçiş |
+| **E** | Envanteri Aç / Kapat |
+| **ESC** | Menüyü Aç / Oyunu Duraklat |
+| **V** | Noclip (Duvarlardan geçme) Modu Aç / Kapat |
+| **F3** | Geliştirici (Debug) Menüsü Aç / Kapat |
