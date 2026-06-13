@@ -29,13 +29,13 @@ use crate::vulkan::helpers::{
     transition_image_layout,
 };
 use crate::vulkan::types::{UniformBufferObject, Vertex, TextVertex};
-use crate::world::mesh::{ChunkMesh, worker_build_chunk_mesh};
+use crate::world::mesh::{ChunkMesh, worker_build_chunk_mesh, worker_add_face};
 use crate::world::terrain::worker_generate_chunk;
 
 use crate::inventory::{Inventory, ItemStack};
 
 use crate::player::PlayerState;
-use crate::physics::CollapseGroup;
+use crate::physics::{CollapseGroup, DroppedItem};
 
 use crate::blocks::{get_block_hardness, get_tool_speed_multiplier};
 pub struct VoxelEngineApp {
@@ -62,6 +62,13 @@ pub struct VoxelEngineApp {
     day_time: f32,
     sun_vertex_buffer: Option<vk::Buffer>,
     sun_vertex_buffer_memory: Option<vk::DeviceMemory>,
+
+    // Düşen blok (collapse) animasyonu için dinamik mesh buffer'ları
+    collapse_vertex_buffer: Option<vk::Buffer>,
+    collapse_vertex_buffer_memory: Option<vk::DeviceMemory>,
+    collapse_index_buffer: Option<vk::Buffer>,
+    collapse_index_buffer_memory: Option<vk::DeviceMemory>,
+    collapse_index_count: u32,
 
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: Option<vk::CommandPool>,
@@ -175,6 +182,14 @@ pub struct VoxelEngineApp {
     // YENİ: Sandık (Chest) Sistemi
     pub chest_inventories: HashMap<(i32, i32, i32), Vec<Option<ItemStack>>>,
     pub open_chest_pos: Option<(i32, i32, i32)>,
+
+    // Sandık açma/kapama animasyonu (arkaya menteşeli kapak)
+    chest_anim_pos: Option<(i32, i32, i32)>,
+    chest_anim_t: f32,        // 0.0 kapalı .. 1.0 tam açık
+    chest_anim_opening: bool, // true = açılıyor, false = kapanıyor
+
+    // Yere düşen toplanabilir eşyalar
+    dropped_items: Vec<DroppedItem>,
 }
 
 impl Default for VoxelEngineApp {
@@ -202,6 +217,12 @@ impl Default for VoxelEngineApp {
             day_time: 0.25, // Öğlen vakti başla
             sun_vertex_buffer: None,
             sun_vertex_buffer_memory: None,
+
+            collapse_vertex_buffer: None,
+            collapse_vertex_buffer_memory: None,
+            collapse_index_buffer: None,
+            collapse_index_buffer_memory: None,
+            collapse_index_count: 0,
 
             framebuffers: Vec::new(),
             command_pool: None,
@@ -309,6 +330,12 @@ impl Default for VoxelEngineApp {
             
             chest_inventories: HashMap::new(),
             open_chest_pos: None,
+
+            chest_anim_pos: None,
+            chest_anim_t: 0.0,
+            chest_anim_opening: false,
+
+            dropped_items: Vec::new(),
         }
     }
 }
@@ -350,6 +377,8 @@ impl VoxelEngineApp {
         if self.world_name.is_empty() { return; }
         self.chunk_cache.clear();
         self.mesh_cache.clear();
+        self.dropped_items.clear();
+        self.collapses.clear();
         self.chunk_allocations.clear();
         if let Some(va) = &mut self.vertex_allocator { va.reset(); }
         if let Some(ia) = &mut self.index_allocator { ia.reset(); }
@@ -464,12 +493,44 @@ impl VoxelEngineApp {
         }
     }
 
+    // Orijine yakın, su üstü ve mümkün olduğunca düz bir doğma noktası bul.
+    fn find_spawn(&self) -> cgmath::Point3<f32> {
+        let height = crate::world::terrain::make_height_fn(self.world_seed);
+        let mut best = (0i32, 0i32);
+        let mut best_h = height(0, 0);
+        let mut best_score = i64::MAX;
+        let mut y = -48;
+        while y <= 48 {
+            let mut x = -48;
+            while x <= 48 {
+                let h = height(x, y);
+                if h >= 66 && h <= 88 {
+                    // ne kadar düz (komşularla yükseklik farkı az) + orijine yakınlık
+                    let flat = (h - height(x + 2, y)).abs()
+                        + (h - height(x - 2, y)).abs()
+                        + (h - height(x, y + 2)).abs()
+                        + (h - height(x, y - 2)).abs();
+                    let dist = (x.abs() + y.abs()) as i64;
+                    let score = (flat as i64) * 8 + dist;
+                    if score < best_score {
+                        best_score = score;
+                        best = (x, y);
+                        best_h = h;
+                    }
+                }
+                x += 2;
+            }
+            y += 2;
+        }
+        cgmath::Point3::new(best.0 as f32 + 0.5, best.1 as f32 + 0.5, best_h as f32 + 4.0)
+    }
+
     fn load_player_data(&mut self) {
         if self.world_name.is_empty() { return; }
         let file_path = format!("worlds/{}.player", self.world_name);
-        
-        // Varsayılan değerler
-        self.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 100.0));
+
+        // Varsayılan değerler (yeni dünyada düzgün spawn noktası bul)
+        self.camera_pos = Some(self.find_spawn());
         self.prev_camera_pos = self.camera_pos;
         self.yaw = 0.0;
         self.pitch = 0.0;
@@ -698,6 +759,30 @@ impl VoxelEngineApp {
         false
     }
     
+    // Yere toplanabilir bir eşya bırak (blok merkezinde, küçük saçılma + hafif zıplama)
+    fn spawn_drop(&mut self, bx: i32, by: i32, bz: i32, block_id: u32, count: u32) {
+        if block_id == 0 || count == 0 { return; }
+        // Creative'de fiziksel düşme yok, direkt envantere (eski davranış)
+        if self.game_mode == GameMode::Creative {
+            self.inventory.add_item(block_id, count);
+            return;
+        }
+        let n = self.dropped_items.len() as u32;
+        let h = ((bx.wrapping_mul(7) ^ by.wrapping_mul(13) ^ bz.wrapping_mul(17)) as u32)
+            ^ n.wrapping_mul(2654435761);
+        let jx = ((h & 0xFF) as f32 / 255.0 - 0.5) * 0.4;
+        let jy = (((h >> 8) & 0xFF) as f32 / 255.0 - 0.5) * 0.4;
+        self.dropped_items.push(DroppedItem {
+            x: bx as f32 + 0.5 + jx,
+            y: by as f32 + 0.5 + jy,
+            z: bz as f32 + 0.3,
+            vz: 1.5, // küçük zıplama
+            block_id,
+            count,
+            age: 0.0,
+        });
+    }
+
     fn execute_block_break(
         &mut self,
         map_x: i32, map_y: i32, map_z: i32,
@@ -718,14 +803,14 @@ impl VoxelEngineApp {
             match block_type {
                 // Taş (Kırıldığında Kırık Taş düşer)
                 2 => {
-                    self.inventory.add_item(21, 1);
+                    self.spawn_drop(map_x, map_y, map_z, 21, 1);
                 }
                 // Sandık (Kırıldığında içindekiler düşer)
                 39 => {
                     if let Some(chest) = self.chest_inventories.remove(&(map_x, map_y, map_z)) {
                         for item_opt in chest {
                             if let Some(item) = item_opt {
-                                self.inventory.add_item(item.block_id, item.count);
+                                self.spawn_drop(map_x, map_y, map_z, item.block_id, item.count);
                             }
                         }
                     }
@@ -733,57 +818,58 @@ impl VoxelEngineApp {
                         self.inventory.is_open = false;
                         self.open_chest_pos = None;
                     }
-                    self.inventory.add_item(39, 1); // Sandığın kendisi
+                    // Kırılan sandığın kapak animasyonunu anında durdur
+                    if self.chest_anim_pos == Some((map_x, map_y, map_z)) {
+                        self.chest_anim_pos = None;
+                        self.chest_anim_t = 0.0;
+                    }
+                    self.spawn_drop(map_x, map_y, map_z, 39, 1); // Sandığın kendisi
                 }
                 // Yapraklar: %10 elma, %20 çubuk
                 7 | 40 | 41 => {
                     if hash % 10 == 0 {
-                        println!("🍎 Yapraklardan bir elma düştü!");
-                        self.inventory.add_item(42, 1);
+                        self.spawn_drop(map_x, map_y, map_z, 42, 1);
                     } else if hash % 5 == 0 {
-                        println!("🌿 Yapraklardan bir çubuk düştü!");
-                        self.inventory.add_item(45, 1);
+                        self.spawn_drop(map_x, map_y, map_z, 45, 1);
                     }
                 }
                 // Çimen Bloğu: Toprak düşürür
                 1 => {
-                    self.inventory.add_item(3, 1); // Toprak (Dirt)
+                    self.spawn_drop(map_x, map_y, map_z, 3, 1); // Toprak (Dirt)
                 }
                 // Uzun Çimen: %50 bitki halatı, yoksa hiçbir şey
                 26 => {
                     if hash % 2 == 0 {
-                        println!("🌱 Çimenden bitki halatı düştü!");
-                        self.inventory.add_item(46, 1);
+                        self.spawn_drop(map_x, map_y, map_z, 46, 1);
                     }
                 }
                 // Çakıl: Kendini ve %20 ihtimalle çakmak taşı
                 10 => {
-                    self.inventory.add_item(10, 1);
+                    self.spawn_drop(map_x, map_y, map_z, 10, 1);
                     if hash % 5 == 0 {
-                        println!("🪨 Çakıldan çakmak taşı düştü!");
-                        self.inventory.add_item(43, 1);
+                        self.spawn_drop(map_x, map_y, map_z, 43, 1);
                     }
                 }
                 // Crafting aşamaları
                 48 => {
-                    self.inventory.add_item(43, 1); // Yerleştirilmiş çakmak taşı kırılınca normal çakmak taşı düşer
+                    self.spawn_drop(map_x, map_y, map_z, 43, 1);
                 }
                 49 => {
-                    self.inventory.add_item(49, 1); // Keskinleştirilmiş çakmak taşı yerden alınabilir
+                    self.spawn_drop(map_x, map_y, map_z, 49, 1);
                 }
                 50 => {
-                    self.inventory.add_item(49, 1); // Yarım kılıç bozuldu
+                    self.spawn_drop(map_x, map_y, map_z, 49, 1);
                 }
                 51 => {
-                    self.inventory.add_item(49, 2); // Çift kılıç tabanı bozuldu
+                    self.spawn_drop(map_x, map_y, map_z, 49, 2);
                 }
                 52 => {
-                    self.inventory.add_item(49, 2);
-                    self.inventory.add_item(45, 1); // Çubuk geri verilir
+                    self.spawn_drop(map_x, map_y, map_z, 49, 2);
+                    self.spawn_drop(map_x, map_y, map_z, 45, 1); // Çubuk geri verilir
                 }
                 // Diğerleri kendini düşürür
                 _ => {
-                    self.inventory.add_item(block_type, 1);
+                    self.spawn_drop(map_x, map_y, map_z, block_type, 1);
                 }
             }
         } else {
@@ -1116,6 +1202,141 @@ impl VoxelEngineApp {
             velocity_z: 0.0,
             blocks: local_blocks,
         });
+    }
+
+    /// Düşmekte olan blokları (self.collapses) her kare için CPU-side bir mesh'e çevirir.
+    /// base_z kesirli olduğundan bloklar yere doğru yumuşakça kayar görünür (artık "ışınlanmaz").
+    fn build_collapse_mesh(&self) -> (Vec<Vertex>, Vec<u32>) {
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut scratch_transparent: Vec<u32> = Vec::new(); // collapse blokları opaktır; bu liste yok sayılır
+
+        for collapse in &self.collapses {
+            for &(dx, dy, dz, b_id) in &collapse.blocks {
+                if b_id == 0 { continue; }
+
+                let wx = (collapse.base_x + dx) as f32;
+                let wy = (collapse.base_y + dy) as f32;
+                let wz = collapse.base_z + dz as f32; // kesirli yükseklik = yumuşak düşüş
+
+                // Bloğun içinden geçtiği hücrenin ışığını örnekle ki çevreyle uyumlu aydınlansın
+                let sample_z = wz.floor() as i32;
+                let sun = self.get_sunlight(collapse.base_x + dx, collapse.base_y + dy, sample_z) as f32;
+                let torch = self.get_torchlight(collapse.base_x + dx, collapse.base_y + dy, sample_z) as f32;
+                let face_light = (sun.max(1.0), torch);
+
+                // Tek başına düşen küp; 6 yüzü de çiz (komşu eleme yok)
+                for face_id in 0..6u8 {
+                    worker_add_face(
+                        &mut vertices, &mut indices, &mut scratch_transparent,
+                        b_id, wx, wy, wz, 1.0, face_id,
+                        0.0, 0.0, 0.0,
+                        false, face_light,
+                    );
+                }
+            }
+        }
+
+        (vertices, indices)
+    }
+
+    /// Açılmakta/kapanmakta olan sandığın arkaya menteşeli dönen kapağını + iç yüzünü
+    /// her kare için mesh'e çevirir. chest_anim_t: 0 kapalı .. 1 tam açık.
+    fn build_chest_anim_mesh(&self) -> (Vec<Vertex>, Vec<u32>) {
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+
+        let (cx, cy, cz) = match self.chest_anim_pos { Some(p) => p, None => return (verts, indices) };
+        let t = self.chest_anim_t;
+        if t <= 0.0 { return (verts, indices); }
+
+        // Sandığın ışığını örnekle (üstündeki hücreden)
+        let sun = (self.get_sunlight(cx, cy, cz + 1) as f32).max(4.0);
+        let torch = self.get_torchlight(cx, cy, cz + 1) as f32;
+        let light_of = |shade: f32| -> f32 { (sun * shade).min(15.0) + torch * 16.0 };
+
+        let ox = cx as f32; let oy = cy as f32; let oz = cz as f32;
+
+        // quad: v0 = üst köşe doku V'si, v1 = alt köşe doku V'si
+        let mut quad = |verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, p: [[f32; 3]; 4], tex: u16, v0: f32, v1: f32, light: f32| {
+            let base_u = tex as f32 * 100.0;
+            let s = verts.len() as u32;
+            verts.push(Vertex { pos: p[0], tex_coord: [base_u, v0], light });
+            verts.push(Vertex { pos: p[1], tex_coord: [base_u + 1.0, v0], light });
+            verts.push(Vertex { pos: p[2], tex_coord: [base_u + 1.0, v1], light });
+            verts.push(Vertex { pos: p[3], tex_coord: [base_u, v1], light });
+            indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
+        };
+
+        // Kapak, gövdenin üst-arka kenarından (yerel y=0, z=0.69) menteşeli döner.
+        // (Menteşe gövde tepesinde olmalı, yoksa kapak havada asılı kalır.)
+        let hinge_z = 0.69;
+        let theta = t * 1.83; // ~105 derece
+        let (sin, cos) = theta.sin_cos();
+        let rot = |x: f32, y: f32, z: f32| -> [f32; 3] {
+            let dz = z - hinge_z;
+            let ny = y * cos - dz * sin;
+            let nz = y * sin + dz * cos;
+            [ox + x, oy + ny, oz + hinge_z + nz]
+        };
+
+        // Kapak, sandık dokusunun ÜST %31'ini kullanır (gövde alt %69'u). Yan yüzlerde V 0..0.31.
+        let split = 0.31;
+        let zb = 0.69; let zt = 1.0;
+        let c000 = rot(0.0, 0.0, zb); let c100 = rot(1.0, 0.0, zb);
+        let c110 = rot(1.0, 1.0, zb); let c010 = rot(0.0, 1.0, zb);
+        let c001 = rot(0.0, 0.0, zt); let c101 = rot(1.0, 0.0, zt);
+        let c111 = rot(1.0, 1.0, zt); let c011 = rot(0.0, 1.0, zt);
+
+        // Üst/alt yatay yüzler tam V; yan yüzler dokunun üst %31'i (kapak bandı).
+        quad(&mut verts, &mut indices, [c001, c101, c111, c011], 58, 0.0, 1.0, light_of(1.0)); // üst (ahşap)
+        quad(&mut verts, &mut indices, [c010, c110, c100, c000], 85, 0.0, 1.0, light_of(0.6)); // alt (iç yüz)
+        quad(&mut verts, &mut indices, [c011, c111, c110, c010], 56, 0.0, split, light_of(0.85)); // ön (+Y)
+        quad(&mut verts, &mut indices, [c101, c001, c000, c100], 57, 0.0, split, light_of(0.85)); // arka (-Y)
+        quad(&mut verts, &mut indices, [c111, c101, c100, c110], 57, 0.0, split, light_of(0.7)); // +X
+        quad(&mut verts, &mut indices, [c001, c011, c010, c000], 57, 0.0, split, light_of(0.7)); // -X
+
+        (verts, indices)
+    }
+
+    /// Yere düşmüş eşyaları kamera-dönük (billboard) küçük kareler olarak çizer.
+    fn build_dropped_items_mesh(&self, cam_right: Vector3<f32>, cam_up: Vector3<f32>) -> (Vec<Vertex>, Vec<u32>) {
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        if self.dropped_items.is_empty() { return (verts, indices); }
+
+        let half = 0.18;
+        for it in &self.dropped_items {
+            let tex = crate::blocks::def(it.block_id).faces[0] as f32;
+            let base_u = tex * 100.0;
+            let bob = (it.age * 3.0).sin() * 0.06; // hafif yukarı-aşağı salınım
+            let cx = it.x;
+            let cy = it.y;
+            let cz = it.z + 0.2 + bob;
+
+            let fx = it.x.floor() as i32;
+            let fy = it.y.floor() as i32;
+            let fz = cz.floor() as i32;
+            let sun = (self.get_sunlight(fx, fy, fz) as f32).max(4.0);
+            let torch = self.get_torchlight(fx, fy, fz) as f32;
+            let light = sun + torch * 16.0;
+
+            let r = cam_right;
+            let u = cam_up;
+            let pt = |sx: f32, sy: f32| -> [f32; 3] {
+                [cx + r.x * sx + u.x * sy, cy + r.y * sx + u.y * sy, cz + r.z * sx + u.z * sy]
+            };
+            let s = verts.len() as u32;
+            verts.push(Vertex { pos: pt(-half, half), tex_coord: [base_u, 0.0], light });
+            verts.push(Vertex { pos: pt(half, half), tex_coord: [base_u + 1.0, 0.0], light });
+            verts.push(Vertex { pos: pt(half, -half), tex_coord: [base_u + 1.0, 1.0], light });
+            verts.push(Vertex { pos: pt(-half, -half), tex_coord: [base_u, 1.0], light });
+            // Çift taraflı (BACK cull'a takılmasın)
+            indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
+            indices.extend_from_slice(&[s, s + 3, s + 2, s + 2, s + 1, s]);
+        }
+
+        (verts, indices)
     }
 
     pub fn evaluate_and_propagate_support(&mut self, start_x: i32, start_y: i32, start_z: i32) {
@@ -1703,7 +1924,7 @@ impl VoxelEngineApp {
             self.player_state.oxygen = 20.0;
             self.player_state.body_temperature = 37.0;
             self.inventory.slots = [None; 10];
-            self.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 100.0));
+            self.camera_pos = Some(self.find_spawn());
             self.yaw = 0.0;
             self.pitch = 0.0;
         }
@@ -2060,6 +2281,72 @@ impl VoxelEngineApp {
             }
         }
 
+        // SANDIK KAPAK ANİMASYONU İLERLET
+        if self.chest_anim_pos.is_some() {
+            let anim_speed = 1.0 / 0.3; // 0.3 saniyede tam aç/kapa
+            if self.chest_anim_opening {
+                self.chest_anim_t = (self.chest_anim_t + anim_speed * delta_time).min(1.0);
+            } else {
+                self.chest_anim_t -= anim_speed * delta_time;
+                if self.chest_anim_t <= 0.0 {
+                    self.chest_anim_t = 0.0;
+                    // Sandığın chunk'ını yeniden ör → tekrar som (kapalı) küp
+                    if let Some((px, py, pz)) = self.chest_anim_pos {
+                        let cc = (px.div_euclid(16), py.div_euclid(16), pz.div_euclid(16));
+                        self.dirty_meshes.insert(cc);
+                        self.mesh_dirty = true;
+                    }
+                    self.chest_anim_pos = None; // tamamen kapandı, animasyonu bitir
+                }
+            }
+        }
+
+        // YERE DÜŞEN EŞYALARI GÜNCELLE (yerçekimi + toplama)
+        {
+            let pick_x = cam_pos.x;
+            let pick_y = cam_pos.y;
+            let pick_z = cam_pos.z - 0.9; // oyuncu gövde ortasına yakın nokta
+            let mut di = 0;
+            while di < self.dropped_items.len() {
+                self.dropped_items[di].age += delta_time;
+                // 5 dakika sonra despawn
+                if self.dropped_items[di].age > 300.0 {
+                    self.dropped_items.remove(di);
+                    continue;
+                }
+                // Yerçekimi + zemine oturma
+                let (ix, iy, iz, ivz) = {
+                    let it = &self.dropped_items[di];
+                    (it.x, it.y, it.z, it.vz)
+                };
+                let cell_z = (iz - 0.15).floor() as i32;
+                let below = self.get_block_at(ix.floor() as i32, iy.floor() as i32, cell_z);
+                if below != 0 && below != 6 && ivz <= 0.0 {
+                    self.dropped_items[di].z = cell_z as f32 + 1.15;
+                    self.dropped_items[di].vz = 0.0;
+                } else {
+                    let nvz = ivz - 18.0 * delta_time;
+                    self.dropped_items[di].vz = nvz;
+                    self.dropped_items[di].z = iz + nvz * delta_time;
+                }
+                // Toplama (0.4 sn gecikme sonrası, yaklaşınca)
+                if self.dropped_items[di].age > 0.4 {
+                    let it = &self.dropped_items[di];
+                    let dx = pick_x - it.x;
+                    let dy = pick_y - it.y;
+                    let dz = pick_z - it.z;
+                    if dx * dx + dy * dy + dz * dz < 2.25 {
+                        let bid = it.block_id;
+                        let cnt = it.count;
+                        self.inventory.add_item(bid, cnt);
+                        self.dropped_items.remove(di);
+                        continue;
+                    }
+                }
+                di += 1;
+            }
+        }
+
         // Hesaplanmış son geçerli pozisyonu motorun belleğine yaz
         let mut i = 0;
         let mut landed_blocks = Vec::new();
@@ -2297,7 +2584,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha v0.1.8")
+                .with_title("Project M - Alpha v0.1.9")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -3150,6 +3437,28 @@ impl ApplicationHandler for VoxelEngineApp {
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
 
+            // === DÜŞEN BLOK (COLLAPSE) DİNAMİK MESH BUFFER'LARI ===
+            // Aynı anda düşebilecek blok sayısı için bolca yer. Her blok = 6 yüz × 4 köşe = 24 vertex, 36 index.
+            // MAX_COLLAPSE_VERTS / 24 ≈ 2730 blok kapasitesi.
+            let max_collapse_verts: u64 = 65_536;
+            let max_collapse_indices: u64 = 98_304;
+            let (collapse_vertex_buffer, collapse_vertex_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                max_collapse_verts * std::mem::size_of::<Vertex>() as u64,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+            let (collapse_index_buffer, collapse_index_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                max_collapse_indices * std::mem::size_of::<u32>() as u64,
+                vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
             // === TEXTURE ATLAS YÜKLEME ===VE VRAM'E KOPYALAMA ===
 
             // 1. Resmi Diskten Okuma (CPU)
@@ -3545,6 +3854,10 @@ impl ApplicationHandler for VoxelEngineApp {
 
             self.sun_vertex_buffer = Some(sun_vertex_buffer);
             self.sun_vertex_buffer_memory = Some(sun_vertex_buffer_memory);
+            self.collapse_vertex_buffer = Some(collapse_vertex_buffer);
+            self.collapse_vertex_buffer_memory = Some(collapse_vertex_buffer_memory);
+            self.collapse_index_buffer = Some(collapse_index_buffer);
+            self.collapse_index_buffer_memory = Some(collapse_index_buffer_memory);
 
             self.uniform_buffers = uniform_buffers;
             self.uniform_buffers_memory = uniform_buffers_memory;
@@ -3602,6 +3915,7 @@ impl ApplicationHandler for VoxelEngineApp {
                             if self.inventory.is_open {
                                 self.inventory.is_open = false;
                                 self.open_chest_pos = None;
+                                self.chest_anim_opening = false; // kapak kapanma animasyonu
                                 if let Some(window) = &self.window {
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                     window.set_cursor_visible(false);
@@ -3642,6 +3956,7 @@ impl ApplicationHandler for VoxelEngineApp {
                                     window.set_cursor_visible(true);
                                 } else {
                                     self.open_chest_pos = None;
+                                    self.chest_anim_opening = false; // kapak kapanma animasyonu
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                     window.set_cursor_visible(false);
                                 }
@@ -3674,19 +3989,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         }
                     }
 
-                    let block_name = match self.inventory.get_selected_block_id() {
-                        0 => "Boş",
-                        1 => "Çimen",
-                        2 => "Taş",
-                        3 => "Toprak",
-                        4 => "Kütük",
-                        5 => "Kum",
-                        6 => "Su",
-                        7 => "Meşe Yaprağı",
-                        8 => "Cam",
-                        9 => "Işık Taşı",
-                        10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", 43 => "Çakmak Taşı", 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Halat", 47 => "ÇKılıç", 48 => "Çakmak(Y)", 49 => "KeskinÇak", 50 => "Kılıç(Yarım)", 51 => "Kılıç(Çift)", 52 => "Kılıç(Sap)", 110 => "Meşe Kalas", 111 => "Çam Kalas", 112 => "Huş Kalas", 113 => "ÇBalta", 114 => "ÇKazma", 115 => "MeşeYBasamak", 116 => "ÇamYBasamak", 117 => "HuşYBasamak", 118 => "MeşeDKalas", 119 => "ÇamDKalas", 120 => "HuşDKalas", _ => "Bilinmeyen",
-                    };
+                    let block_name = crate::blocks::def(self.inventory.get_selected_block_id()).name;
                     println!("Seçilen Slot: {} | Blok: {} ({})", self.inventory.selected_slot, block_name, self.inventory.get_selected_block_id());
                 }
             }
@@ -3982,6 +4285,17 @@ impl ApplicationHandler for VoxelEngineApp {
                                             }
                                             self.open_chest_pos = Some(pos);
                                             self.inventory.is_open = true;
+                                            // Kapak açılma animasyonunu başlat + ses
+                                            if self.chest_anim_pos != Some(pos) { self.chest_anim_t = 0.0; }
+                                            self.chest_anim_pos = Some(pos);
+                                            self.chest_anim_opening = true;
+                                            // Sandığın chunk'ını yeniden ör → som küp yerine oyuk açık model
+                                            let cc = (pos.0.div_euclid(16), pos.1.div_euclid(16), pos.2.div_euclid(16));
+                                            self.dirty_meshes.insert(cc);
+                                            self.mesh_dirty = true;
+                                            if let Some(audio) = &self.audio_engine {
+                                                audio.play_sound("sounds/place.ogg");
+                                            }
                                             if let Some(window) = &self.window {
                                                 let _ = window.set_cursor_grab(CursorGrabMode::None);
                                                 window.set_cursor_visible(true);
@@ -4543,11 +4857,24 @@ impl ApplicationHandler for VoxelEngineApp {
                                                 self.generating_meshes.insert(coords);
                                                 let tx = self.mesh_sender.as_ref().unwrap().clone();
 
+                                                // Açık sandık bu chunk'ta mı? Yerel koordinatını mesher'a geçir.
+                                                let open_chest_local = self.chest_anim_pos.and_then(|(ocx, ocy, ocz)| {
+                                                    if ocx.div_euclid(16) == target_x
+                                                        && ocy.div_euclid(16) == target_y
+                                                        && ocz.div_euclid(16) == target_z
+                                                    {
+                                                        Some((ocx.rem_euclid(16), ocy.rem_euclid(16), ocz.rem_euclid(16)))
+                                                    } else {
+                                                        None
+                                                    }
+                                                });
+
                                                 // Rayon ile tüm CPU çekirdeklerini kullan!
                                                 rayon::spawn(move || {
                                                     let mesh = worker_build_chunk_mesh(
                                                         target_x, target_y, target_z, center, nx,
                                                         px, ny, py, nz, pz,
+                                                        open_chest_local,
                                                     );
                                                     let _ = tx.send((coords, mesh));
                                                 });
@@ -4773,7 +5100,8 @@ impl ApplicationHandler for VoxelEngineApp {
                             target_block_type = (chunk_data[block_index as usize] & 0xFF) as u32;
                         }
                         
-                        if self.is_left_clicking && target_block_type != 0 && target_block_type != 6 {
+                        // Lonsdaleit (53) kırılamaz — creative dahil hiçbir şekilde kırılmaz
+                        if self.is_left_clicking && target_block_type != 0 && target_block_type != 6 && target_block_type != 53 {
                             let tool_id = self.inventory.get_selected_block_id();
                             let current_hit_pos = (hit_x, hit_y, hit_z);
                             
@@ -5139,25 +5467,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         let elapsed_time = self.last_slot_change_time.elapsed().as_secs_f32();
                         
                         if selected_block_id > 0 && elapsed_time < 3.0 {
-                            let name = match selected_block_id {
-                                1 => "Çimen", 2 => "Taş", 3 => "Toprak", 4 => "Meşe Kütüğü",
-                                5 => "Kum", 6 | 100..=106 => "Su", 7 => "Meşe Yaprağı", 8 => "Cam",
-                                9 => "Işık Taşı", 10 => "Çakıl", 11 => "Kil", 12 => "Çamur",
-                                13 => "Kireçtaşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür Cevheri",
-                                17 => "Bakır Cevheri", 18 => "Demir Cevheri", 19 => "Obsidyen",
-                                20 => "Kerpiç Tuğla", 21 => "Kırık Taş", 22 => "Yontulmuş Taş",
-                                23 => "Meşe Kalas", 24 => "Çam Kalas", 25 => "Huş Kalas",
-                                26 => "Çimen Bitkisi", 27 => "Eğrelti Otu", 28 => "Çalı",
-                                29 => "Meyveli Çalı", 30 => "Kırmızı Mantar", 31 => "Kahverengi Mantar",
-                                32 => "Sazlık", 33 => "Çam Kütüğü", 34 => "Huş Kütüğü",
-                                35 => "Saman Balyası", 36 => "Kamp Ateşi", 37 => "Kil Fırın",
-                                38 => "Kurutma Askısı", 39 => "Sandık", 40 => "Huş Yaprağı",
-                                41 => "Çam Yaprağı", 42 => "Elma", 43 => "Çakmak Taşı",
-                                44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Bitki Halatı", 47 => "Çakmak Taşı Kılıcı",
-                                48 => "Yerleştirilmiş Çakmak", 49 => "Keskin Çakmak Taşı", 50 => "Yarım Kılıç", 51 => "Çift Bıçaklı Taban", 52 => "Saplı Kılıç",
-                                110 => "Meşe Kalas", 111 => "Çam Kalas", 112 => "Huş Kalas", 113 => "ÇBalta", 114 => "ÇKazma", 115 => "MeşeYBasamak", 116 => "ÇamYBasamak", 117 => "HuşYBasamak", 118 => "MeşeDKalas", 119 => "ÇamDKalas", 120 => "HuşDKalas",
-                                _ => "Bilinmeyen Blok",
-                            };
+                            let name = crate::blocks::def(selected_block_id).name;
                             
                             let size = 16.0 * ui_scale;
                             let text_width = name.chars().count() as f32 * size * 0.55;
@@ -5176,7 +5486,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.1.8";
+                        let title = "PROJECT M - Alpha v0.1.9";
                         push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 0.2, 0.2, 1.0]);
 
                         let btn1 = "[ TEK OYUNCULU ]";
@@ -5332,6 +5642,46 @@ impl ApplicationHandler for VoxelEngineApp {
                     std::ptr::copy_nonoverlapping(sun_vertices.as_ptr(), sun_ptr.cast(), 6);
                     device.unmap_memory(self.sun_vertex_buffer_memory.unwrap());
 
+                    // === DÜŞEN BLOK (COLLAPSE) MESH'İNİ GÜNCELLE ===
+                    {
+                        let (mut c_verts, mut c_indices) = self.build_collapse_mesh();
+                        // Sandık kapak animasyonunu da aynı dinamik buffer'a ekle (indeksleri kaydır)
+                        let (ch_verts, ch_indices) = self.build_chest_anim_mesh();
+                        if !ch_verts.is_empty() {
+                            let base = c_verts.len() as u32;
+                            c_verts.extend_from_slice(&ch_verts);
+                            for idx in &ch_indices { c_indices.push(base + idx); }
+                        }
+                        // Yere düşen eşyaları (billboard) da ekle
+                        let (dr_verts, dr_indices) = self.build_dropped_items_mesh(cam_right, cam_up_actual);
+                        if !dr_verts.is_empty() {
+                            let base = c_verts.len() as u32;
+                            c_verts.extend_from_slice(&dr_verts);
+                            for idx in &dr_indices { c_indices.push(base + idx); }
+                        }
+                        // Buffer kapasitesini aşma (güvenlik kıskacı)
+                        const MAX_V: usize = 65_536;
+                        const MAX_I: usize = 98_304;
+                        if c_verts.len() > MAX_V { c_verts.truncate(MAX_V); }
+                        if c_indices.len() > MAX_I { c_indices.truncate(MAX_I); }
+                        self.collapse_index_count = c_indices.len() as u32;
+                        if !c_indices.is_empty() {
+                            let v_size = (c_verts.len() * std::mem::size_of::<Vertex>()) as u64;
+                            let v_ptr = device
+                                .map_memory(self.collapse_vertex_buffer_memory.unwrap(), 0, v_size, vk::MemoryMapFlags::empty())
+                                .unwrap();
+                            std::ptr::copy_nonoverlapping(c_verts.as_ptr(), v_ptr.cast(), c_verts.len());
+                            device.unmap_memory(self.collapse_vertex_buffer_memory.unwrap());
+
+                            let i_size = (c_indices.len() * std::mem::size_of::<u32>()) as u64;
+                            let i_ptr = device
+                                .map_memory(self.collapse_index_buffer_memory.unwrap(), 0, i_size, vk::MemoryMapFlags::empty())
+                                .unwrap();
+                            std::ptr::copy_nonoverlapping(c_indices.as_ptr(), i_ptr.cast(), c_indices.len());
+                            device.unmap_memory(self.collapse_index_buffer_memory.unwrap());
+                        }
+                    }
+
                     // Hesaplanan matrisi RAM'e yaz
                     let ubo_size = std::mem::size_of::<UniformBufferObject>() as u64;
                     let data_ptr = device
@@ -5445,6 +5795,42 @@ impl ApplicationHandler for VoxelEngineApp {
                             std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
                         );
                     }
+                    }
+
+                    // 1.5 DÜŞEN BLOK (COLLAPSE) PASS — opak; kendi dinamik buffer'ından çizilir
+                    if self.game_state != GameState::Loading && self.collapse_index_count > 0 {
+                        device.cmd_bind_pipeline(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.opaque_pipeline.unwrap(),
+                        );
+                        device.cmd_bind_vertex_buffers(
+                            command_buffer,
+                            0,
+                            &[self.collapse_vertex_buffer.unwrap()],
+                            &[0],
+                        );
+                        device.cmd_bind_index_buffer(
+                            command_buffer,
+                            self.collapse_index_buffer.unwrap(),
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+                        device.cmd_draw_indexed(command_buffer, self.collapse_index_count, 1, 0, 0, 0);
+
+                        // Transparent pass yine megabuffer'ı kullanır; ana vertex+index buffer'larını geri bağla
+                        device.cmd_bind_vertex_buffers(
+                            command_buffer,
+                            0,
+                            &[self.vertex_megabuffer.unwrap()],
+                            &[0],
+                        );
+                        device.cmd_bind_index_buffer(
+                            command_buffer,
+                            self.index_megabuffer.unwrap(),
+                            0,
+                            vk::IndexType::UINT32,
+                        );
                     }
 
                     // 2. TRANSPARENT PASS
@@ -5562,50 +5948,6 @@ impl ApplicationHandler for VoxelEngineApp {
                         let used_ram = self.sys.used_memory() / 1048576; // MB
                         let cpu_usage = self.sys.global_cpu_usage();
 
-                        let block_name = match self.inventory.get_selected_block_id() {
-                            0 => "Boş",
-                            1 => "Çimen",
-                            2 => "Taş",
-                            3 => "Toprak",
-                            4 => "Kütük",
-                            5 => "Kum",
-                            6 => "Su",
-                            7 => "Meşe Yaprağı",
-                            8 => "Cam",
-                            9 => "Işık Taşı",
-                            10 => "Çakıl",
-                            11 => "Kil",
-                            12 => "Çamur",
-                            13 => "Kireçtaşı",
-                            14 => "Kar",
-                            15 => "Buz",
-                            16 => "Kömür Cevheri",
-                            17 => "Bakır Cevheri",
-                            18 => "Demir Cevheri",
-                            19 => "Obsidyen",
-                            20 => "Kerpiç Tuğla",
-                            21 => "Kırık Taş",
-                            22 => "Yontulmuş Taş",
-                            23 => "Meşe Kalas",
-                            24 => "Çam Kalas",
-                            25 => "Huş Kalas",
-                            26 => "Uzun Çimen",
-                            27 => "Eğrelti Otu",
-                            28 => "Çalı",
-                            29 => "Meyve Çalısı",
-                            30 => "Kırmızı Mantar",
-                            31 => "Kahverengi Mantar",
-                            32 => "Sazlık",
-                            33 => "Çam Kütük",
-                            34 => "Huş Kütük",
-                            35 => "Saman Balyası",
-                            36 => "Kamp Ateşi",
-                            37 => "Kil Fırın",
-                            38 => "Kurutma Askısı",
-                            39 => "Sandık",
-                            10 => "Çakıl", 11 => "Kil", 12 => "Çamur", 13 => "Kireç Taşı", 14 => "Kar", 15 => "Buz", 16 => "Kömür", 17 => "Bakır", 18 => "Altın", 19 => "Demir", 20 => "Elmas", 21 => "Zümrüt", 22 => "Lapis", 23 => "Kızıltaş", 24 => "Kalas", 26 => "Ot", 27 => "Eğrelti", 28 => "Çalı", 29 => "Ölü Çalı", 30 => "KırMantar", 31 => "KahMantar", 32 => "Saz", 33 => "Tuğla", 34 => "Kaktüs", 35 => "Sünger", 36 => "Kabak", 37 => "Karpuz", 38 => "Ağ", 39 => "Saman", 40 => "Huş Yap", 41 => "Çam Yap", 42 => "Elma", 43 => "Çakmak Taşı", 44 => "Çakıl Taşı", 45 => "Çubuk", 46 => "Halat", 47 => "ÇKılıç", 48 => "Çakmak(Y)", 49 => "KeskinÇak", 50 => "Kılıç(Yarım)", 51 => "Kılıç(Çift)", 52 => "Kılıç(Sap)", 110 => "Meşe Kalas", 111 => "Çam Kalas", 112 => "Huş Kalas", 113 => "ÇBalta", 114 => "ÇKazma", 115 => "MeşeYBasamak", 116 => "ÇamYBasamak", 117 => "HuşYBasamak", 118 => "MeşeDKalas", 119 => "ÇamDKalas", 120 => "HuşDKalas", _ => "Bilinmeyen",
-                        };
-
                         println!("\x1B[2J\x1B[1;1H"); // Terminali Temizle
                         println!("========================================");
                         println!("        CEKY ENGINE - F3 METRİKLERİ     ");
@@ -5702,6 +6044,19 @@ impl Drop for VoxelEngineApp {
                     device.destroy_buffer(buffer, None);
                 }
                 if let Some(memory) = self.sun_vertex_buffer_memory {
+                    device.free_memory(memory, None);
+                }
+
+                if let Some(buffer) = self.collapse_vertex_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.collapse_vertex_buffer_memory {
+                    device.free_memory(memory, None);
+                }
+                if let Some(buffer) = self.collapse_index_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.collapse_index_buffer_memory {
                     device.free_memory(memory, None);
                 }
 

@@ -5,3 +5,14 @@ pub struct CollapseGroup {
     pub velocity_z: f32,
     pub blocks: Vec<(i32, i32, i32, u32)>, // dx, dy, dz, block_id
 }
+
+// Yere düşen toplanabilir eşya (blok kırınca çıkar)
+pub struct DroppedItem {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vz: f32,
+    pub block_id: u32,
+    pub count: u32,
+    pub age: f32, // saniye — toplama gecikmesi, salınım ve despawn için
+}

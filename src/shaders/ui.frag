@@ -115,7 +115,7 @@ float get_tex_id(float block_id, int face) {
     if (b == 46) return 72.0;
     if (b == 47) return 73.0;
     if (b == 48) return 69.0;
-    if (b == 49) return 69.0;
+    if (b == 49) return 84.0; // Keskin Çakmak Taşı (ayrı doku)
     if (b >= 50 && b <= 52) return 71.0;
     if (b == 110) return 24.0;
     if (b == 111) return 25.0;

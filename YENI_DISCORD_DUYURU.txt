@@ -1,32 +1,37 @@
-﻿@everyone ⛏️🪵 **Project M - v0.1.8 Yayında! — Sandıklar, Aletler ve Madencilik** ⛏️🪵
+@everyone 🌊⛰️ **Project M - v0.1.9 Yayında! — Canlanan Dünya: Animasyonlar, Okyanuslar ve Dağlar** ⛰️🌊
 
-Herkese selam! Bugün ikinci bir güncelleme daha geliyor 🔥 Bu sefer oyuna hayatta kalma hissini gerçekten verecek mekanikler eklendi!
+Herkese selam! 🔥 Bu güncellemeyle dünya gerçekten canlandı! Hem yepyeni animasyonlar hem de baştan yazılan dünya oluşumuyla geliyoruz.
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
 
 ---
 
-📦 **Sandık Sistemi**
-Artık eşyalarınızı güvenle saklayabileceğiniz sandıklar var! 10 Kalas + 2 Çubuk ile bir sandık üretip yere koyabilirsiniz. Sağ tıklayarak 24 slotluk geniş depolama alanına erişin. Sandığı kırdığınızda içindeki her şey envanterinize geri dönüyor.
+🌍 **Yepyeni Dünya Oluşumu**
+Arazi sistemi sıfırdan yazıldı! Artık her yer aynı tip tepelik değil:
+- 🏞️ Geniş, ferah **düz ovalar** (inşaata bayağı uygun!)
+- ⛰️ Yer yer yükselen **gerçek dağlar** ve karlı zirveler
+- 🌊 Deniz seviyesinin altına inen **okyanuslar ve denizler**, kumlu sahiller
+- 🌿 Yumuşak **biyom geçişleri** — biyomlar artık sert sınırla değil, kademeli karışıyor
 
-⛏️ **Alet Mekanikleri**
-Aletler artık gerçek bir işe yarıyor!
-- 🪓 **Balta:** Kütük, kalas ve ahşap türevlerini çok daha hızlı kırıyor.
-- ⛏️ **Kazma:** Taş, kireç taşı, kömür ve bakır madeni kazabiliyor. Kazmasız bu blokları kırmaya çalışırsanız çok yavaş kırılır ve elinize hiçbir şey geçmez!
-- ⚔️ **Kılıç:** Yaprakları hızlıca biçebiliyor.
+📦 **Sandık Açma Animasyonu**
+Sandıklar artık canlı! Tıkladığınızda kapak arkaya doğru menteşeli açılıyor ve içine bakabiliyorsunuz — som bir kutu değil, gerçekten oyuk! Kapatınca da kapanma animasyonu oynuyor. 🎬
 
-🪨 **Taş → Kırık Taş**
-Kazma ile taş kırdığınızda artık düz taş yerine "Kırık Taş" düşüyor. İlerideki sürümlerde gelişmiş kazma ve fırın sistemiyle birlikte madencilik ilerleme zinciri tamamlanacak!
+🪨 **Düşen Bloklar Artık Gerçekten Düşüyor**
+Kum, çakıl gibi desteksiz kalan bloklar aniden zıplamak yerine yerçekimiyle akıcı bir şekilde aşağı süzülüyor.
 
-🧱 **Yarım Basamak ve Dikey Kalas Düzeltmeleri**
-- Yarım basamakların üstüne artık zıplamadan çıkabiliyorsunuz.
-- Dikey kalaslar artık düzgün hizalanıyor ve saydamlık hataları giderildi.
-- Aletler (balta, kazma, kılıç) artık yanlışlıkla blok olarak yerleştirilemez.
+🎒 **Yere Düşen Eşyalar**
+Blok kırınca eşyalar artık doğrudan cebe girmiyor — yere düşüyor, zıplıyor, duruyor ve üstüne gidince topluyorsunuz! Klasik blok oyunu hissi geldi. 🎮
 
-🏗️ **Ek İyileştirmeler**
-- Bir kütükten artık 2 kalas üretiliyor.
-- 12 Kil ile Fırın bloğu üretilebiliyor (pişirme mekanikleri yakında!).
+🏔️ **Lonsdaleit — Dünyanın Dibi**
+Dünyanın en altına kırılması imkansız "Lonsdaleit" katmanı eklendi. Artık dünyanın dibinden düşmek yok!
+
+🌱 **Yenilenen Bitkiler**
+Çalılar, mantarlar ve sazlıklar artık düzgün çapraz billboard olarak, kendi gerçek boyutlarında görünüyor (küçücük kutular tarih oldu).
+
+🛠️ **Arka Planda**
+- Tüm blok tanımları tek merkezi sisteme taşındı — yeni içerik eklemek artık çok daha hızlı.
+- Doğma sistemi iyileştirildi: artık her zaman güvenli, düz ve su üstü bir yerde başlıyorsunuz.
 
 ---
 
-Keyifli oyunlar! Geri bildirimlerinizi bekliyorum 🎮❤️
+Keyifli keşifler! Yeni dünyaları gezin, denizleri bulun ve geri bildirimlerinizi bekliyorum 🌍❤️

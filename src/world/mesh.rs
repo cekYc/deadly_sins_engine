@@ -1,4 +1,5 @@
 use crate::vulkan::types::Vertex;
+use crate::blocks::{def, RenderType};
 
 #[derive(Clone, Default)]
 pub struct ChunkMesh {
@@ -14,60 +15,8 @@ pub fn worker_add_face(
     water_above: bool,
     face_light: (f32, f32)
 ) {
-    let tex_id = match block_type {
-        1 => match face_id { 0 => 0, 1 => 2, _ => 3 }, // Çimen (Grass Dirt)
-        2 => 1, // Taş (Stone)
-        3 => 2, // Toprak (Dirt)
-        4 => match face_id { 0 | 1 => 5, _ => 4 }, // Meşe Kütüğü
-        5 => 6, // Kum (Sand)
-        6 | 100..=106 => 7, // Su (Water)
-        7 => 8, // Meşe Yaprağı
-        8 => 9, // Cam (Glass)
-        9 => 10, // Işık Taşı (Glowstone)
-        10 => 11, // Çakıl (Gravel)
-        11 => 12, // Kil (Clay)
-        12 => 13, // Çamur (Mud)
-        13 => 14, // Kireçtaşı (Limestone)
-        14 => 15, // Kar (Snow)
-        15 => 16, // Buz (Ice)
-        16 => 17, // Kömür Cevheri (Coal Ore)
-        17 => 18, // Bakır Cevheri (Copper Ore)
-        18 => 19, // Demir Cevheri (Iron Ore)
-        19 => 20, // Obsidyen (Obsidian)
-        20 => 21, // Kerpiç Tuğla (Adobe Brick)
-        21 => 22, // Kırık Taş (Cobblestone)
-        22 => 23, // Yontulmuş Taş (Carved Stone)
-        23 => 24, // Meşe Kalas (Oak Planks)
-        24 => 25, // Çam Kalas (Pine Planks)
-        25 => 26, // Huş Kalas (Birch Planks)
-        26 => 27, // Çimen Bitkisi (Grass Plant)
-        27 => 28, // Eğrelti Otu (Fern)
-        28 => match face_id { 0 => 29, _ => 30 }, // Çalı (Bush)
-        29 => match face_id { 0 => 31, _ => 32 }, // Meyveli Çalı
-        30 => match face_id { 0 => 33, 1 => 35, _ => 34 }, // Kırmızı Mantar
-        31 => match face_id { 0 => 36, 1 => 38, _ => 37 }, // Kahverengi Mantar
-        32 => match face_id { 0 | 1 => 40, _ => 39 }, // Sazlık (Reeds)
-        33 => match face_id { 0 | 1 => 42, _ => 41 }, // Çam Kütüğü
-        34 => match face_id { 0 | 1 => 44, _ => 43 }, // Huş Kütüğü
-        35 => match face_id { 0 | 1 => 45, _ => 46 }, // Saman Balyası
-        36 => match face_id { 0 => 47, 1 => 49, _ => 48 }, // Kamp Ateşi
-        37 => match face_id { 2 => 50, 0 | 1 => 52, _ => 51 }, // Kil Fırın
-        38 => match face_id { 2 => 53, 0 | 1 => 55, _ => 54 }, // Kurutma Askısı
-        39 => match face_id { 2 => 56, 0 | 1 => 58, _ => 57 }, // Sandık
-        40 => 59, // Huş Yaprağı
-        41 => 60, // Çam Yaprağı
-        42 => 61, // Elma
-        43 | 48 | 49 => 69, // Çakmak Taşı ve Keskin Çakmak Taşı
-        44 => 70, // Çakıl Taşı
-        45 | 50 | 51 | 52 => 71, // Çubuk ve kılıç taslakları
-        46 => 72, // Bitki Halatı
-        47 => 73, // Çakmak Taşı Kılıcı
-        110 => 24, 111 => 25, 112 => 26,
-        113 => 74, 114 => 75,
-        115 => 24, 116 => 25, 117 => 26,
-        118 => 24, 119 => 25, 120 => 26,
-        _ => 0, // Varsayılan
-    } as f32;
+    // Doku no'su merkezi blok tablosundan (src/blocks.rs) okunur.
+    let tex_id = def(block_type).faces[face_id as usize] as f32;
 
     let base_u = tex_id * 100.0; 
     let u_max = w;
@@ -224,11 +173,9 @@ pub fn worker_add_cross_quad(
     world_x: f32, world_y: f32, world_z: f32,
     face_light: (f32, f32)
 ) {
-    let tex_id = match block_type {
-        26 => 27, // Uzun Çimen
-        27 => 28, // Eğrelti Otu
-        _ => 0,
-    } as f32;
+    // Bitki dokusu ve boyutları merkezi blok tablosundan (src/blocks.rs) okunur.
+    let d = def(block_type);
+    let tex_id = d.faces[0] as f32;
 
     let base_u = tex_id * 100.0;
     let u_max = 1.0;
@@ -242,17 +189,29 @@ pub fn worker_add_cross_quad(
     let gy = fy + world_y;
     let gz = fz + world_z;
 
-    // First diagonal: (0,0,0) to (1,1,1)
-    vertices.push(Vertex { pos: [gx, gy, gz + 1.0], tex_coord: [base_u + 0.0, 0.0], light });
-    vertices.push(Vertex { pos: [gx + 1.0, gy + 1.0, gz + 1.0], tex_coord: [base_u + u_max, 0.0], light });
-    vertices.push(Vertex { pos: [gx + 1.0, gy + 1.0, gz], tex_coord: [base_u + u_max, v_max], light });
-    vertices.push(Vertex { pos: [gx, gy, gz], tex_coord: [base_u + 0.0, v_max], light });
+    // Blok tipine göre boyut (height = yükseklik, inset = yatay daralma): tablodan.
+    let (height, inset) = match d.render {
+        RenderType::Cross { height, inset } => (height, inset),
+        _ => (1.0, 0.0),
+    };
 
-    // Second diagonal: (0,1,0) to (1,0,1)
-    vertices.push(Vertex { pos: [gx, gy + 1.0, gz + 1.0], tex_coord: [base_u + 0.0, 0.0], light });
-    vertices.push(Vertex { pos: [gx + 1.0, gy, gz + 1.0], tex_coord: [base_u + u_max, 0.0], light });
-    vertices.push(Vertex { pos: [gx + 1.0, gy, gz], tex_coord: [base_u + u_max, v_max], light });
-    vertices.push(Vertex { pos: [gx, gy + 1.0, gz], tex_coord: [base_u + 0.0, v_max], light });
+    let x0 = gx + inset;
+    let x1 = gx + 1.0 - inset;
+    let y0 = gy + inset;
+    let y1 = gy + 1.0 - inset;
+    let z_top = gz + height;
+
+    // First diagonal: (0,0) to (1,1)
+    vertices.push(Vertex { pos: [x0, y0, z_top], tex_coord: [base_u + 0.0, 0.0], light });
+    vertices.push(Vertex { pos: [x1, y1, z_top], tex_coord: [base_u + u_max, 0.0], light });
+    vertices.push(Vertex { pos: [x1, y1, gz], tex_coord: [base_u + u_max, v_max], light });
+    vertices.push(Vertex { pos: [x0, y0, gz], tex_coord: [base_u + 0.0, v_max], light });
+
+    // Second diagonal: (0,1) to (1,0)
+    vertices.push(Vertex { pos: [x0, y1, z_top], tex_coord: [base_u + 0.0, 0.0], light });
+    vertices.push(Vertex { pos: [x1, y0, z_top], tex_coord: [base_u + u_max, 0.0], light });
+    vertices.push(Vertex { pos: [x1, y0, gz], tex_coord: [base_u + u_max, v_max], light });
+    vertices.push(Vertex { pos: [x0, y1, gz], tex_coord: [base_u + 0.0, v_max], light });
 
     indices.push(start_idx);
     indices.push(start_idx + 1);
@@ -288,29 +247,81 @@ pub fn worker_add_cross_quad(
 #[inline]
 fn is_transparent_to(block: u32, neighbor: u32) -> bool {
     if neighbor == 0 { return true; }
-    
-    // Şeffaf olan (arkasını gösteren) bloklar listesi
-    // 6..=106 (Su), 7, 40, 41 (Yapraklar), 8 (Cam), 15 (Buz), 26..=32 (Çimen, Eğrelti, Çalılar, Mantarlar, Sazlık), 36 (Kamp ateşi), 38 (Kurutma askısı), 42 (Elma), 44, 48..=52 (Craft Itemleri)
-    if block == neighbor && (block == 15 || block == 8 || block == 7 || block == 40 || block == 41) { return false; } 
-    if neighbor == 8 || neighbor == 7 || neighbor == 40 || neighbor == 41 || neighbor == 15 || (neighbor >= 26 && neighbor <= 32) || neighbor == 36 || neighbor == 38 || neighbor == 42 || neighbor == 44 || (neighbor >= 47 && neighbor <= 52) || neighbor == 113 || neighbor == 114 || (neighbor >= 115 && neighbor <= 120) { return true; }
-    
+
+    // Aynı tip cam/buz/yaprak komşuları arasında yüz çizme (dikiş oluşmasın)
+    if block == neighbor && (block == 15 || block == 8 || block == 7 || block == 40 || block == 41) { return false; }
+
+    // Su komşuları kendi seviye mantığıyla ele alınır
     let is_block_water = block == 6 || (block >= 100 && block <= 106);
     let is_neighbor_water = neighbor == 6 || (neighbor >= 100 && neighbor <= 106);
-
-    if !is_block_water && is_neighbor_water { return true; }
-    
-    if is_block_water && is_neighbor_water {
+    if is_neighbor_water {
+        if !is_block_water { return true; }
         let block_level = if block == 6 { 7 } else { block - 100 };
         let neighbor_level = if neighbor == 6 { 7 } else { neighbor - 100 };
-        if block_level > neighbor_level { return true; }
+        return block_level > neighbor_level;
     }
-    
-    false
+
+    // Diğer her şey için şeffaflık merkezi blok tablosundan okunur.
+    def(neighbor).transparent
 }
 
 #[inline]
 fn is_inset_block(b: u32) -> bool {
-    (b >= 28 && b <= 32) || b == 44 || (b >= 47 && b <= 52) || (b >= 113 && b <= 120)
+    b == 44 || (b >= 47 && b <= 52) || (b >= 113 && b <= 120)
+}
+
+// Çapraz billboard (X şeklinde iki kesişen quad) olarak çizilen bitkiler.
+// Hangi blokların bitki olduğu merkezi blok tablosundaki render tipinden gelir.
+#[inline]
+fn is_cross_quad(b: u32) -> bool {
+    matches!(def(b).render, RenderType::Cross { .. })
+}
+
+// Açık sandık modeli: som küp yerine üstü açık oyuk kutu çizer.
+// Dış duvarlar (ön=56, yan=57, alt=58) + iç taban ve iç duvarlar (iç yüz tex 85), ÜST YOK.
+// Dönen kapak ayrıca dinamik mesh'te (app.rs build_chest_anim_mesh) çizilir.
+pub fn worker_add_open_chest(
+    vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>,
+    fx: f32, fy: f32, fz: f32,
+    world_x: f32, world_y: f32, world_z: f32,
+    face_light: (f32, f32),
+) {
+    let gx = fx + world_x;
+    let gy = fy + world_y;
+    let gz = fz + world_z;
+    let (sl, tl) = face_light;
+
+    // quad: v0 = üst köşelerin doku V'si, v1 = alt köşelerin doku V'si
+    let mut quad = |vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, p: [[f32; 3]; 4], tex: f32, v0: f32, v1: f32, shade: f32| {
+        let base_u = tex * 100.0;
+        let light = (sl * shade).min(15.0) + tl * 16.0;
+        let s = vertices.len() as u32;
+        vertices.push(Vertex { pos: p[0], tex_coord: [base_u, v0], light });
+        vertices.push(Vertex { pos: p[1], tex_coord: [base_u + 1.0, v0], light });
+        vertices.push(Vertex { pos: p[2], tex_coord: [base_u + 1.0, v1], light });
+        vertices.push(Vertex { pos: p[3], tex_coord: [base_u, v1], light });
+        indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
+    };
+
+    // Gövde, sandık dokusunun ALT %69'unu kullanır (kapak üst %31'i kullanır).
+    let h = 0.69;       // gövde yüksekliği = doku bölme noktası
+    let split = 0.31;   // gövdenin en üstündeki doku V değeri
+    let zf = 0.06;      // iç taban yüksekliği
+    let p = |x: f32, y: f32, z: f32| [gx + x, gy + y, gz + z];
+
+    // DIŞ DUVARLAR (V: split..1.0 = dokunun alt/gövde kısmı). worker_add_face CCW sarımı.
+    quad(vertices, indices, [p(0.0, 1.0, h), p(1.0, 1.0, h), p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)], 56.0, split, 1.0, 0.85); // ön +Y
+    quad(vertices, indices, [p(1.0, 0.0, h), p(0.0, 0.0, h), p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)], 57.0, split, 1.0, 0.85); // arka -Y
+    quad(vertices, indices, [p(1.0, 1.0, h), p(1.0, 0.0, h), p(1.0, 0.0, 0.0), p(1.0, 1.0, 0.0)], 57.0, split, 1.0, 0.6); // +X
+    quad(vertices, indices, [p(0.0, 0.0, h), p(0.0, 1.0, h), p(0.0, 1.0, 0.0), p(0.0, 0.0, 0.0)], 57.0, split, 1.0, 0.6); // -X
+    quad(vertices, indices, [p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0), p(1.0, 0.0, 0.0), p(0.0, 0.0, 0.0)], 58.0, 0.0, 1.0, 0.4); // alt (dış)
+
+    // İÇ YÜZLER (tex 85, içe bakar) — duvarların iç tarafı (sıfır kalınlık, xray boşluğu yok) + taban
+    quad(vertices, indices, [p(1.0, 1.0, h), p(0.0, 1.0, h), p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0)], 85.0, 0.0, 1.0, 0.6); // iç ön (-Y bakar)
+    quad(vertices, indices, [p(0.0, 0.0, h), p(1.0, 0.0, h), p(1.0, 0.0, 0.0), p(0.0, 0.0, 0.0)], 85.0, 0.0, 1.0, 0.6); // iç arka (+Y bakar)
+    quad(vertices, indices, [p(1.0, 0.0, h), p(1.0, 1.0, h), p(1.0, 1.0, 0.0), p(1.0, 0.0, 0.0)], 85.0, 0.0, 1.0, 0.55); // iç +X (-X bakar)
+    quad(vertices, indices, [p(0.0, 1.0, h), p(0.0, 0.0, h), p(0.0, 0.0, 0.0), p(0.0, 1.0, 0.0)], 85.0, 0.0, 1.0, 0.55); // iç -X (+X bakar)
+    quad(vertices, indices, [p(0.0, 0.0, zf), p(1.0, 0.0, zf), p(1.0, 1.0, zf), p(0.0, 1.0, zf)], 85.0, 0.0, 1.0, 0.9); // iç taban (yukarı)
 }
 
 pub fn worker_build_chunk_mesh(
@@ -319,6 +330,7 @@ pub fn worker_build_chunk_mesh(
     nx: Option<[u32; 4096]>, px: Option<[u32; 4096]>,
     ny: Option<[u32; 4096]>, py: Option<[u32; 4096]>,
     nz: Option<[u32; 4096]>, pz: Option<[u32; 4096]>,
+    open_chest_local: Option<(i32, i32, i32)>,
 ) -> ChunkMesh {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -345,12 +357,15 @@ pub fn worker_build_chunk_mesh(
         (sunlight, torchlight)
     };
 
+    // Açık sandık: bu hücre normal küp döngülerinden hariç tutulur, ayrı oyuk model çizilir.
+    let is_open_chest = |x: i32, y: i32, z: i32| -> bool { open_chest_local == Some((x, y, z)) };
+
     for z in 0..16 {
         for y in 0..16 {
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && b != 26 && b != 27 && (is_transparent_to(b, worker_get_block_type(x, y, z + 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 115 && b <= 117) || (b >= 44 && b <= 52) || b == 113 || b == 114) {
+                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y, z + 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 115 && b <= 117) || (b >= 44 && b <= 52) || b == 113 || b == 114) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y, z + 1);
@@ -365,7 +380,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && b != 26 && b != 27 && is_transparent_to(b, worker_get_block_type(x, y, z - 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) {
+                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&is_transparent_to(b, worker_get_block_type(x, y, z - 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y, z - 1);
@@ -380,7 +395,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && b != 26 && b != 27 && (is_transparent_to(b, worker_get_block_type(x, y + 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y + 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y + 1, z);
@@ -395,7 +410,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && b != 26 && b != 27 && (is_transparent_to(b, worker_get_block_type(x, y - 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y - 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y - 1, z);
@@ -414,7 +429,7 @@ pub fn worker_build_chunk_mesh(
             let mut y = 0;
             while y < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && b != 26 && b != 27 && (is_transparent_to(b, worker_get_block_type(x + 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x + 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x + 1, y, z);
@@ -429,7 +444,7 @@ pub fn worker_build_chunk_mesh(
             let mut y = 0;
             while y < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && b != 26 && b != 27 && (is_transparent_to(b, worker_get_block_type(x - 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x - 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x - 1, y, z);
@@ -447,11 +462,22 @@ pub fn worker_build_chunk_mesh(
         for y in 0..16 {
             for x in 0..16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b == 26 || b == 27 {
+                if is_cross_quad(b) {
                     let face_light = get_light_level(x, y, z);
                     worker_add_cross_quad(&mut vertices, &mut indices, b as u32, x as f32, y as f32, z as f32, world_x, world_y, world_z, face_light);
                 }
             }
+        }
+    }
+
+    // AÇIK SANDIK: üstü açık oyuk model (kapağı app.rs dinamik mesh'inde döner)
+    if let Some((clx, cly, clz)) = open_chest_local {
+        if (0..16).contains(&clx) && (0..16).contains(&cly) && (0..16).contains(&clz)
+            && worker_get_block_type(clx, cly, clz, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == 39
+        {
+            // Işığı som sandık hücresinden değil, üstündeki hava hücresinden örnekle (yoksa kapkara olur)
+            let face_light = get_light_level(clx, cly, clz + 1);
+            worker_add_open_chest(&mut vertices, &mut indices, clx as f32, cly as f32, clz as f32, world_x, world_y, world_z, face_light);
         }
     }
 

@@ -1,11 +1,57 @@
 use noise::{NoiseFn, Perlin};
 
+// Çok oktavlı (fractal/FBM) gürültü — sonuç ~[-1, 1] aralığında normalize edilir.
+fn fbm2(noise: &Perlin, x: f64, y: f64, octaves: u32, base_freq: f64, persistence: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut amp = 1.0;
+    let mut norm = 0.0;
+    let mut freq = base_freq;
+    for _ in 0..octaves {
+        sum += noise.get([x * freq, y * freq]) * amp;
+        norm += amp;
+        amp *= persistence;
+        freq *= 2.0;
+    }
+    sum / norm
+}
+
+// Bir sütunun yüzey yüksekliğini hesaplar: kıtasallık + dağlılık faktörü + çok-oktav detay.
+pub fn terrain_height(perlin: &Perlin, relief: &Perlin, gx: i32, gy: i32) -> i32 {
+    let fx = gx as f64;
+    let fy = gy as f64;
+    // Kıtasallık: deniz seviyesi 64. Düşük → okyanus tabanı (su altı), yüksek → kara/yayla.
+    let continent = fbm2(perlin, fx, fy, 3, 0.002, 0.5);
+    let relief_raw = fbm2(relief, fx, fy, 2, 0.0032, 0.5);
+    let m = (((relief_raw + 1.0) * 0.5).max(0.0)).powf(2.2);
+    let detail = fbm2(perlin, fx + 4096.0, fy - 4096.0, 4, 0.008, 0.42);
+    // Taban ~70; continent ±24 → alçaklar ~50 (okyanus), yükseklikler ~88 (yayla).
+    // Dağlar (m) yalnızca KARADA yükselsin (okyanusu mantıksız tepelerle doldurmasın).
+    let base = 70.0 + continent * 24.0;
+    let land = ((base - 64.0) / 8.0).clamp(0.0, 1.0); // 0 = deniz, 1 = iç kara
+    let h = base + detail * (2.0 + m * 16.0 * land) + m * 48.0 * land;
+    h.floor() as i32
+}
+
+// Verilen seed için yükseklik örnekleyici (gürültüleri bir kez oluşturur, spawn-bulma için).
+pub fn make_height_fn(seed: u32) -> impl Fn(i32, i32) -> i32 {
+    let perlin = Perlin::new(seed);
+    let relief = Perlin::new(seed + 4);
+    move |gx, gy| terrain_height(&perlin, &relief, gx, gy)
+}
+
 pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u32; 4096] {
     let perlin = Perlin::new(seed);
     let temp_noise = Perlin::new(seed + 1);
     let moist_noise = Perlin::new(seed + 2);
     let cave_noise = Perlin::new(seed + 3);
-    
+    let relief_noise = Perlin::new(seed + 4);
+    let _river_noise = Perlin::new(seed + 5); // nehirler şimdilik kapalı
+
+    // === ARAZİ YÜKSEKLİĞİ ===
+    // Kıtasallık (çok büyük ölçek) + dağlılık faktörü (ayrı gürültü) + çok-oktav detay + nehirler.
+    // Dağlılık faktörü çoğu yerde ~0 (düz ova), nadiren ~1 (dramatik dağ) → kontrast sağlar.
+    let height_at = |gx: i32, gy: i32| -> i32 { terrain_height(&perlin, &relief_noise, gx, gy) };
+
     let mut data = [0u32; 4096];
 
     // Ağaçların yerini bulmak için 
@@ -26,12 +72,8 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
             let mut tree_chance = 0; // out of 1000
             
             let mut is_beach_or_ocean = false;
-            let b_scale = 0.008;
-            let d_scale = 0.03;
-            let bn = perlin.get([(global_tx as f64) * b_scale, (global_ty as f64) * b_scale]);
-            let dn = perlin.get([(global_tx as f64) * d_scale, (global_ty as f64) * d_scale]);
-            let ez = (bn * 50.0 + dn * 15.0).floor() as i32 + 80;
-            
+            let ez = height_at(global_tx, global_ty);
+
             if ez < 68 {
                 is_beach_or_ocean = true;
             } else if tn > 0.3 {
@@ -45,6 +87,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 tree_chance = 2;
             }
             
+            if ez > 120 { tree_chance = 0; } // Ağaç sınırı: dağ zirvelerinde ağaç yok
             if !is_beach_or_ocean && tree_hash < tree_chance {
                 let mut tree_type = 4; // Default Oak
                 let sub_hash = ((global_tx.wrapping_mul(101) ^ global_ty.wrapping_mul(73)) as u32).wrapping_add(seed) % 100;
@@ -64,22 +107,23 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
         }
     }
 
+    // Yükseklik haritasını sütun başına bir kez hesapla (performans)
+    let mut heightmap = [[0i32; 16]; 16];
+    for ly in 0..16usize {
+        for lx in 0..16usize {
+            heightmap[ly][lx] = height_at(chunk_x * 16 + lx as i32, chunk_y * 16 + ly as i32);
+        }
+    }
+
     for z in 0..16 {
         let global_z = (chunk_z * 16) + z;
         for y in 0..16 {
             for x in 0..16 {
                 let global_x = (chunk_x * 16) + x;
                 let global_y = (chunk_y * 16) + y;
-                
-                let base_scale = 0.008;
-                let detail_scale = 0.03;
-                
-                let base_noise = perlin.get([(global_x as f64) * base_scale, (global_y as f64) * base_scale]);
-                let detail_noise = perlin.get([(global_x as f64) * detail_scale, (global_y as f64) * detail_scale]);
-                
-                let expected_z = (base_noise * 50.0 + detail_noise * 15.0).floor() as i32 + 80;
-                
-                
+
+                let expected_z = heightmap[y as usize][x as usize];
+
                 let temp = temp_noise.get([(global_x as f64) * 0.01, (global_y as f64) * 0.01]);
                 let moist = moist_noise.get([(global_x as f64) * 0.01, (global_y as f64) * 0.01]);
                 
@@ -91,6 +135,11 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 }
 
                 let mut block_type: u32 = 0;
+
+                // Biyom sınırlarını yumuşatmak için küçük dither (eşikleri bulanıklaştırır)
+                let dith = perlin.get([(global_x as f64) * 0.07, (global_y as f64) * 0.07]) * 0.04;
+                let bheat = heat + dith;
+                let bmoist = moist + dith;
 
                 // ARAZİ KATMANLARI
                 if global_z <= expected_z {
@@ -115,16 +164,16 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                             else if global_z > expected_z - 4 { 2 } // Taş
                             else { 2 };
                         }
-                        // Biyomlara göre yüzey
-                        else if heat > 0.3 && moist < 0.0 {
+                        // Biyomlara göre yüzey (dither'lı eşikler → yumuşak sınırlar)
+                        else if bheat > 0.3 && bmoist < 0.0 {
                             // Çöl
                             block_type = if global_z > expected_z - 4 { 5 } else { 2 }; // Kum
-                        } else if moist > 0.4 {
+                        } else if bmoist > 0.4 {
                             // Bataklık
                             block_type = if global_z == expected_z { 12 } // Çamur
                             else if global_z > expected_z - 4 { 3 } // Toprak
                             else { 2 };
-                        } else if heat < 0.0 {
+                        } else if bheat < 0.0 {
                             // Karlı Düzlükler
                             block_type = if global_z == expected_z { 14 } // Kar
                             else if global_z > expected_z - 4 { 3 } // Toprak
@@ -197,6 +246,20 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                     let cv = cave_noise.get([(global_x as f64) * 0.05, (global_y as f64) * 0.05, (global_z as f64) * 0.05]);
                     if cv > 0.3 {
                         block_type = 0; // Mağara boşluğu
+                    }
+                }
+
+                // DÜNYA TABANI: kırılması imkansız lonsdaleit (katman kayası)
+                // En alt katman (global_z = -128) her zaman dolu; üstündeki birkaç sıra
+                // pürüzlü geçiş yapar (Minecraft bedrock görünümü gibi).
+                let world_bottom = -128;
+                if global_z <= world_bottom {
+                    block_type = 53;
+                } else if global_z <= world_bottom + 3 {
+                    let bh = ((global_x.wrapping_mul(91) ^ global_y.wrapping_mul(53) ^ global_z.wrapping_mul(140009)) as u32).wrapping_add(seed) % 100;
+                    let chance = match global_z - world_bottom { 1 => 70, 2 => 40, _ => 15 };
+                    if bh < chance {
+                        block_type = 53;
                     }
                 }
 
@@ -282,11 +345,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
     // GÜNEŞ IŞIĞINI (SUNLIGHT) HESAPLA
     for lx in 0..16 {
         for ly in 0..16 {
-            let global_x = chunk_x * 16 + lx;
-            let global_y = chunk_y * 16 + ly;
-            let bn = perlin.get([(global_x as f64) * 0.008, (global_y as f64) * 0.008]);
-            let dn = perlin.get([(global_x as f64) * 0.03, (global_y as f64) * 0.03]);
-            let ez = (bn * 50.0 + dn * 15.0).floor() as i32 + 80;
+            let ez = heightmap[ly as usize][lx as usize];
 
             for lz in 0..16 {
                 let global_z = chunk_z * 16 + lz;
