@@ -34,6 +34,18 @@ impl Inventory {
         }
     }
 
+    // Üretim matındaki ve elde tutulan eşyaları envantere geri koyar (mat depolama olarak kullanılamasın).
+    pub fn return_crafting_to_inventory(&mut self) {
+        for i in 0..self.crafting_mat.len() {
+            if let Some(item) = self.crafting_mat[i].take() {
+                self.add_item(item.block_id, item.count);
+            }
+        }
+        if let Some(item) = self.dragged_item.take() {
+            self.add_item(item.block_id, item.count);
+        }
+    }
+
     pub fn add_item(&mut self, block_id: u32, count: u32) {
         if block_id == 0 { return; }
         
@@ -381,6 +393,9 @@ impl Inventory {
 
         // Kil Fırın (12 Kil -> 1 Fırın)
         add_if_exact_types(37, 1, &[(11, 12)]);
+
+        // Işık Taşı (9): Çubuk + Halat + Kömür
+        add_if_exact_types(9, 1, &[(45, 1), (46, 1), (16, 1)]);
 
         // Sandık (39) - Herhangi bir kombinasyonda 10 Kalas + 2 Çubuk
         let mut plank_count = 0;

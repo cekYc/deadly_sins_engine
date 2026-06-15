@@ -213,8 +213,8 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                     }
                 }
 
-                // MAĞARALAR VE MADENLER
-                if block_type == 2 { // Taş
+                // MADENLER (taş içinde)
+                if block_type == 2 {
                     if global_z < 60 && global_z > 40 {
                         // Kireçtaşı katmanı (13)
                         let lime_noise = perlin.get([(global_x as f64) * 0.02, (global_y as f64) * 0.02, (global_z as f64) * 0.2]);
@@ -222,30 +222,27 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                             block_type = 13;
                         }
                     }
-
-                    if global_z < 60 {
-                        let cv = cave_noise.get([(global_x as f64) * 0.05, (global_y as f64) * 0.05, (global_z as f64) * 0.05]);
-                        if cv > 0.3 {
-                            block_type = 0; // Mağara boşluğu
-                        } else if cv > 0.25 { // Mağara duvarı
-                            let ore_hash = ((global_x.wrapping_mul(73) ^ global_y.wrapping_mul(101) ^ global_z.wrapping_mul(137)) as u32).wrapping_add(seed) % 1000;
-                            if ore_hash < 10 && global_z < 20 { block_type = 19; } // Obsidyen
-                            else if ore_hash < 25 { block_type = 18; } // Demir
-                            else if ore_hash < 40 { block_type = 17; } // Bakır
-                            else if ore_hash < 80 { block_type = 16; } // Kömür
-                        } else {
-                            // Rastgele derin madenler
-                            let ore_hash = ((global_x.wrapping_mul(73) ^ global_y.wrapping_mul(101) ^ global_z.wrapping_mul(137)) as u32).wrapping_add(seed) % 2000;
-                            if ore_hash < 2 && global_z < 20 { block_type = 19; } // Obsidyen
-                            else if ore_hash < 10 { block_type = 18; } // Demir
-                            else if ore_hash < 15 { block_type = 17; } // Bakır
-                            else if ore_hash < 30 { block_type = 16; } // Kömür
-                        }
+                    // Cevherler: yüzeyin altındaki taşta her derinlikte; nadir olanlar derinde
+                    if global_z < expected_z - 2 {
+                        let ore_hash = ((global_x.wrapping_mul(73) ^ global_y.wrapping_mul(101) ^ global_z.wrapping_mul(137)) as u32).wrapping_add(seed) % 1000;
+                        if ore_hash < 4 && global_z < 24 { block_type = 19; } // Obsidyen (derin)
+                        else if ore_hash < 12 { block_type = 18; } // Demir
+                        else if ore_hash < 26 { block_type = 17; } // Bakır
+                        else if ore_hash < 56 { block_type = 16; } // Kömür
                     }
-                } else if block_type != 0 && block_type != 6 && block_type != 15 && global_z < 60 {
+                }
+
+                // MAĞARALAR: yüzeyin altında her derinlikte (dağlar dahil), sabit z'de kesilmez.
+                // Su altı/kıyıda seabed kalın kalır (içi-boş kraker olmaz); karada güçlü gürültü giriş açar.
+                if block_type != 0 && block_type != 6 && block_type != 15 && block_type != 53 {
+                    let cave_depth = expected_z - global_z;
                     let cv = cave_noise.get([(global_x as f64) * 0.05, (global_y as f64) * 0.05, (global_z as f64) * 0.05]);
-                    if cv > 0.3 {
-                        block_type = 0; // Mağara boşluğu
+                    if expected_z < 67 {
+                        if cave_depth >= 6 && cv > 0.3 {
+                            block_type = 0;
+                        }
+                    } else if (cave_depth >= 3 && cv > 0.3) || (cave_depth >= 0 && cv > 0.5) {
+                        block_type = 0; // mağara veya yüzeye açılan giriş
                     }
                 }
 

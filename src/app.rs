@@ -490,6 +490,29 @@ impl VoxelEngineApp {
                     writeln!(file, "inv_{}=0,0", i).unwrap();
                 }
             }
+            // Ana envanter (30 slot)
+            for (i, slot) in self.inventory.main.iter().enumerate() {
+                if let Some(item) = slot {
+                    writeln!(file, "main_{}={},{}", i, item.block_id, item.count).unwrap();
+                } else {
+                    writeln!(file, "main_{}=0,0", i).unwrap();
+                }
+            }
+            // Sandıklar: chest=x,y,z, ardından 24 slot için id,count çiftleri
+            for (&(cx, cy, cz), items) in self.chest_inventories.iter() {
+                let mut line = format!("chest={},{},{}", cx, cy, cz);
+                for slot in items.iter() {
+                    match slot {
+                        Some(item) => line.push_str(&format!(",{},{}", item.block_id, item.count)),
+                        None => line.push_str(",0,0"),
+                    }
+                }
+                writeln!(file, "{}", line).unwrap();
+            }
+            // Yere düşmüş eşyalar: drop=x,y,z,block_id,count
+            for it in self.dropped_items.iter() {
+                writeln!(file, "drop={},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count).unwrap();
+            }
         }
     }
 
@@ -525,6 +548,22 @@ impl VoxelEngineApp {
         cgmath::Point3::new(best.0 as f32 + 0.5, best.1 as f32 + 0.5, best_h as f32 + 4.0)
     }
 
+    // Yaratıcılık modunda envantere geniş bir blok paleti koyar (40 slot dolu).
+    fn fill_creative_inventory(&mut self) {
+        let hotbar: [u32; 10] = [1, 3, 2, 21, 23, 4, 5, 8, 9, 39];
+        let main: [u32; 30] = [
+            33, 34, 24, 25, 7, 40, 41, 10, 11, 12,
+            13, 14, 15, 16, 17, 18, 19, 20, 22, 35,
+            26, 27, 28, 29, 30, 31, 32, 115, 116, 117,
+        ];
+        for (i, &id) in hotbar.iter().enumerate() {
+            self.inventory.slots[i] = Some(ItemStack { block_id: id, count: 1 });
+        }
+        for (i, &id) in main.iter().enumerate() {
+            self.inventory.main[i] = Some(ItemStack { block_id: id, count: 1 });
+        }
+    }
+
     fn load_player_data(&mut self) {
         if self.world_name.is_empty() { return; }
         let file_path = format!("worlds/{}.player", self.world_name);
@@ -538,8 +577,13 @@ impl VoxelEngineApp {
         self.player_state.hunger = 100.0;
         self.player_state.oxygen = 20.0;
         self.player_state.body_temperature = 37.0;
+        // Tüm envanteri ve sandıkları sıfırla (dünyalar arası karışmasın)
         self.inventory.slots = [None; 10];
-        
+        self.inventory.main = [None; 30];
+        self.inventory.crafting_mat = [None; 5];
+        self.inventory.dragged_item = None;
+        self.chest_inventories.clear();
+
         if let Ok(content) = std::fs::read_to_string(&file_path) {
             self.is_new_world = false;
             for line in content.lines() {
@@ -583,11 +627,60 @@ impl VoxelEngineApp {
                             }
                         }
                     }
+                } else if line.starts_with("main_") {
+                    let parts: Vec<&str> = line[5..].split('=').collect();
+                    if parts.len() == 2 {
+                        if let Ok(idx) = parts[0].parse::<usize>() {
+                            let item_parts: Vec<&str> = parts[1].split(',').collect();
+                            if item_parts.len() == 2 && idx < 30 {
+                                if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    if id > 0 && count > 0 {
+                                        self.inventory.main[idx] = Some(ItemStack { block_id: id, count });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("chest=") {
+                    let nums: Vec<&str> = rest.split(',').collect();
+                    if nums.len() >= 3 {
+                        if let (Ok(cx), Ok(cy), Ok(cz)) = (nums[0].parse::<i32>(), nums[1].parse::<i32>(), nums[2].parse::<i32>()) {
+                            let mut items: Vec<Option<ItemStack>> = vec![None; 24];
+                            let mut si = 0usize;
+                            let mut k = 3usize;
+                            while k + 1 < nums.len() && si < 24 {
+                                let id = nums[k].parse::<u32>().unwrap_or(0);
+                                let cnt = nums[k + 1].parse::<u32>().unwrap_or(0);
+                                if id > 0 && cnt > 0 {
+                                    items[si] = Some(ItemStack { block_id: id, count: cnt });
+                                }
+                                si += 1;
+                                k += 2;
+                            }
+                            self.chest_inventories.insert((cx, cy, cz), items);
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("drop=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() == 5 {
+                        if let (Ok(x), Ok(y), Ok(z), Ok(id), Ok(c)) =
+                            (n[0].parse::<f32>(), n[1].parse::<f32>(), n[2].parse::<f32>(), n[3].parse::<u32>(), n[4].parse::<u32>())
+                        {
+                            if id > 0 && c > 0 {
+                                self.dropped_items.push(DroppedItem { x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id: id, count: c, age: 0.0 });
+                            }
+                        }
+                    }
                 }
             }
         } else {
             // Hiç player verisi yoksa varsayılan envanter (tamamen boş)
             self.is_new_world = true;
+        }
+
+        // Yaratıcılık modunda her zaman geniş blok paleti ver
+        if self.game_mode == GameMode::Creative {
+            self.fill_creative_inventory();
         }
     }
 
@@ -776,6 +869,8 @@ impl VoxelEngineApp {
             x: bx as f32 + 0.5 + jx,
             y: by as f32 + 0.5 + jy,
             z: bz as f32 + 0.3,
+            vx: 0.0,
+            vy: 0.0,
             vz: 1.5, // küçük zıplama
             block_id,
             count,
@@ -816,6 +911,7 @@ impl VoxelEngineApp {
                     }
                     if self.open_chest_pos == Some((map_x, map_y, map_z)) {
                         self.inventory.is_open = false;
+                        self.inventory.return_crafting_to_inventory();
                         self.open_chest_pos = None;
                     }
                     // Kırılan sandığın kapak animasyonunu anında durdur
@@ -880,7 +976,30 @@ impl VoxelEngineApp {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
         }
-        
+
+        // Üstteki desteksiz bitkileri (cross-quad) ve düz dekorları (çakıl taşı 44)
+        // zincirleme kır — ve eşyalarını yere düşür.
+        let mut pz = map_z + 1;
+        while pz < map_z + 8 {
+            let above = self.get_block_at(map_x, map_y, pz);
+            let is_plant = matches!(crate::blocks::def(above).render, crate::blocks::RenderType::Cross { .. });
+            let is_flat_decor = above == 44; // çakıl taşı
+            if is_plant || is_flat_decor {
+                self.set_block_at(map_x, map_y, pz, 0);
+                self.queue_surrounding_blocks(map_x, map_y, pz);
+                // Eşyasını düşür (uzun çimen %50 halat, diğerleri kendini)
+                if above == 26 {
+                    let h = (map_x.wrapping_mul(13) ^ map_y.wrapping_mul(7) ^ pz.wrapping_mul(17)) as u32;
+                    if h % 2 == 0 { self.spawn_drop(map_x, map_y, pz, 46, 1); }
+                } else {
+                    self.spawn_drop(map_x, map_y, pz, above, 1);
+                }
+                pz += 1;
+            } else {
+                break;
+            }
+        }
+
         self.light_sources.remove(&(map_x, map_y, map_z));
         self.remove_torchlight(map_x, map_y, map_z);
         self.remove_sunlight(map_x, map_y, map_z);
@@ -1472,11 +1591,15 @@ impl VoxelEngineApp {
         }
         
         let mut falling = Vec::new();
+        let mut to_break = Vec::new();
         for (x, y, z) in check_collapse_queue {
             if self.get_support(x, y, z) == 0 {
                 let b_id = self.get_block_at(x, y, z);
                 if b_id != 0 && b_id != 6 && b_id != 8 {
-                    if z > 0 {
+                    if matches!(crate::blocks::def(b_id).render, crate::blocks::RenderType::Cross { .. }) {
+                        // Bitkiler (çimen, mantar, çalı...) desteksiz kalınca düşmez, KIRILIR
+                        to_break.push((x, y, z));
+                    } else if z > 0 {
                         falling.push((x, y, z, b_id));
                     } else {
                         self.propagate_support(x, y, z, 15);
@@ -1484,7 +1607,13 @@ impl VoxelEngineApp {
                 }
             }
         }
-        
+
+        for (x, y, z) in to_break {
+            self.set_block_at(x, y, z, 0);
+            self.set_support(x, y, z, 0);
+            self.queue_surrounding_blocks(x, y, z);
+        }
+
         if !falling.is_empty() {
             self.spawn_collapse_group(falling);
         }
@@ -1919,11 +2048,35 @@ impl VoxelEngineApp {
 
         if self.player_state.is_dead() {
             println!("💀 Oyuncu öldü! Yeniden doğuluyor...");
+            // Eşyaları öldüğün yere düşür, sonra envanteri boşalt
+            if let Some(death_pos) = self.camera_pos {
+                let mut to_drop: Vec<(u32, u32)> = Vec::new();
+                for slot in self.inventory.slots.iter().chain(self.inventory.main.iter()) {
+                    if let Some(item) = slot {
+                        to_drop.push((item.block_id, item.count));
+                    }
+                }
+                for (i, (bid, cnt)) in to_drop.into_iter().enumerate() {
+                    let ang = i as f32 * 1.3;
+                    self.dropped_items.push(DroppedItem {
+                        x: death_pos.x + ang.cos() * 0.5,
+                        y: death_pos.y + ang.sin() * 0.5,
+                        z: death_pos.z - 0.5,
+                        vx: ang.cos() * 1.5,
+                        vy: ang.sin() * 1.5,
+                        vz: 2.0,
+                        block_id: bid,
+                        count: cnt,
+                        age: 0.0,
+                    });
+                }
+                self.inventory.slots = [None; 10];
+                self.inventory.main = [None; 30];
+            }
             self.player_state.health = 20.0;
             self.player_state.hunger = 100.0;
             self.player_state.oxygen = 20.0;
             self.player_state.body_temperature = 37.0;
-            self.inventory.slots = [None; 10];
             self.camera_pos = Some(self.find_spawn());
             self.yaw = 0.0;
             self.pitch = 0.0;
@@ -2006,6 +2159,32 @@ impl VoxelEngineApp {
         let block_type = self.get_block_type(p_cx, p_cy, p_cz, l_x, l_y, l_z);
         let in_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
 
+        // Kafa (göz hizası) su altında mı? Oksijen YALNIZCA bu durumda azalır (sığ suda azalmaz).
+        let h_cx = (cam_pos.x / 16.0).floor() as i32;
+        let h_cy = (cam_pos.y / 16.0).floor() as i32;
+        let h_cz = (cam_pos.z / 16.0).floor() as i32;
+        let hl_x = (cam_pos.x.floor() as i32).rem_euclid(16);
+        let hl_y = (cam_pos.y.floor() as i32).rem_euclid(16);
+        let hl_z = (cam_pos.z.floor() as i32).rem_euclid(16);
+        let head_block = self.get_block_type(h_cx, h_cy, h_cz, hl_x, hl_y, hl_z);
+        let head_in_water = head_block == 6 || (head_block >= 100 && head_block <= 106);
+
+        if head_in_water {
+            self.player_state.oxygen -= delta_time * 2.0; // ~10 sn'de boğulur
+            if self.player_state.oxygen <= 0.0 {
+                self.player_state.oxygen = 0.0;
+                if self.player_state.damage_cooldown <= 0.0 {
+                    self.player_state.take_damage(1.0);
+                    self.player_state.damage_cooldown = 1.0;
+                }
+            }
+        } else if self.player_state.oxygen < self.player_state.max_oxygen {
+            self.player_state.oxygen += delta_time * 10.0; // hızlı yenilenme
+            if self.player_state.oxygen > self.player_state.max_oxygen {
+                self.player_state.oxygen = self.player_state.max_oxygen;
+            }
+        }
+
         if in_water {
             if !self.was_underwater {
                 if let Some(audio) = &self.audio_engine {
@@ -2014,25 +2193,17 @@ impl VoxelEngineApp {
                 self.was_underwater = true;
             }
 
-            // Su altında oksijen azalır
-            self.player_state.oxygen -= delta_time * 2.0; // 10 saniyede boğulur (0'dan 20'ye)
-            if self.player_state.oxygen <= 0.0 {
-                self.player_state.oxygen = 0.0;
-                if self.player_state.damage_cooldown <= 0.0 {
-                    self.player_state.take_damage(1.0); // Saniyede 1 can gider
-                    self.player_state.damage_cooldown = 1.0; 
-                }
-            }
-
             // Suda hareket yavaşlar
             self.player_velocity.x *= 0.6;
             self.player_velocity.y *= 0.6;
-            self.player_velocity.z *= 0.9;
+            self.player_velocity.z *= 0.85;
 
             if self.keys_down.contains(&KeyCode::Space) {
-                self.player_velocity.z += 100.0 * delta_time; // Yüzme gücü (Hızlandırıldı)
+                self.player_velocity.z += 35.0 * delta_time;
+                if self.player_velocity.z > 4.5 { self.player_velocity.z = 4.5; } // sudan fırlamayı engelle
             } else {
-                self.player_velocity.z -= 50.0 * delta_time; // Yavaşça batma (Hızlandırıldı)
+                self.player_velocity.z -= 20.0 * delta_time;
+                if self.player_velocity.z < -5.0 { self.player_velocity.z = -5.0; }
             }
         } else {
             if self.was_underwater {
@@ -2040,11 +2211,6 @@ impl VoxelEngineApp {
                     audio.play_sound("sounds/splash.ogg");
                 }
                 self.was_underwater = false;
-            }
-            // Sudan çıkınca oksijen hızla yenilenir
-            self.player_state.oxygen += delta_time * 10.0;
-            if self.player_state.oxygen > self.player_state.max_oxygen {
-                self.player_state.oxygen = self.player_state.max_oxygen;
             }
 
             let feet_chunk_x = (cam_pos.x / 16.0).floor() as i32;
@@ -2135,7 +2301,7 @@ impl VoxelEngineApp {
                 for &bx in &[min_x.floor() as i32, max_x.floor() as i32] {
                     for &by in &[min_y.floor() as i32, max_y.floor() as i32] {
                         let bt = self.get_block_global(bx, by, check_z);
-                        if bt != 0 && bt != 6 && bt < 100 {
+                        if bt != 0 && bt != 6 && !(bt >= 100 && bt <= 106) {
                             any_solid = true;
                         }
                     }
@@ -2177,7 +2343,7 @@ impl VoxelEngineApp {
                 for &bx in &[min_x.floor() as i32, max_x.floor() as i32] {
                     for &by in &[min_y.floor() as i32, max_y.floor() as i32] {
                         let bt = self.get_block_global(bx, by, check_z);
-                        if bt != 0 && bt != 6 && bt < 100 {
+                        if bt != 0 && bt != 6 && !(bt >= 100 && bt <= 106) {
                             any_solid = true;
                         }
                     }
@@ -2308,19 +2474,34 @@ impl VoxelEngineApp {
             let pick_z = cam_pos.z - 0.9; // oyuncu gövde ortasına yakın nokta
             let mut di = 0;
             while di < self.dropped_items.len() {
+                // Item'in chunk'ı yüklü değilse dondur: yaşlanmaz, despawn olmaz (uzaktayken kalıcı)
+                let icx = (self.dropped_items[di].x / 16.0).floor() as i32;
+                let icy = (self.dropped_items[di].y / 16.0).floor() as i32;
+                let icz = (self.dropped_items[di].z / 16.0).floor() as i32;
+                if !self.chunk_cache.contains_key(&(icx, icy, icz)) {
+                    di += 1;
+                    continue;
+                }
                 self.dropped_items[di].age += delta_time;
-                // 5 dakika sonra despawn
+                // Yüklü chunk içinde 5 dakika alınmazsa despawn
                 if self.dropped_items[di].age > 300.0 {
                     self.dropped_items.remove(di);
                     continue;
                 }
-                // Yerçekimi + zemine oturma
-                let (ix, iy, iz, ivz) = {
+                // Yatay atış hareketi (Q ile atılınca) — sürtünmeyle söner
+                let (ix, iy, iz, ivx, ivy, ivz) = {
                     let it = &self.dropped_items[di];
-                    (it.x, it.y, it.z, it.vz)
+                    (it.x, it.y, it.z, it.vx, it.vy, it.vz)
                 };
+                let nx = ix + ivx * delta_time;
+                let ny = iy + ivy * delta_time;
+                self.dropped_items[di].x = nx;
+                self.dropped_items[di].y = ny;
+                self.dropped_items[di].vx = ivx * 0.96; // daha az sürtünme → daha uzağa süzülür
+                self.dropped_items[di].vy = ivy * 0.96;
+                // Yerçekimi + zemine oturma
                 let cell_z = (iz - 0.15).floor() as i32;
-                let below = self.get_block_at(ix.floor() as i32, iy.floor() as i32, cell_z);
+                let below = self.get_block_at(nx.floor() as i32, ny.floor() as i32, cell_z);
                 if below != 0 && below != 6 && ivz <= 0.0 {
                     self.dropped_items[di].z = cell_z as f32 + 1.15;
                     self.dropped_items[di].vz = 0.0;
@@ -2584,7 +2765,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha v0.1.9")
+                .with_title("Project M - Alpha bugfix_v0.1.10")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -3914,6 +4095,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         if keycode == KeyCode::Escape && !kb_event.repeat {
                             if self.inventory.is_open {
                                 self.inventory.is_open = false;
+                                self.inventory.return_crafting_to_inventory(); // mat depolama olmasın
                                 self.open_chest_pos = None;
                                 self.chest_anim_opening = false; // kapak kapanma animasyonu
                                 if let Some(window) = &self.window {
@@ -3948,8 +4130,40 @@ impl ApplicationHandler for VoxelEngineApp {
                                 audio.toggle_music();
                             }
                         }
+                        // Q: seçili hotbar eşyasından bir adet at (oyuncunun baktığı yöne fırlat)
+                        if keycode == KeyCode::KeyQ && !kb_event.repeat
+                            && self.game_state == GameState::Playing && !self.inventory.is_open
+                        {
+                            let sel = self.inventory.selected_slot;
+                            if let Some(item) = self.inventory.slots[sel] {
+                                let block_id = item.block_id;
+                                if item.count > 1 {
+                                    self.inventory.slots[sel] = Some(ItemStack { block_id, count: item.count - 1 });
+                                } else {
+                                    self.inventory.slots[sel] = None;
+                                }
+                                if let (Some(cam), Some(front)) = (self.camera_pos, self.camera_front) {
+                                    let len = (front.x * front.x + front.y * front.y).sqrt();
+                                    let (fx, fy) = if len > 0.001 { (front.x / len, front.y / len) } else { (1.0, 0.0) };
+                                    self.dropped_items.push(DroppedItem {
+                                        x: cam.x + fx * 0.6,
+                                        y: cam.y + fy * 0.6,
+                                        z: cam.z - 0.3,
+                                        vx: fx * 7.0,
+                                        vy: fy * 7.0,
+                                        vz: 2.0,
+                                        block_id,
+                                        count: 1,
+                                        age: -0.7, // atılan eşya ~0.7sn boyunca toplanamaz (uzağa uçsun)
+                                    });
+                                }
+                            }
+                        }
                         if keycode == KeyCode::KeyE && !kb_event.repeat {
                             self.inventory.is_open = !self.inventory.is_open;
+                            if !self.inventory.is_open {
+                                self.inventory.return_crafting_to_inventory(); // mat depolama olmasın
+                            }
                             if let Some(window) = &self.window {
                                 if self.inventory.is_open {
                                     let _ = window.set_cursor_grab(CursorGrabMode::None);
@@ -4333,7 +4547,20 @@ impl ApplicationHandler for VoxelEngineApp {
                                             if (selected_block >= 47 && selected_block <= 52) || selected_block == 113 || selected_block == 114 { // Crafting eşyaları yere konulamaz
                                                 should_place = false;
                                             }
-                                            
+                                            // Halat (46) ve su (6 / akan su 100-106) yere konulamaz
+                                            if selected_block == 46 || selected_block == 6 || (selected_block >= 100 && selected_block <= 106) {
+                                                should_place = false;
+                                            }
+                                            // Bitkiler (cross-quad): altında katı destek yoksa konulamaz (havada/üst üste olmasın)
+                                            if matches!(crate::blocks::def(selected_block).render, crate::blocks::RenderType::Cross { .. }) {
+                                                let below = self.get_block_at(prev_map_x, prev_map_y, prev_map_z - 1);
+                                                let solid_support = below != 0 && below != 6
+                                                    && !matches!(crate::blocks::def(below).render, crate::blocks::RenderType::Cross { .. });
+                                                if !solid_support {
+                                                    should_place = false;
+                                                }
+                                            }
+
                                             if replace_target {
                                                 placement_x = map_x;
                                                 placement_y = map_y;
@@ -4341,13 +4568,29 @@ impl ApplicationHandler for VoxelEngineApp {
                                             }
 
                                             if should_place {
-                                            // === YENİ: KENDİ İÇİMİZE BLOK KOYMAYI ENGELLE (HASSAS AABB KONTROLÜ) ===
+                                            // === SNEAK: ÜSTÜNDE DURDUĞUN BLOĞA BAKINCA BAKTIĞIN YÖNE KOY ===
+                                            // Kenarda dur → sneak → ayağının dibindeki bloğa bak → gitmesini istediğin yöne dön → koy.
+                                            let sneaking = self.keys_down.contains(&KeyCode::ControlLeft);
+                                            if sneaking {
+                                                let feet_bx = cam_pos.x.floor() as i32;
+                                                let feet_by = cam_pos.y.floor() as i32;
+                                                let feet_bz = (cam_pos.z - 1.7).floor() as i32;
+                                                if map_x == feet_bx && map_y == feet_by && map_z == feet_bz {
+                                                    let dx = if cam_front.x.abs() > cam_front.y.abs() { if cam_front.x > 0.0 { 1 } else { -1 } } else { 0 };
+                                                    let dy = if cam_front.y.abs() >= cam_front.x.abs() { if cam_front.y > 0.0 { 1 } else { -1 } } else { 0 };
+                                                    if (dx != 0 || dy != 0) && self.get_block_at(map_x + dx, map_y + dy, map_z) == 0 {
+                                                        placement_x = map_x + dx;
+                                                        placement_y = map_y + dy;
+                                                        placement_z = map_z;
+                                                    }
+                                                }
+                                            }
+                                            // Gövdeyle (AABB) çakışan hedefi engelle (içine girmesin)
                                             let p_width = 0.8;
                                             let p_height = 1.6;
                                             let intersect_x = (placement_x as f32) < (cam_pos.x + p_width / 2.0) && (placement_x as f32 + 1.0) > (cam_pos.x - p_width / 2.0);
                                             let intersect_y = (placement_y as f32) < (cam_pos.y + p_width / 2.0) && (placement_y as f32 + 1.0) > (cam_pos.y - p_width / 2.0);
                                             let intersect_z = (placement_z as f32) < (cam_pos.z + 0.2) && (placement_z as f32 + 1.0) > (cam_pos.z - p_height);
-
                                             let is_inside_player = intersect_x && intersect_y && intersect_z;
 
                                             if !is_inside_player || replace_target { // replace_target ise player içinde olsa bile izin verilebilir
@@ -4365,7 +4608,13 @@ impl ApplicationHandler for VoxelEngineApp {
                                                     let is_water = existing_block == 6 || (existing_block >= 100 && existing_block <= 106);
                                                     
                                                     if existing_block == 0 || is_water || replace_target {
-                                                    if self.inventory.consume_selected() {
+                                                    // Yaratıcılık modunda eşya tükenmez (sınırsız)
+                                                    let placed_ok = if self.game_mode == GameMode::Creative {
+                                                        self.inventory.slots[self.inventory.selected_slot].is_some()
+                                                    } else {
+                                                        self.inventory.consume_selected()
+                                                    };
+                                                    if placed_ok {
                                                         if let Some(audio) = &self.audio_engine {
                                                             audio.play_sound("sounds/place.ogg");
                                                         }
@@ -4394,6 +4643,29 @@ impl ApplicationHandler for VoxelEngineApp {
                                                             placement_x, placement_y, placement_z,
                                                         );
                                                         self.evaluate_and_propagate_support(placement_x, placement_y, placement_z);
+
+                                                        // Blok oyuncuyla çakışıyorsa oyuncuyu yatayda en yakın boş tarafa it (içinde sıkışma)
+                                                        let pw = 0.4;
+                                                        let bx0 = placement_x as f32; let bx1 = bx0 + 1.0;
+                                                        let by0 = placement_y as f32; let by1 = by0 + 1.0;
+                                                        let bz0 = placement_z as f32; let bz1 = bz0 + 1.0;
+                                                        let ov_x = (cam_pos.x + pw > bx0) && (cam_pos.x - pw < bx1);
+                                                        let ov_y = (cam_pos.y + pw > by0) && (cam_pos.y - pw < by1);
+                                                        let ov_z = (cam_pos.z + 0.2 > bz0) && (cam_pos.z - p_height < bz1);
+                                                        if ov_x && ov_y && ov_z {
+                                                            let pen_xp = bx1 - (cam_pos.x - pw);
+                                                            let pen_xn = (cam_pos.x + pw) - bx0;
+                                                            let pen_yp = by1 - (cam_pos.y - pw);
+                                                            let pen_yn = (cam_pos.y + pw) - by0;
+                                                            let mut np = cam_pos;
+                                                            if pen_xp.min(pen_xn) <= pen_yp.min(pen_yn) {
+                                                                np.x = if pen_xp < pen_xn { bx1 + pw + 0.001 } else { bx0 - pw - 0.001 };
+                                                            } else {
+                                                                np.y = if pen_yp < pen_yn { by1 + pw + 0.001 } else { by0 - pw - 0.001 };
+                                                            }
+                                                            self.camera_pos = Some(np);
+                                                            self.prev_camera_pos = Some(np);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -5068,7 +5340,9 @@ impl ApplicationHandler for VoxelEngineApp {
                             {
                                 let block_index = (local_z * 256) + (local_y * 16) + local_x;
                                 let block_type = (chunk_data[block_index as usize] & 0xFF) as u32;
-                                if block_type != 0 && block_type != 6 {
+                                // Tüm suyu (durgun 6 + akan 100-106) atla → su altındaki katı bloğu hedefle
+                                let is_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
+                                if block_type != 0 && !is_water {
                                     hit_block = cgmath::Vector4::new(
                                         map_x as f32,
                                         map_y as f32,
@@ -5101,7 +5375,9 @@ impl ApplicationHandler for VoxelEngineApp {
                         }
                         
                         // Lonsdaleit (53) kırılamaz — creative dahil hiçbir şekilde kırılmaz
-                        if self.is_left_clicking && target_block_type != 0 && target_block_type != 6 && target_block_type != 53 {
+                        // Su (6, akan su 100-106) ve lonsdaleit (53) kırılamaz
+                        let is_water_target = target_block_type == 6 || (target_block_type >= 100 && target_block_type <= 106);
+                        if self.is_left_clicking && target_block_type != 0 && !is_water_target && target_block_type != 53 {
                             let tool_id = self.inventory.get_selected_block_id();
                             let current_hit_pos = (hit_x, hit_y, hit_z);
                             
@@ -5486,8 +5762,10 @@ impl ApplicationHandler for VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.1.9";
-                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy - 100.0 * ui_scale, size * 1.5, [1.0, 0.2, 0.2, 1.0]);
+                        let title = "PROJECT M - Alpha bugfix_v0.1.10";
+                        let title_size = size * 1.15; // ekrana sığsın
+                        let title_w = title.chars().count() as f32 * title_size * 0.55;
+                        push_string(&mut text_vertices, title, cx - title_w / 2.0, cy - 100.0 * ui_scale, title_size, [1.0, 0.2, 0.2, 1.0]);
 
                         let btn1 = "[ TEK OYUNCULU ]";
                         push_string(&mut text_vertices, btn1, cx - (btn1.chars().count() as f32 * size * 0.55) / 2.0, cy - 20.0 * ui_scale, size, [1.0, 1.0, 1.0, 1.0]);

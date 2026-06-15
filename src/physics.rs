@@ -6,11 +6,13 @@ pub struct CollapseGroup {
     pub blocks: Vec<(i32, i32, i32, u32)>, // dx, dy, dz, block_id
 }
 
-// Yere düşen toplanabilir eşya (blok kırınca çıkar)
+// Yere düşen toplanabilir eşya (blok kırınca veya Q ile atılınca çıkar)
 pub struct DroppedItem {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
     pub vz: f32,
     pub block_id: u32,
     pub count: u32,

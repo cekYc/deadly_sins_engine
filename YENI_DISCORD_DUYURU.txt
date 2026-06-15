@@ -1,37 +1,51 @@
-@everyone 🌊⛰️ **Project M - v0.1.9 Yayında! — Canlanan Dünya: Animasyonlar, Okyanuslar ve Dağlar** ⛰️🌊
+@everyone 🛠️🐛 **Project M - bugfix_v0.1.10 Yayında! — Büyük Hata Avı + Yeni Mekanikler** 🐛🛠️
 
-Herkese selam! 🔥 Bu güncellemeyle dünya gerçekten canlandı! Hem yepyeni animasyonlar hem de baştan yazılan dünya oluşumuyla geliyoruz.
+Herkese selam! 🔥 Bu sefer odak noktamız sizden gelen geri bildirimler oldu — bir sürü hatayı temizledik ve yanına birkaç tatlı yenilik kattık!
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
 
 ---
 
-🌍 **Yepyeni Dünya Oluşumu**
-Arazi sistemi sıfırdan yazıldı! Artık her yer aynı tip tepelik değil:
-- 🏞️ Geniş, ferah **düz ovalar** (inşaata bayağı uygun!)
-- ⛰️ Yer yer yükselen **gerçek dağlar** ve karlı zirveler
-- 🌊 Deniz seviyesinin altına inen **okyanuslar ve denizler**, kumlu sahiller
-- 🌿 Yumuşak **biyom geçişleri** — biyomlar artık sert sınırla değil, kademeli karışıyor
+🐛 **Düzeltilen Hatalar**
 
-📦 **Sandık Açma Animasyonu**
-Sandıklar artık canlı! Tıkladığınızda kapak arkaya doğru menteşeli açılıyor ve içine bakabiliyorsunuz — som bir kutu değil, gerçekten oyuk! Kapatınca da kapanma animasyonu oynuyor. 🎬
+💧 **Su Davranışları**
+- Su artık kırılamıyor (suyu kazıp envantere alma / kaybolma sorunu bitti).
+- Nefes yalnızca **kafanız su altındayken** azalıyor — sığ suya girince boğulmuyorsunuz.
+- Sudan çıkarken yukarı fırlama (4 blok zıplama) düzeltildi.
 
-🪨 **Düşen Bloklar Artık Gerçekten Düşüyor**
-Kum, çakıl gibi desteksiz kalan bloklar aniden zıplamak yerine yerçekimiyle akıcı bir şekilde aşağı süzülüyor.
+🌿 **Bitkiler & Dekorlar**
+- Altındaki blok kırılınca uzun çimen, mantar, çalı, sazlık ve çakıl taşı **havada kalmıyor** — kırılıp eşyasını düşürüyor.
+- Bitkiler artık havada veya üst üste konulamıyor; halat ve su yere konulamıyor.
 
-🎒 **Yere Düşen Eşyalar**
-Blok kırınca eşyalar artık doğrudan cebe girmiyor — yere düşüyor, zıplıyor, duruyor ve üstüne gidince topluyorsunuz! Klasik blok oyunu hissi geldi. 🎮
+🕳️ **Mağaralar Yeniden Yazıldı**
+- Mağaralar artık sabit yükseklikte kesilmiyor; **dağların ve tepelerin içi de oyuk**!
+- Su altındaki içi boş "kraker" boşlukları temizlendi, karada **yüzeye açılan mağara girişleri** eklendi.
 
-🏔️ **Lonsdaleit — Dünyanın Dibi**
-Dünyanın en altına kırılması imkansız "Lonsdaleit" katmanı eklendi. Artık dünyanın dibinden düşmek yok!
+🎒 **Kayıt Sistemi**
+- Ana envanter ve **sandık içerikleri artık doğru kaydediliyor** — çıkıp girince eşyalar kaybolmuyor.
+- Dünyalar arası envanter karışması giderildi (her dünya kendi envanterini yüklüyor).
 
-🌱 **Yenilenen Bitkiler**
-Çalılar, mantarlar ve sazlıklar artık düzgün çapraz billboard olarak, kendi gerçek boyutlarında görünüyor (küçücük kutular tarih oldu).
+🚶 **Sneak (Ctrl)**
+- Yarım basamak ve kalas türevleri üzerinde sneak yaparken artık takılmadan yürüyebiliyorsunuz.
+- Sneak'te kenarda dururken artık altınıza/yanınıza blok koyabiliyorsunuz.
 
-🛠️ **Arka Planda**
-- Tüm blok tanımları tek merkezi sisteme taşındı — yeni içerik eklemek artık çok daha hızlı.
-- Doğma sistemi iyileştirildi: artık her zaman güvenli, düz ve su üstü bir yerde başlıyorsunuz.
+🎯 **Diğer Düzeltmeler**
+- Deniz veya akan suyun **altındaki bloklar artık kırılabiliyor** (ışın sudan geçiyor).
+- Üretim matı artık depo olarak kullanılamıyor — envanteri kapatınca eşyalar geri dönüyor (kayıp yok).
+- Ana menüdeki sürüm başlığının ekrandan taşması düzeltildi.
 
 ---
 
-Keyifli keşifler! Yeni dünyaları gezin, denizleri bulun ve geri bildirimlerinizi bekliyorum 🌍❤️
+✨ **Yeni Mekanikler**
+
+🤚 **Eşya Atma (Q):** Q tuşu ile seçili eşyadan bir adet, baktığınız yöne fırlatın.
+
+💀 **Ölümde Eşya Düşürme:** Öldüğünüzde eşyalarınız öldüğünüz yerde kalıyor — geri dönüp toplayın! Uzaktayken kaybolmuyorlar.
+
+💡 **Işık Taşı Tarifi:** Çubuk + Halat + Kömür → Işık Taşı.
+
+🎨 **Yaratıcılık Modu:** Bloklar artık tükenmiyor (sınırsız) ve yaratıcılık dünyasına girince envanter geniş bir blok paletiyle doluyor.
+
+---
+
+Keyifli oyunlar! Hataları bildirmeye devam edin, hepsini tek tek avlıyoruz 🎮❤️
