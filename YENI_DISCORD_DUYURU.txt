@@ -1,51 +1,35 @@
-@everyone 🛠️🐛 **Project M - bugfix_v0.1.10 Yayında! — Büyük Hata Avı + Yeni Mekanikler** 🐛🛠️
+@everyone 🧟‍♂️🧍 **Project M - Alpha v0.2 Yayında! — "Varlıklar & 3D Modeller"** 🧍🧟‍♂️
 
-Herkese selam! 🔥 Bu sefer odak noktamız sizden gelen geri bildirimler oldu — bir sürü hatayı temizledik ve yanına birkaç tatlı yenilik kattık!
+Herkese selam! 🔥 Bu, motorun şimdiye kadarki **en büyük güncellemesi**: dünya artık yaşıyor! İlk canlı yaratıklar geldi ve oyunun TÜM görünümü değişti — billboard'lar gitti, yerine gerçek **3 boyutlu modeller** ve bir **oyuncu bedeni** geldi! 💀
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
 
 ---
 
-🐛 **Düzeltilen Hatalar**
+🧟 **Yeni Yaratıklar (Entities)**
 
-💧 **Su Davranışları**
-- Su artık kırılamıyor (suyu kazıp envantere alma / kaybolma sorunu bitti).
-- Nefes yalnızca **kafanız su altındayken** azalıyor — sığ suya girince boğulmuyorsunuz.
-- Sudan çıkarken yukarı fırlama (4 blok zıplama) düzeltildi.
+Dünya artık tek başınıza değil. Durum makinesi tabanlı, kendine has davranışları olan 3 varlık:
 
-🌿 **Bitkiler & Dekorlar**
-- Altındaki blok kırılınca uzun çimen, mantar, çalı, sazlık ve çakıl taşı **havada kalmıyor** — kırılıp eşyasını düşürüyor.
-- Bitkiler artık havada veya üst üste konulamıyor; halat ve su yere konulamıyor.
+👻 **The Echo (Yankı)** — Karada gezen çevik bir avcı. Sizi görünce düz gelmez; yana doğru **zig-zag sıçramalarla** üstünüze atılır, engelleri tırmanıp aşar, değince hasar verip sizi **geriye savurur**.
 
-🕳️ **Mağaralar Yeniden Yazıldı**
-- Mağaralar artık sabit yükseklikte kesilmiyor; **dağların ve tepelerin içi de oyuk**!
-- Su altındaki içi boş "kraker" boşlukları temizlendi, karada **yüzeye açılan mağara girişleri** eklendi.
+🌊 **Abyssal Snare (Derinlik Pusu)** — Derin suların **dibinde** pusu kurar. Suya girip yaklaşınca sizi **aşağı çeker**, yüzeye çıkmanızı engelleyip **oksijeninizi tüketir**. Boğulmaya dikkat!
 
-🎒 **Kayıt Sistemi**
-- Ana envanter ve **sandık içerikleri artık doğru kaydediliyor** — çıkıp girince eşyalar kaybolmuyor.
-- Dünyalar arası envanter karışması giderildi (her dünya kendi envanterini yüklüyor).
+🟣 **The Cursed Taint (Lanet)** — Havada süzülen dünya bozucu. Gezdiği yerin çevresindeki çim, toprak, kar, kumu **lanetleyip karartır** — arkasında bir bozulma izi bırakır. Vurup öldürün, **değerli ganimet** düşürsün!
 
-🚶 **Sneak (Ctrl)**
-- Yarım basamak ve kalas türevleri üzerinde sneak yaparken artık takılmadan yürüyebiliyorsunuz.
-- Sneak'te kenarda dururken artık altınıza/yanınıza blok koyabiliyorsunuz.
-
-🎯 **Diğer Düzeltmeler**
-- Deniz veya akan suyun **altındaki bloklar artık kırılabiliyor** (ışın sudan geçiyor).
-- Üretim matı artık depo olarak kullanılamıyor — envanteri kapatınca eşyalar geri dönüyor (kayıp yok).
-- Ana menüdeki sürüm başlığının ekrandan taşması düzeltildi.
+⚔️ **Savaş & Arınma:** Sol tıkla yaratıklara saldırın (aletiniz ne kadar iyiyse o kadar hasar). Lanetlenen toprağı temizlemek için **Işık Taşı** koyun — çevresi yavaşça arınıp doğal hâline döner. ✨
 
 ---
 
-✨ **Yeni Mekanikler**
+🧍 **3 Boyutlu Modeller — Artık Bir Bedeniniz Var!**
 
-🤚 **Eşya Atma (Q):** Q tuşu ile seçili eşyadan bir adet, baktığınız yöne fırlatın.
+🎭 **Gerçek 3D Modeller:** Yaratıklar ve oyuncu artık 2D düzlemler değil; kafa, gövde, kol ve bacaklardan oluşan **gerçek kutu-modeller**. Yürürken bacaklar sallanıyor, Taint dönüyor, Snare çenesini size çeviriyor!
 
-💀 **Ölümde Eşya Düşürme:** Öldüğünüzde eşyalarınız öldüğünüz yerde kalıyor — geri dönüp toplayın! Uzaktayken kaybolmuyorlar.
+👀 **1. Şahıs Beden (varsayılan):** Aşağı bakınca artık kendi **gövdenizi, kollarınızı, bacaklarınızı ve ayaklarınızı** görüyorsunuz. Sade görünüm isterseniz **F1** ile bedeni gizleyin.
 
-💡 **Işık Taşı Tarifi:** Çubuk + Halat + Kömür → Işık Taşı.
+🎥 **3. Şahıs Kamera:** **F5**'e basın, kamera arkanıza geçsin ve karakterinizi tepeden izleyin — duvara girmeden!
 
-🎨 **Yaratıcılık Modu:** Bloklar artık tükenmiyor (sınırsız) ve yaratıcılık dünyasına girince envanter geniş bir blok paletiyle doluyor.
+✊ **Aksiyon Animasyonları:** Blok kırarken, saldırırken ve blok koyarken **kolunuz savruluyor**. Kafanızı çevirince gövdeniz bir yere kadar yerinde kalıp omuzlarınızı gösteriyor, sonra dönüyor — tam istediğiniz gibi.
 
 ---
 
-Keyifli oyunlar! Hataları bildirmeye devam edin, hepsini tek tek avlıyoruz 🎮❤️
+Keyifli oyunlar! 🎮❤️ Yeni yaratıkları avlamayı (ya da onlardan kaçmayı 😈) deneyin, geri bildirimlerinizi bekliyoruz!

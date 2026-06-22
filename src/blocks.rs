@@ -140,6 +140,9 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     // --- Dünya tabanı: kırılması imkansız katman kayası ---
     b[53] = uniform("Lonsdaleit", 83, 999999.0, false);
 
+    // --- Varlık (v0.2.0): Cursed Taint'in kirlettiği karanlık blok ---
+    b[54] = uniform("Lanetli Toprak", 20, 1.0, false);
+
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
     while wl <= 106 {

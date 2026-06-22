@@ -7,6 +7,8 @@ pub mod inventory;
 pub mod player;
 pub mod physics;
 pub mod blocks;
+pub mod entities;
+pub mod models;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

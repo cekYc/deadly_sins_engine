@@ -36,8 +36,18 @@ use crate::inventory::{Inventory, ItemStack};
 
 use crate::player::PlayerState;
 use crate::physics::{CollapseGroup, DroppedItem};
+use crate::entities::{Entity, EntityType, EntityHit};
 
 use crate::blocks::{get_block_hardness, get_tool_speed_multiplier};
+
+/// Kamera/oyuncu görünüm modu (F5 ile döner) — v0.3.0.
+#[derive(Clone, Copy, PartialEq)]
+pub enum CameraMode {
+    FirstPerson,     // sadece göz (oyuncu modeli çizilmez)
+    FirstPersonBody, // gövde çizilir, kafa gizli (omuz/kol/bacak görünür)
+    ThirdPerson,     // kamera geriye çekilir, tam model görünür
+}
+
 pub struct VoxelEngineApp {
     window: Option<Window>,
     entry: Option<ash::Entry>,
@@ -69,6 +79,22 @@ pub struct VoxelEngineApp {
     collapse_index_buffer: Option<vk::Buffer>,
     collapse_index_buffer_memory: Option<vk::DeviceMemory>,
     collapse_index_count: u32,
+
+    // Model (kutu-yaratık / oyuncu) render — v0.3.0 "3D Modeller"
+    model_pipeline: Option<vk::Pipeline>,
+    model_skin_image: Option<vk::Image>,
+    model_skin_image_memory: Option<vk::DeviceMemory>,
+    model_skin_image_view: Option<vk::ImageView>,
+    model_skin_sampler: Option<vk::Sampler>,
+    model_vertex_buffer: Option<vk::Buffer>,
+    model_vertex_buffer_memory: Option<vk::DeviceMemory>,
+    model_index_buffer: Option<vk::Buffer>,
+    model_index_buffer_memory: Option<vk::DeviceMemory>,
+    model_index_count: u32,
+    camera_mode: CameraMode,
+    player_move_phase: f32, // oyuncu yürüyüş animasyon fazı
+    body_yaw: f32,          // gövde yönü — bakış yaw'ını sınırlı takip eder (MC tarzı)
+    arm_swing: f32,         // kol vuruş animasyonu (kır/atak/koy ile 1.0'a set, söner)
 
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: Option<vk::CommandPool>,
@@ -137,6 +163,8 @@ pub struct VoxelEngineApp {
     current_chunk: (i32, i32, i32),
     mesh_cache: HashMap<(i32, i32, i32), ChunkMesh>,
     player_velocity: Vector3<f32>,
+    // Varlık geri itmesi (input ezmesin diye player_velocity'den ayrı; her tick sönümlenir)
+    knockback_velocity: Vector3<f32>,
     is_grounded: bool,
     chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u32; 4096])>>,
     chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u32; 4096])>>,
@@ -190,6 +218,12 @@ pub struct VoxelEngineApp {
 
     // Yere düşen toplanabilir eşyalar
     dropped_items: Vec<DroppedItem>,
+
+    // Varlıklar (Entities, v0.2.0)
+    entities: Vec<Entity>,
+    next_entity_id: u32,
+    entity_spawn_timer: f32,
+    cleanse_timer: f32, // Işık Taşı çevresindeki kirliliği arındırma sayacı
 }
 
 impl Default for VoxelEngineApp {
@@ -223,6 +257,21 @@ impl Default for VoxelEngineApp {
             collapse_index_buffer: None,
             collapse_index_buffer_memory: None,
             collapse_index_count: 0,
+
+            model_pipeline: None,
+            model_skin_image: None,
+            model_skin_image_memory: None,
+            model_skin_image_view: None,
+            model_skin_sampler: None,
+            model_vertex_buffer: None,
+            model_vertex_buffer_memory: None,
+            model_index_buffer: None,
+            model_index_buffer_memory: None,
+            model_index_count: 0,
+            camera_mode: CameraMode::FirstPersonBody, // varsayılan: gövde görünür
+            player_move_phase: 0.0,
+            body_yaw: 0.0,
+            arm_swing: 0.0,
 
             framebuffers: Vec::new(),
             command_pool: None,
@@ -296,6 +345,7 @@ impl Default for VoxelEngineApp {
             current_chunk: (0, 0, 0),
             mesh_cache: HashMap::new(),
             player_velocity: Vector3::new(0.0, 0.0, 0.0),
+            knockback_velocity: Vector3::new(0.0, 0.0, 0.0),
             is_grounded: false,
             chunk_receiver: None,
             chunk_sender: None,
@@ -336,6 +386,11 @@ impl Default for VoxelEngineApp {
             chest_anim_opening: false,
 
             dropped_items: Vec::new(),
+
+            entities: Vec::new(),
+            next_entity_id: 1,
+            entity_spawn_timer: 6.0,
+            cleanse_timer: 1.5,
         }
     }
 }
@@ -379,6 +434,10 @@ impl VoxelEngineApp {
         self.mesh_cache.clear();
         self.dropped_items.clear();
         self.collapses.clear();
+        // Varlıkları sıfırla (yeni dünya/seed'de eski varlıklar taşınmasın)
+        self.entities.clear();
+        self.next_entity_id = 1;
+        self.entity_spawn_timer = 6.0;
         self.chunk_allocations.clear();
         if let Some(va) = &mut self.vertex_allocator { va.reset(); }
         if let Some(ia) = &mut self.index_allocator { ia.reset(); }
@@ -1458,6 +1517,582 @@ impl VoxelEngineApp {
         (verts, indices)
     }
 
+    // ========================================================================
+    //  VARLIK (ENTITY) SİSTEMİ — v0.2.0 "Entities"
+    // ========================================================================
+
+    /// Her kare çağrılır: doğurma + tüm varlıkların durum makinesini ilerletir
+    /// ve oyuncuya uygulanan etkileri (hasar / geri itme) toplayıp uygular.
+    fn update_entities(&mut self, dt: f32) {
+        // --- Doğurma (spawn) ---
+        self.entity_spawn_timer -= dt;
+        if self.entity_spawn_timer <= 0.0 {
+            self.entity_spawn_timer = 5.0;
+            self.try_spawn_entity();
+        }
+
+        // --- Arındırma: Işık Taşı çevresindeki kirliliği yavaşça geri al ---
+        self.cleanse_timer -= dt;
+        if self.cleanse_timer <= 0.0 {
+            self.cleanse_timer = 1.5;
+            self.cleanse_corruption();
+        }
+
+        let player = match self.camera_pos {
+            Some(p) => [p.x, p.y, p.z],
+            None => return,
+        };
+
+        // Oyuncunun ayakları su içinde mi? (Abyssal Snare çekimi için)
+        let player_in_water = {
+            let fx = player[0].floor() as i32;
+            let fy = player[1].floor() as i32;
+            let fz = (player[2] - 1.6).floor() as i32; // ayak hizası
+            let b = self.get_block_global(fx, fy, fz);
+            b == 6 || (b >= 100 && b <= 106)
+        };
+
+        // entities'i geçici olarak dışarı alıyoruz: is_solid kapanışı self'i ödünç
+        // alırken varlıkları aynı anda &mut gezebilmek için (borrow checker).
+        let mut ents = std::mem::take(&mut self.entities);
+        let mut hits: Vec<EntityHit> = Vec::new();
+        let mut corrupt_at: Vec<(i32, i32, i32)> = Vec::new();
+
+        for e in ents.iter_mut() {
+            // Oyuncu çarpışmasıyla aynı geçilebilirlik kuralı: hava/su/bitki/eşya geçilir.
+            let is_solid = |bx: i32, by: i32, bz: i32| -> bool {
+                let b = self.get_block_global(bx, by, bz);
+                let water = b == 6 || (b >= 100 && b <= 106);
+                let plant = b >= 26 && b <= 32;
+                let item = (b >= 42 && b <= 52) || b == 113 || b == 114;
+                b != 0 && !water && !plant && !item
+            };
+            if let Some(hit) = e.update(dt, player, player_in_water, &is_solid) {
+                hits.push(hit);
+            }
+            if e.wants_corrupt {
+                e.wants_corrupt = false;
+                corrupt_at.push((e.x.floor() as i32, e.y.floor() as i32, e.z.floor() as i32));
+            }
+        }
+
+        // Ölen Cursed Taint'ler için ganimet konumlarını topla (retain'den önce)
+        let mut loot_at: Vec<(i32, i32, i32)> = Vec::new();
+        for e in ents.iter() {
+            if e.is_dead() && e.entity_type == EntityType::CursedTaint {
+                loot_at.push((e.x.floor() as i32, e.y.floor() as i32, e.z.floor() as i32));
+            }
+        }
+
+        // Ölüleri VE oyuncudan çok uzaklaşanları çıkar (cap dolup spawn kurumasın;
+        // uzakta kaybolan/çukura düşen varlıklar slot işgal etmesin).
+        let despawn_r2 = 72.0_f32 * 72.0;
+        ents.retain(|e| {
+            if e.is_dead() { return false; }
+            let dx = e.x - player[0];
+            let dy = e.y - player[1];
+            let dz = e.z - player[2];
+            dx * dx + dy * dy + dz * dz <= despawn_r2
+        });
+        self.entities = ents;
+
+        // --- Etkileri oyuncuya uygula ---
+        for hit in hits {
+            if hit.damage > 0.0 && self.game_mode != GameMode::Creative {
+                self.player_state.take_damage(hit.damage);
+            }
+            // Yatay itme input tarafından ezilmesin diye knockback_velocity'ye gider.
+            self.knockback_velocity.x += hit.knockback[0];
+            self.knockback_velocity.y += hit.knockback[1];
+            let kz = hit.knockback[2];
+            if kz < 0.0 {
+                // Aşağı çekim (Snare): nazik sabit batış hızı; asla slam yok → ölümcül değil.
+                // Sadece oyuncunun yukarı çıkışını keser, kalanı oksijen mekaniğine bırakır.
+                if self.player_velocity.z > kz {
+                    self.player_velocity.z = kz;
+                }
+            } else {
+                self.player_velocity.z += kz; // yukarı pop (Echo)
+            }
+        }
+
+        // --- Cursed Taint: çevreyi kirlet (dünya yazımı + remesh) ---
+        for (cx, cy, cz) in corrupt_at {
+            self.corrupt_around(cx, cy, cz, 3);
+        }
+
+        // --- Cursed Taint ölünce değerli ganimet düşür (v0.1.9 item entity) ---
+        for (cx, cy, cz) in loot_at {
+            self.spawn_drop(cx, cy, cz, 9, 2); // Işık Taşı ×2
+        }
+    }
+
+    /// Karada, oyuncudan belirli uzaklıkta rastgele bir noktada bir Echo doğurur.
+    /// Yüklü olmayan chunk'larda tüm bloklar 0 döndüğü için zemin bulunamaz → doğmaz.
+    /// Ortama göre uygun bir varlık doğurur: derin suda Abyssal Snare, karada
+    /// çoğunlukla Echo (ara sıra Cursed Taint). Yüklü olmayan chunk'larda tüm
+    /// bloklar 0 döndüğü için zemin bulunamaz → doğmaz.
+    fn try_spawn_entity(&mut self) {
+        if self.entities.len() >= 12 { return; } // küresel üst sınır
+
+        // Taint sayısını sınırla: gezindikleri için fazlası tüm dünyayı kirletir
+        let taint_count = self.entities.iter()
+            .filter(|e| e.entity_type == EntityType::CursedTaint)
+            .count();
+
+        let p = match self.camera_pos {
+            Some(p) => p,
+            None => return,
+        };
+
+        // Zaman tabanlı basit xorshift tohumu (rand bağımlılığı yok)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let mut seed = (nanos ^ self.next_entity_id.wrapping_mul(2654435761)) | 1;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / 16_777_216.0
+        };
+
+        // 4 deneme: oyuncudan 14..30 birim uzakta uygun bir nokta ara
+        for _ in 0..4 {
+            let ang = rnd() * std::f32::consts::TAU;
+            let dist = 14.0 + rnd() * 16.0;
+            let wx = (p.x + ang.cos() * dist).floor() as i32;
+            let wy = (p.y + ang.sin() * dist).floor() as i32;
+
+            let top = (p.z + 8.0) as i32;
+            let bottom = (p.z - 28.0) as i32;
+
+            // Tepeden ilk "yüzey" bloğunu bul (bitki/eşya atlanır)
+            let mut surf_z = None;
+            for z in (bottom..=top).rev() {
+                let b = self.get_block_global(wx, wy, z);
+                if b == 0 { continue; }
+                let plant = b >= 26 && b <= 32;
+                let item = (b >= 42 && b <= 52) || b == 113 || b == 114;
+                if plant || item { continue; }
+                surf_z = Some(z);
+                break;
+            }
+            let sz = match surf_z { Some(z) => z, None => continue };
+            let sb = self.get_block_global(wx, wy, sz);
+            let surf_water = sb == 6 || (sb >= 100 && sb <= 106);
+
+            if surf_water {
+                // Derin su mu? Yüzeyden aşağı inip su tabanını ve derinliği bul.
+                let mut depth = 0;
+                let mut floor_z = None;
+                let mut z = sz;
+                while z > bottom {
+                    let bb = self.get_block_global(wx, wy, z);
+                    let w = bb == 6 || (bb >= 100 && bb <= 106);
+                    if w {
+                        depth += 1;
+                        z -= 1;
+                    } else if bb != 0 {
+                        floor_z = Some(z);
+                        break;
+                    } else {
+                        break; // su altında hava cebi → geçersiz
+                    }
+                }
+                if let (Some(fz), true) = (floor_z, depth >= 3) {
+                    let id = self.next_entity_id;
+                    self.next_entity_id += 1;
+                    self.entities.push(Entity::new(
+                        id, EntityType::AbyssalSnare,
+                        wx as f32 + 0.5, wy as f32 + 0.5, (fz + 1) as f32,
+                    ));
+                    return;
+                }
+            } else {
+                // Kara: yüzeyin üstünde 2 blok hava olmalı
+                let above1 = self.get_block_global(wx, wy, sz + 1);
+                let above2 = self.get_block_global(wx, wy, sz + 2);
+                if above1 == 0 && above2 == 0 {
+                    let id = self.next_entity_id;
+                    self.next_entity_id += 1;
+                    if rnd() < 0.18 && taint_count < 2 {
+                        // Cursed Taint: zeminin ~3 blok üstünde havada süzülür
+                        self.entities.push(Entity::new(
+                            id, EntityType::CursedTaint,
+                            wx as f32 + 0.5, wy as f32 + 0.5, (sz + 3) as f32,
+                        ));
+                    } else {
+                        self.entities.push(Entity::new(
+                            id, EntityType::Echo,
+                            wx as f32 + 0.5, wy as f32 + 0.5, (sz + 1) as f32,
+                        ));
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Cursed Taint çevresindeki çim/toprak bloklarını kirletir (id 54). Taint havada
+    /// süzüldüğü için önce altındaki zemini bulur, küreyi orada merkezler.
+    fn corrupt_around(&mut self, cx: i32, cy: i32, cz_top: i32, r: i32) {
+        const CORRUPT_ID: u32 = 54;
+
+        // Altındaki ilk katı bloğu (zemin yüzeyi) bul
+        let mut gz = cz_top;
+        let mut found = false;
+        for _ in 0..10 {
+            let b = self.get_block_global(cx, cy, gz);
+            let water = b == 6 || (b >= 100 && b <= 106);
+            if b != 0 && !water { found = true; break; }
+            gz -= 1;
+        }
+        if !found { return; }
+
+        let r2 = r * r;
+        for dz in -r..=r {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy + dz * dz > r2 { continue; }
+                    let (x, y, z) = (cx + dx, cy + dy, gz + dz);
+                    let b = self.get_block_global(x, y, z);
+                    // Doğal yüzey/zemin blokları: çim, taş, toprak, kum, çakıl, kil,
+                    // çamur, kireçtaşı, kar (cevher/su/buz/yapı/bitki dönüşmez)
+                    if matches!(b, 1 | 2 | 3 | 5 | 10 | 11 | 12 | 13 | 14) {
+                        self.set_block(x, y, z, CORRUPT_ID);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Işık Taşı (id 9) çevresindeki Lanetli Toprak'ı (54) yavaşça geri alır:
+    /// üstü açıksa çime, değilse toprağa döner. Lanete karşı "ışıkla arındırma".
+    /// Sadece oyuncuya yakın ışık kaynakları işlenir (performans).
+    fn cleanse_corruption(&mut self) {
+        if self.light_sources.is_empty() { return; }
+        let cam = self.camera_pos;
+        let sources: Vec<(i32, i32, i32)> = self.light_sources.iter().copied().collect();
+
+        let r: i32 = 4;
+        let r2 = r * r;
+        let mut budget = 48; // pass başına en fazla blok (performans kıskacı)
+
+        for (sx, sy, sz) in sources {
+            if budget == 0 { break; }
+            // Uzak ışık kaynaklarını atla
+            if let Some(cp) = cam {
+                let dx = sx as f32 - cp.x;
+                let dy = sy as f32 - cp.y;
+                let dz = sz as f32 - cp.z;
+                if dx * dx + dy * dy + dz * dz > 64.0 * 64.0 { continue; }
+            }
+            for dz in -r..=r {
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if budget == 0 { break; }
+                        if dx * dx + dy * dy + dz * dz > r2 { continue; }
+                        let (x, y, z) = (sx + dx, sy + dy, sz + dz);
+                        if self.get_block_global(x, y, z) == 54 {
+                            let above = self.get_block_global(x, y, z + 1);
+                            let new_id = if above == 0 { 1 } else { 3 }; // açıksa çim, değilse toprak
+                            self.set_block(x, y, z, new_id);
+                            budget -= 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Oyuncu sol tıkladığında bakış konisindeki yakın bir varlığa vurur.
+    fn try_attack_entity(&mut self) {
+        let (cam_pos, cam_front) = match (self.camera_pos, self.camera_front) {
+            (Some(p), Some(f)) => (p, f),
+            _ => return,
+        };
+        let fl = (cam_front.x * cam_front.x + cam_front.y * cam_front.y + cam_front.z * cam_front.z)
+            .sqrt()
+            .max(1e-6);
+
+        let dmg = match self.inventory.get_selected_block_id() {
+            47 => 6.0,        // Çakmak Taşı Kılıcı
+            113 | 114 => 3.0, // Balta / Kazma
+            _ => 2.0,         // Çıplak el
+        };
+
+        let reach = 4.5;
+        let mut best: Option<(usize, f32)> = None;
+        for (i, e) in self.entities.iter().enumerate() {
+            let dx = e.x - cam_pos.x;
+            let dy = e.y - cam_pos.y;
+            let dz = (e.z + 0.5) - cam_pos.z;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist > reach || dist < 1e-4 { continue; }
+            let dot = (dx * cam_front.x + dy * cam_front.y + dz * cam_front.z) / (dist * fl);
+            if dot < 0.9 { continue; } // ~25° bakış konisi
+            if best.map_or(true, |(_, bd)| dist < bd) {
+                best = Some((i, dist));
+            }
+        }
+
+        if let Some((i, _)) = best {
+            let e = &mut self.entities[i];
+            e.health -= dmg;
+            e.on_damage();
+            if let Some(audio) = &self.audio_engine {
+                audio.play_sound("sounds/break.ogg");
+            }
+        }
+    }
+
+    /// Model-pipeline varlıklarının (Echo/Snare/Taint) mesh'ini üretir. Skin'li kutu
+    /// modeller; model dinamik buffer'ına yüklenir.
+    fn build_entity_models_mesh(&self) -> (Vec<Vertex>, Vec<u32>) {
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        for e in &self.entities {
+            match e.entity_type {
+                EntityType::Echo => {
+                    let speed = (e.vx * e.vx + e.vy * e.vy).sqrt();
+                    // Bakış yönü: hareket yönü (durunca 0)
+                    let yaw = if speed > 0.1 { e.vy.atan2(e.vx) } else { 0.0 };
+                    // Salınım genliği hıza göre (dash → daha geniş bacak salınımı)
+                    let amp = (speed * 0.09).clamp(0.0, 0.6);
+                    // Adım sektirme (hafif yukarı-aşağı)
+                    let bob = (e.move_phase * 2.0).sin().abs() * 0.035 * (amp / 0.6);
+                    let pos = [e.x, e.y, e.z + bob];
+
+                    let fx = e.x.floor() as i32;
+                    let fy = e.y.floor() as i32;
+                    let fz = (e.z + 0.6).floor() as i32;
+                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
+                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let light = sun + torch * 16.0;
+                    Self::push_model(
+                        &crate::models::ECHO_MODEL,
+                        pos,
+                        yaw,
+                        e.move_phase,
+                        amp,
+                        0.0,
+                        light,
+                        false,
+                        &mut verts,
+                        &mut indices,
+                    );
+                }
+                EntityType::AbyssalSnare => {
+                    // Statik ama çenesini oyuncuya çevirir (tehditkâr)
+                    let yaw = if let Some(p) = self.camera_pos {
+                        (p.y - e.y).atan2(p.x - e.x)
+                    } else {
+                        0.0
+                    };
+                    let fx = e.x.floor() as i32;
+                    let fy = e.y.floor() as i32;
+                    let fz = (e.z + 0.2).floor() as i32;
+                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(4.0);
+                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let light = sun + torch * 16.0;
+                    Self::push_model(
+                        &crate::models::SNARE_MODEL,
+                        [e.x, e.y, e.z],
+                        yaw, 0.0, 0.0, 0.0, light, false,
+                        &mut verts, &mut indices,
+                    );
+                }
+                EntityType::CursedTaint => {
+                    let yaw = e.anim * 0.6; // yavaş dönüş
+                    let bob = (e.anim * 2.0).sin() * 0.12;
+                    let fx = e.x.floor() as i32;
+                    let fy = e.y.floor() as i32;
+                    let fz = (e.z + 0.6).floor() as i32;
+                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(8.0);
+                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let light = sun + torch * 16.0;
+                    Self::push_model(
+                        &crate::models::TAINT_MODEL,
+                        [e.x, e.y, e.z + bob],
+                        yaw, 0.0, 0.0, 0.0, light, false,
+                        &mut verts, &mut indices,
+                    );
+                }
+            }
+        }
+        (verts, indices)
+    }
+
+    /// Gövde yaw'ını her karede günceller: hareket/aksiyonda bakışa/harekete döner,
+    /// boşta sabit kalır (dönünce omuz görünür); ama her zaman canlı bakıştan en fazla
+    /// `max` sapacak şekilde SERT kelepçelenir → 180° sarması (flick) ve tick titremesi olmaz.
+    fn update_body_yaw(&mut self, dt: f32) {
+        use std::f32::consts::{PI, TAU};
+        let look = self.yaw.to_radians();
+        let acting = self.is_left_clicking || self.arm_swing > 0.0;
+        let speed = (self.player_velocity.x * self.player_velocity.x
+            + self.player_velocity.y * self.player_velocity.y)
+            .sqrt();
+        if acting {
+            let mut a = look - self.body_yaw;
+            while a > PI { a -= TAU; }
+            while a < -PI { a += TAU; }
+            self.body_yaw += a * (dt * 14.0).min(1.0);
+        } else if speed > 1.0 {
+            let mv = self.player_velocity.y.atan2(self.player_velocity.x);
+            let mut a = mv - self.body_yaw;
+            while a > PI { a -= TAU; }
+            while a < -PI { a += TAU; }
+            self.body_yaw += a * (dt * 10.0).min(1.0);
+        }
+        // Boşta aktif çekim yok (gövde sabit → dönünce omuz görünür).
+        // SERT kelepçe: gövde canlı bakıştan en fazla `max` sapabilir.
+        let mut d = look - self.body_yaw;
+        while d > PI { d -= TAU; }
+        while d < -PI { d += TAU; }
+        let max = 1.0_f32; // ~57° — omuzları görmeye yeter, ama asla 180°'ye varmaz
+        if d > max { self.body_yaw = look - max; }
+        else if d < -max { self.body_yaw = look + max; }
+    }
+
+    /// Oyuncu kutu-modelini (kamera moduna göre) model mesh'ine ekler.
+    fn append_player_model(
+        &self,
+        eye: cgmath::Point3<f32>,
+        hide_head: bool,
+        verts: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        // body_yaw zaten update_body_yaw'da her kare güncellenip kelepçeleniyor.
+        let yaw = self.body_yaw;
+        // 1. şahıs gövde: kamerayı gövdenin önüne al ki aşağı bakınca üst gövde
+        // suratı kaplamasın, ön gövde → bacak → ayak görünsün. (tunable: 0.3)
+        let back = if hide_head { 0.3 } else { 0.0 };
+        let (s, c) = yaw.sin_cos();
+        let foot = [
+            eye.x - c * back,
+            eye.y - s * back,
+            eye.z - crate::models::PLAYER_EYE_HEIGHT,
+        ];
+        let speed = (self.player_velocity.x * self.player_velocity.x
+            + self.player_velocity.y * self.player_velocity.y)
+            .sqrt();
+        let amp = (speed * 0.13).clamp(0.0, 0.7);
+        let fx = foot[0].floor() as i32;
+        let fy = foot[1].floor() as i32;
+        let fz = (foot[2] + 1.0) as i32;
+        let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
+        let torch = self.get_torchlight(fx, fy, fz) as f32;
+        let light = sun + torch * 16.0;
+        Self::push_model(
+            &crate::models::PLAYER_MODEL,
+            foot,
+            yaw,
+            self.player_move_phase,
+            amp,
+            self.arm_swing,
+            light,
+            hide_head,
+            verts,
+            indices,
+        );
+    }
+
+    /// 3. şahıs kamerası için göz noktasından geriye güvenli mesafe (duvara girmesin).
+    fn third_person_dist(&self, eye: cgmath::Point3<f32>, front: Vector3<f32>) -> f32 {
+        let max_d = 3.5_f32;
+        let steps = 28;
+        for i in 1..=steps {
+            let d = max_d * i as f32 / steps as f32;
+            let x = (eye.x - front.x * d).floor() as i32;
+            let y = (eye.y - front.y * d).floor() as i32;
+            let z = (eye.z - front.z * d).floor() as i32;
+            let b = self.get_block_global(x, y, z);
+            let solid = b != 0 && b != 6 && !(b >= 100 && b <= 106) && !(b >= 26 && b <= 32);
+            if solid {
+                return (d - 0.25).max(0.0);
+            }
+        }
+        max_d
+    }
+
+    /// Bir ModelDef'i verilen dünya konumunda, yaw açısıyla (Z ekseni) döndürüp
+    /// yüz-başı UV ile verts/indices'e yazar. Çift taraflı (sarma yönü serbest).
+    fn push_model(
+        model: &crate::models::ModelDef,
+        pos: [f32; 3],
+        yaw: f32,
+        phase: f32,
+        amp: f32,
+        arm_swing: f32,
+        light: f32,
+        skip_head: bool,
+        verts: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        use crate::models::BodyPart;
+        // Yüz başına 4 köşe (kutunun köşe bit indeksleri: bit0=x, bit1=y, bit2=z)
+        const FACE_CORNERS: [[usize; 4]; 6] = [
+            [1, 5, 7, 3], // +X
+            [0, 2, 6, 4], // -X
+            [2, 3, 7, 6], // +Y
+            [0, 4, 5, 1], // -Y
+            [4, 6, 7, 5], // +Z (üst)
+            [0, 1, 3, 2], // -Z (alt)
+        ];
+        let (s_yaw, c_yaw) = yaw.sin_cos();
+        let swing = phase.sin() * amp;
+        for part in &model.parts {
+            if skip_head && part.part == BodyPart::Head {
+                continue; // 1. şahıs gövde: kafa kamerayı kapatmasın
+            }
+            let o = part.offset;
+            let sz = part.size;
+            // Parça salınım açısı (bacak/kol zıt fazda)
+            let mut angle = match part.part {
+                BodyPart::LegL | BodyPart::ArmR => swing,
+                BodyPart::LegR | BodyPart::ArmL => -swing,
+                _ => 0.0,
+            };
+            // Sağ kol (ana el): kır/atak/koy vuruş chop'u (öne savrulur, geri döner)
+            if part.part == BodyPart::ArmR && arm_swing > 0.0 {
+                angle -= (arm_swing * std::f32::consts::PI).sin() * 1.5;
+            }
+            let (s_sw, c_sw) = angle.sin_cos();
+            let pv = part.pivot;
+            // 8 köşeyi dünya-uzayına dönüştür: önce parça salınımı (pivot etrafında Y ekseni,
+            // X-Z düzlemi), sonra yaw (Z ekseni), sonra konum.
+            let mut corners = [[0.0f32; 3]; 8];
+            for i in 0..8 {
+                let lx0 = o[0] + if i & 1 != 0 { sz[0] } else { 0.0 };
+                let ly = o[1] + if i & 2 != 0 { sz[1] } else { 0.0 };
+                let lz0 = o[2] + if i & 4 != 0 { sz[2] } else { 0.0 };
+                // Salınım: pivot etrafında X-Z düzleminde döndür
+                let dx = lx0 - pv[0];
+                let dz = lz0 - pv[2];
+                let lx = pv[0] + dx * c_sw + dz * s_sw;
+                let lz = pv[2] - dx * s_sw + dz * c_sw;
+                // Yaw: Z ekseni
+                let rx = lx * c_yaw - ly * s_yaw;
+                let ry = lx * s_yaw + ly * c_yaw;
+                corners[i] = [pos[0] + rx, pos[1] + ry, pos[2] + lz];
+            }
+            for f in 0..6 {
+                let uv = part.faces[f]; // [u0,v0,u1,v1]
+                let c = FACE_CORNERS[f];
+                let s = verts.len() as u32;
+                verts.push(Vertex { pos: corners[c[0]], tex_coord: [uv[0], uv[3]], light });
+                verts.push(Vertex { pos: corners[c[1]], tex_coord: [uv[2], uv[3]], light });
+                verts.push(Vertex { pos: corners[c[2]], tex_coord: [uv[2], uv[1]], light });
+                verts.push(Vertex { pos: corners[c[3]], tex_coord: [uv[0], uv[1]], light });
+                indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
+                indices.extend_from_slice(&[s, s + 3, s + 2, s + 2, s + 1, s]); // çift taraflı
+            }
+        }
+    }
+
     pub fn evaluate_and_propagate_support(&mut self, start_x: i32, start_y: i32, start_z: i32) {
         let block_id = self.get_block_at(start_x, start_y, start_z);
         if block_id == 0 || block_id == 6 || block_id == 8 { return; }
@@ -2149,6 +2784,33 @@ impl VoxelEngineApp {
         self.player_velocity.x = input_dir.x * current_speed;
         self.player_velocity.y = input_dir.y * current_speed;
 
+        // Varlık geri itmesi: input hızın üstüne eklenir (yoksa her tick eziliyordu),
+        // sonra hızla sönümlenir → kısa ama hissedilir bir savrulma.
+        self.player_velocity.x += self.knockback_velocity.x;
+        self.player_velocity.y += self.knockback_velocity.y;
+        let kb_decay = (1.0 - delta_time * 8.0).max(0.0);
+        self.knockback_velocity.x *= kb_decay;
+        self.knockback_velocity.y *= kb_decay;
+        if self.knockback_velocity.x.abs() < 0.05 { self.knockback_velocity.x = 0.0; }
+        if self.knockback_velocity.y.abs() < 0.05 { self.knockback_velocity.y = 0.0; }
+
+        // Oyuncu yürüyüş animasyon fazı (3. şahıs / 1. şahıs gövde modelleri için)
+        let pspeed = (self.player_velocity.x * self.player_velocity.x
+            + self.player_velocity.y * self.player_velocity.y).sqrt();
+        self.player_move_phase += pspeed * delta_time * 1.8;
+
+        // Not: gövde yaw'ı (body_yaw) artık her RENDER karesinde güncelleniyor
+        // (update_body_yaw) — fizik tick'i yerine, böylece hem titreme hem 180° flick olmaz.
+
+        // Kol vuruş animasyonu: söner; sol tık basılıyken sürekli yeniden tetiklenir (madencilik/atak)
+        if self.arm_swing > 0.0 {
+            self.arm_swing -= delta_time * 3.2;
+            if self.arm_swing < 0.0 { self.arm_swing = 0.0; }
+        }
+        if self.is_left_clicking && self.arm_swing <= 0.0 {
+            self.arm_swing = 1.0;
+        }
+
         // 3. Su ve Yerçekimi Uygulama
         let p_cx = (cam_pos.x / 16.0).floor() as i32;
         let p_cy = (cam_pos.y / 16.0).floor() as i32;
@@ -2765,7 +3427,7 @@ impl ApplicationHandler for VoxelEngineApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha bugfix_v0.1.10")
+                .with_title("Project M - Alpha v0.2")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -3157,7 +3819,14 @@ impl ApplicationHandler for VoxelEngineApp {
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT);
 
-            let bindings = [ubo_layout_binding, sampler_layout_binding, font_sampler_layout_binding];
+            // MODEL SKIN Doku Okuyucusu (Binding 3) — v0.3.0
+            let model_sampler_layout_binding = vk::DescriptorSetLayoutBinding::default()
+                .binding(3)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT);
+
+            let bindings = [ubo_layout_binding, sampler_layout_binding, font_sampler_layout_binding, model_sampler_layout_binding];
             let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
 
             let descriptor_set_layout = unsafe {
@@ -3297,6 +3966,47 @@ impl ApplicationHandler for VoxelEngineApp {
                     .expect("Opaque Pipeline oluşturulamadı!")
             };
             let opaque_pipeline = graphics_pipelines[0];
+
+            // === MODEL PIPELINE (kutu-yaratık / oyuncu) — v0.3.0 ===
+            // Opaque ile aynı durum (BACK cull, CCW, derinlik test+yaz); fark sadece shader'lar
+            // (skin'i binding 3'ten standart UV ile örnekler).
+            let model_vert_code = include_bytes!("shaders/model_vert.spv");
+            let model_frag_code = include_bytes!("shaders/model_frag.spv");
+            let model_vert_module = create_shader_module(&device, model_vert_code);
+            let model_frag_module = create_shader_module(&device, model_frag_code);
+            let model_shader_stages = [
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::VERTEX)
+                    .module(model_vert_module)
+                    .name(&main_function_name),
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::FRAGMENT)
+                    .module(model_frag_module)
+                    .name(&main_function_name),
+            ];
+            let model_pipeline_info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&model_shader_stages)
+                .vertex_input_state(&vertex_input_info)
+                .input_assembly_state(&input_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&rasterizer)
+                .multisample_state(&multisampling)
+                .color_blend_state(&color_blending)
+                .depth_stencil_state(&depth_stencil)
+                .dynamic_state(&dynamic_state_info)
+                .layout(pipeline_layout)
+                .render_pass(render_pass)
+                .subpass(0);
+            let model_pipelines = unsafe {
+                device
+                    .create_graphics_pipelines(vk::PipelineCache::null(), &[model_pipeline_info], None)
+                    .expect("Model Pipeline oluşturulamadı!")
+            };
+            let model_pipeline = model_pipelines[0];
+            unsafe {
+                device.destroy_shader_module(model_vert_module, None);
+                device.destroy_shader_module(model_frag_module, None);
+            }
 
             let mut transparent_blending = color_blend_attachment;
             transparent_blending.blend_enable = vk::TRUE;
@@ -3640,6 +4350,26 @@ impl ApplicationHandler for VoxelEngineApp {
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
 
+            // === MODEL (kutu-yaratık / oyuncu) DİNAMİK MESH BUFFER'LARI — v0.3.0 ===
+            let max_model_verts: u64 = 32_768;
+            let max_model_indices: u64 = 49_152;
+            let (model_vertex_buffer, model_vertex_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                max_model_verts * std::mem::size_of::<Vertex>() as u64,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+            let (model_index_buffer, model_index_buffer_memory) = create_buffer(
+                &instance,
+                &device,
+                chosen_device,
+                max_model_indices * std::mem::size_of::<u32>() as u64,
+                vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+
             // === TEXTURE ATLAS YÜKLEME ===VE VRAM'E KOPYALAMA ===
 
             // 1. Resmi Diskten Okuma (CPU)
@@ -3791,6 +4521,44 @@ impl ApplicationHandler for VoxelEngineApp {
             // Font için linear interpolation iyi olabilir ama pixel art için nearest kullanıyoruz
             let font_sampler_l = unsafe { device.create_sampler(&sampler_info, None).unwrap() };
 
+            // === MODEL SKIN DOKUSU YÜKLEME (binding 3) — v0.3.0 ===
+            // Tüm yaratık modelleri tek bir atlasta (models.png); her model yüz-başı
+            // UV ile kendi bölgesini örnekler. Oyuncu skin'i adım 5'te eklenecek.
+            let skin_image_bytes = include_bytes!("../textures/models.png");
+            let skin_image_object = image::load_from_memory(skin_image_bytes)
+                .expect("Skin dokusu okunamadı! models.png bozuk.")
+                .to_rgba8();
+            let (stex_width, stex_height) = skin_image_object.dimensions();
+            let simage_size = (stex_width * stex_height * 4) as u64;
+            let spixels = skin_image_object.into_raw();
+
+            let (sstaging_buffer, sstaging_buffer_memory) = create_buffer(
+                &instance, &device, chosen_device, simage_size,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+            unsafe {
+                let data_ptr = device.map_memory(sstaging_buffer_memory, 0, simage_size, vk::MemoryMapFlags::empty()).unwrap();
+                std::ptr::copy_nonoverlapping(spixels.as_ptr(), data_ptr.cast(), spixels.len());
+                device.unmap_memory(sstaging_buffer_memory);
+            }
+            let (skin_image_l, skin_image_memory_l) = create_image(
+                &instance, &device, chosen_device, stex_width, stex_height,
+                vk::Format::R8G8B8A8_SRGB, vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
+            );
+            transition_image_layout(&device, command_pool, graphics_queue, skin_image_l, vk::Format::R8G8B8A8_SRGB, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+            copy_buffer_to_image(&device, command_pool, graphics_queue, sstaging_buffer, skin_image_l, stex_width, stex_height);
+            transition_image_layout(&device, command_pool, graphics_queue, skin_image_l, vk::Format::R8G8B8A8_SRGB, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            unsafe {
+                device.destroy_buffer(sstaging_buffer, None);
+                device.free_memory(sstaging_buffer_memory, None);
+            }
+            let sview_info = vk::ImageViewCreateInfo::default()
+                .image(skin_image_l).view_type(vk::ImageViewType::TYPE_2D).format(vk::Format::R8G8B8A8_SRGB)
+                .subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
+            let skin_image_view_l = unsafe { device.create_image_view(&sview_info, None).unwrap() };
+            let skin_sampler_l = unsafe { device.create_sampler(&sampler_info, None).unwrap() };
+
             // === UNIFORM BUFFERS VE DESCRIPTORS OLUŞTURMA ===
             // Swapchain'de kaç tuval (Image) varsa o kadar UBO yaratıyoruz (Her kare için ayrı bellek)
             let swapchain_images_count = swapchain_image_views.len();
@@ -3834,11 +4602,10 @@ impl ApplicationHandler for VoxelEngineApp {
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(swapchain_images_count as u32),
-                // Her set'te 2 adet sampler var (block texture + font texture)
-                // Bu yüzden havuzda swapchain_images_count * 2 kadar yer lazım!
+                // Her set'te 3 adet sampler var (block + font + model skin)
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .descriptor_count(swapchain_images_count as u32 * 2),
+                    .descriptor_count(swapchain_images_count as u32 * 3),
             ];
 
             let pool_info = vk::DescriptorPoolCreateInfo::default()
@@ -3878,6 +4645,10 @@ impl ApplicationHandler for VoxelEngineApp {
             self.texture_image_memory = Some(texture_image_memory);
             self.texture_image_view = Some(texture_image_view);
             self.texture_sampler = Some(texture_sampler);
+            self.model_skin_image = Some(skin_image_l);
+            self.model_skin_image_memory = Some(skin_image_memory_l);
+            self.model_skin_image_view = Some(skin_image_view_l);
+            self.model_skin_sampler = Some(skin_sampler_l);
 
             // 2. SONRA GÜNCELLEME: Artık scope (kapsam) sorunu yok, her şeyi self üzerinden çekeceğiz!
             let swapchain_images_count = swapchain_image_views.len();
@@ -3903,6 +4674,12 @@ impl ApplicationHandler for VoxelEngineApp {
                     .image_view(self.font_image_view.unwrap())
                     .sampler(self.font_sampler.unwrap())];
 
+                // MODEL SKIN (binding 3)
+                let skin_image_infos = [vk::DescriptorImageInfo::default()
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .image_view(self.model_skin_image_view.unwrap())
+                    .sampler(self.model_skin_sampler.unwrap())];
+
                 let descriptor_writes = [
                     // UBO'yu Binding 0'a yaz
                     vk::WriteDescriptorSet::default()
@@ -3925,6 +4702,13 @@ impl ApplicationHandler for VoxelEngineApp {
                         .dst_array_element(0)
                         .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                         .image_info(&font_image_infos),
+                    // Model skin'i Binding 3'e yaz
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(descriptor_sets[i])
+                        .dst_binding(3)
+                        .dst_array_element(0)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(&skin_image_infos),
                 ];
 
                 unsafe {
@@ -4028,6 +4812,7 @@ impl ApplicationHandler for VoxelEngineApp {
             self.transparent_pipeline = Some(transparent_pipeline);
             self.ui_pipeline = Some(ui_pipeline);
             self.text_pipeline = Some(text_pipeline);
+            self.model_pipeline = Some(model_pipeline);
             self.swapchain_extent = Some(extent);
             self.image_available_semaphore = Some(image_available_semaphore);
             self.render_finished_semaphore = Some(render_finished_semaphore);
@@ -4039,6 +4824,10 @@ impl ApplicationHandler for VoxelEngineApp {
             self.collapse_vertex_buffer_memory = Some(collapse_vertex_buffer_memory);
             self.collapse_index_buffer = Some(collapse_index_buffer);
             self.collapse_index_buffer_memory = Some(collapse_index_buffer_memory);
+            self.model_vertex_buffer = Some(model_vertex_buffer);
+            self.model_vertex_buffer_memory = Some(model_vertex_buffer_memory);
+            self.model_index_buffer = Some(model_index_buffer);
+            self.model_index_buffer_memory = Some(model_index_buffer_memory);
 
             self.uniform_buffers = uniform_buffers;
             self.uniform_buffers_memory = uniform_buffers_memory;
@@ -4091,6 +4880,21 @@ impl ApplicationHandler for VoxelEngineApp {
                 if let PhysicalKey::Code(keycode) = kb_event.physical_key {
                     if kb_event.state.is_pressed() {
                         self.keys_down.insert(keycode);
+
+                        // F1: 1. şahışta gövdeyi aç/kapat
+                        if keycode == KeyCode::F1 && !kb_event.repeat && self.game_state == GameState::Playing {
+                            self.camera_mode = match self.camera_mode {
+                                CameraMode::FirstPersonBody => CameraMode::FirstPerson,
+                                _ => CameraMode::FirstPersonBody, // FirstPerson / ThirdPerson → gövdeli
+                            };
+                        }
+                        // F5: 3. şahıs aç/kapat
+                        if keycode == KeyCode::F5 && !kb_event.repeat && self.game_state == GameState::Playing {
+                            self.camera_mode = match self.camera_mode {
+                                CameraMode::ThirdPerson => CameraMode::FirstPersonBody,
+                                _ => CameraMode::ThirdPerson,
+                            };
+                        }
 
                         if keycode == KeyCode::Escape && !kb_event.repeat {
                             if self.inventory.is_open {
@@ -4412,9 +5216,18 @@ impl ApplicationHandler for VoxelEngineApp {
                         self.breaking_timer = 0.0;
                         self.has_broken_this_click = false;
                     }
+                    // Tıklama anında bakıştaki varlığa vur (sürekli değil, menü kapalıyken)
+                    if state.is_pressed()
+                        && self.game_state == GameState::Playing
+                        && !self.inventory.is_open
+                        && self.open_chest_pos.is_none()
+                    {
+                        self.try_attack_entity();
+                    }
                 }
                 
                 if state.is_pressed() && button == winit::event::MouseButton::Right && self.game_state == GameState::Playing {
+                    self.arm_swing = 1.0; // kol vuruş animasyonu (blok koyma/kullanma)
                     if let (Some(cam_pos), Some(cam_front)) = (self.camera_pos, self.camera_front) {
                         let mut map_x = cam_pos.x.floor() as i32;
                         let mut map_y = cam_pos.y.floor() as i32;
@@ -4756,6 +5569,11 @@ impl ApplicationHandler for VoxelEngineApp {
                     while self.physics_accumulator >= tick_rate {
                         self.update_physics(tick_rate);
                         self.physics_accumulator -= tick_rate;
+                    }
+
+                    // === VARLIK (ENTITY) GÜNCELLEMESİ ===
+                    if self.game_state == GameState::Playing {
+                        self.update_entities(delta_time);
                     }
 
                     // Physics updated self, so we read the latest state:
@@ -5464,11 +6282,19 @@ impl ApplicationHandler for VoxelEngineApp {
                         render_cam_pos.z -= 0.4; // Eğilirken kamera aşağı iner
                     }
 
+                    // 3. şahıs: render gözünü oyuncunun arkasına kaydır (duvara girmeden)
+                    let render_eye = if self.camera_mode == CameraMode::ThirdPerson {
+                        let d = self.third_person_dist(render_cam_pos, cam_front);
+                        render_cam_pos - cam_front * d
+                    } else {
+                        render_cam_pos
+                    };
+
                     let ubo = UniformBufferObject {
                         model: Matrix4::from_scale(1.0),
                         view: Matrix4::look_at_rh(
-                            render_cam_pos,
-                            render_cam_pos + cam_front,
+                            render_eye,
+                            render_eye + cam_front,
                             cam_up,
                         ),
                         proj: {
@@ -5762,7 +6588,7 @@ impl ApplicationHandler for VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha bugfix_v0.1.10";
+                        let title = "PROJECT M - Alpha v0.2";
                         let title_size = size * 1.15; // ekrana sığsın
                         let title_w = title.chars().count() as f32 * title_size * 0.55;
                         push_string(&mut text_vertices, title, cx - title_w / 2.0, cy - 100.0 * ui_scale, title_size, [1.0, 0.2, 0.2, 1.0]);
@@ -5937,6 +6763,7 @@ impl ApplicationHandler for VoxelEngineApp {
                             c_verts.extend_from_slice(&dr_verts);
                             for idx in &dr_indices { c_indices.push(base + idx); }
                         }
+                        // (Varlıklar artık model pipeline'ında çiziliyor — build_entity_models_mesh)
                         // Buffer kapasitesini aşma (güvenlik kıskacı)
                         const MAX_V: usize = 65_536;
                         const MAX_I: usize = 98_304;
@@ -5958,6 +6785,40 @@ impl ApplicationHandler for VoxelEngineApp {
                             std::ptr::copy_nonoverlapping(c_indices.as_ptr(), i_ptr.cast(), c_indices.len());
                             device.unmap_memory(self.collapse_index_buffer_memory.unwrap());
                         }
+                    }
+
+                    // === MODEL MESH'İNİ GÜNCELLE — v0.3.0 (kutu-yaratıklar + oyuncu) ===
+                    if self.game_state == GameState::Playing {
+                        self.update_body_yaw(delta_time); // gövde yaw'ı (her kare, kelepçeli)
+                        let (mut m_verts, mut m_indices) = self.build_entity_models_mesh();
+                        // Oyuncu modeli (kamera moduna göre)
+                        match self.camera_mode {
+                            CameraMode::FirstPerson => {}
+                            CameraMode::FirstPersonBody => {
+                                self.append_player_model(render_cam_pos, true, &mut m_verts, &mut m_indices)
+                            }
+                            CameraMode::ThirdPerson => {
+                                self.append_player_model(render_cam_pos, false, &mut m_verts, &mut m_indices)
+                            }
+                        }
+                        self.model_index_count = m_indices.len() as u32;
+                        if !m_indices.is_empty() {
+                            let v_size = (m_verts.len() * std::mem::size_of::<Vertex>()) as u64;
+                            let v_ptr = device
+                                .map_memory(self.model_vertex_buffer_memory.unwrap(), 0, v_size, vk::MemoryMapFlags::empty())
+                                .unwrap();
+                            std::ptr::copy_nonoverlapping(m_verts.as_ptr(), v_ptr.cast(), m_verts.len());
+                            device.unmap_memory(self.model_vertex_buffer_memory.unwrap());
+
+                            let i_size = (m_indices.len() * std::mem::size_of::<u32>()) as u64;
+                            let i_ptr = device
+                                .map_memory(self.model_index_buffer_memory.unwrap(), 0, i_size, vk::MemoryMapFlags::empty())
+                                .unwrap();
+                            std::ptr::copy_nonoverlapping(m_indices.as_ptr(), i_ptr.cast(), m_indices.len());
+                            device.unmap_memory(self.model_index_buffer_memory.unwrap());
+                        }
+                    } else {
+                        self.model_index_count = 0;
                     }
 
                     // Hesaplanan matrisi RAM'e yaz
@@ -6097,6 +6958,42 @@ impl ApplicationHandler for VoxelEngineApp {
                         device.cmd_draw_indexed(command_buffer, self.collapse_index_count, 1, 0, 0, 0);
 
                         // Transparent pass yine megabuffer'ı kullanır; ana vertex+index buffer'larını geri bağla
+                        device.cmd_bind_vertex_buffers(
+                            command_buffer,
+                            0,
+                            &[self.vertex_megabuffer.unwrap()],
+                            &[0],
+                        );
+                        device.cmd_bind_index_buffer(
+                            command_buffer,
+                            self.index_megabuffer.unwrap(),
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+                    }
+
+                    // 1.6 MODEL PASS — kutu-yaratık/oyuncu; skin (binding 3) + model_pipeline
+                    if self.game_state != GameState::Loading && self.model_index_count > 0 {
+                        device.cmd_bind_pipeline(
+                            command_buffer,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.model_pipeline.unwrap(),
+                        );
+                        device.cmd_bind_vertex_buffers(
+                            command_buffer,
+                            0,
+                            &[self.model_vertex_buffer.unwrap()],
+                            &[0],
+                        );
+                        device.cmd_bind_index_buffer(
+                            command_buffer,
+                            self.model_index_buffer.unwrap(),
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+                        device.cmd_draw_indexed(command_buffer, self.model_index_count, 1, 0, 0, 0);
+
+                        // Megabuffer'ları geri bağla (sonraki pass'ler için)
                         device.cmd_bind_vertex_buffers(
                             command_buffer,
                             0,
@@ -6314,6 +7211,10 @@ impl Drop for VoxelEngineApp {
                     device.destroy_pipeline(*pipeline, None);
                     println!("Transparent Boru Hattı yıkıldı.");
                 }
+                if let Some(pipeline) = &self.model_pipeline {
+                    device.destroy_pipeline(*pipeline, None);
+                    println!("Model Boru Hattı yıkıldı.");
+                }
                 if let Some(layout) = &self.pipeline_layout {
                     device.destroy_pipeline_layout(*layout, None);
                 }
@@ -6335,6 +7236,32 @@ impl Drop for VoxelEngineApp {
                     device.destroy_buffer(buffer, None);
                 }
                 if let Some(memory) = self.collapse_index_buffer_memory {
+                    device.free_memory(memory, None);
+                }
+
+                // Model (v0.3.0): buffer'lar, skin dokusu
+                if let Some(buffer) = self.model_vertex_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.model_vertex_buffer_memory {
+                    device.free_memory(memory, None);
+                }
+                if let Some(buffer) = self.model_index_buffer {
+                    device.destroy_buffer(buffer, None);
+                }
+                if let Some(memory) = self.model_index_buffer_memory {
+                    device.free_memory(memory, None);
+                }
+                if let Some(sampler) = self.model_skin_sampler {
+                    device.destroy_sampler(sampler, None);
+                }
+                if let Some(view) = self.model_skin_image_view {
+                    device.destroy_image_view(view, None);
+                }
+                if let Some(image) = self.model_skin_image {
+                    device.destroy_image(image, None);
+                }
+                if let Some(memory) = self.model_skin_image_memory {
                     device.free_memory(memory, None);
                 }
 
