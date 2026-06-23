@@ -3326,6 +3326,19 @@ impl VoxelEngineApp {
                 min_image_count
             };
 
+            // Present mode: init ile AYNI seçim (MAILBOX varsa, yoksa FIFO). Önceden
+            // koşulsuz MAILBOX zorlanıyordu; MAILBOX'ı DESTEKLEMEYEN sürücülerde (bazı
+            // AMD/Intel) bu, init'tekinden farklı görüntü sayısı yaratıp per-image
+            // dizileri (uniform/descriptor/...) aşıyordu → "index out of bounds" çökmesi.
+            let present_modes = surface_loader
+                .get_physical_device_surface_present_modes(physical_device, surface)
+                .unwrap_or_default();
+            let present_mode = present_modes
+                .iter()
+                .copied()
+                .find(|&m| m == vk::PresentModeKHR::MAILBOX)
+                .unwrap_or(vk::PresentModeKHR::FIFO);
+
             let swapchain_create_info = vk::SwapchainCreateInfoKHR::default()
                 .surface(surface)
                 .min_image_count(image_count)
@@ -3337,7 +3350,7 @@ impl VoxelEngineApp {
                 .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
                 .pre_transform(surface_capabilities.current_transform)
                 .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
-                .present_mode(vk::PresentModeKHR::MAILBOX)
+                .present_mode(present_mode)
                 .clipped(true)
                 .old_swapchain(self.swapchain.unwrap());
 
