@@ -1,0 +1,411 @@
+// ============================================================================
+//  Kayıt/yükleme (dünya, oyuncu, metadata) + spawn — app/mod.rs'ten ayrıldı.
+// ============================================================================
+use super::VoxelEngineApp;
+use std::fs::File;
+use std::io::{Read, Write};
+use crate::inventory::ItemStack;
+use crate::physics::DroppedItem;
+use crate::game_state::{GameMode, WorldMetadata};
+
+impl VoxelEngineApp {
+    pub(crate) fn save_world(&self) {
+        if self.world_name.is_empty() { return; }
+        std::fs::create_dir_all("worlds").unwrap_or(());
+        let file_path = format!("worlds/{}.bin", self.world_name);
+        println!("💾 Dünya diske kaydediliyor: {}", file_path);
+        if let Ok(mut file) = File::create(&file_path) {
+            for (&(cx, cy, cz), data) in &self.chunk_cache {
+                // cz eklendi
+                // Koordinatları 4'er bayta çevir (Little Endian)
+                file.write_all(&cx.to_le_bytes()).unwrap();
+                file.write_all(&cy.to_le_bytes()).unwrap();
+                file.write_all(&cz.to_le_bytes()).unwrap();
+
+                // 4096 adet u32'yi (16384 Bayt) doğrudan RAM'den diske dök
+                let data_bytes: &[u8] = unsafe {
+                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4)
+                };
+                file.write_all(data_bytes).unwrap();
+            }
+            println!(
+                "✅ Dünya başarıyla kaydedildi! (Aktif Chunk: {})",
+                self.chunk_cache.len()
+            );
+        } else {
+            println!("❌ Dosya oluşturulamadı!");
+        }
+        self.save_player_data();
+    }
+
+    // DÜNYAYI YÜKLE
+    pub(crate) fn load_world(&mut self) {
+        if self.world_name.is_empty() { return; }
+        self.chunk_cache.clear();
+        self.mesh_cache.clear();
+        self.dropped_items.clear();
+        self.collapses.clear();
+        // Varlıkları sıfırla (yeni dünya/seed'de eski varlıklar taşınmasın)
+        self.entities.clear();
+        self.next_entity_id = 1;
+        self.entity_spawn_timer = 6.0;
+        self.chunk_allocations.clear();
+        if let Some(va) = &mut self.vertex_allocator { va.reset(); }
+        if let Some(ia) = &mut self.index_allocator { ia.reset(); }
+        self.cached_opaque_index_count = 0;
+        self.cached_transparent_index_count = 0;
+        self.is_noclip = false;
+        
+        let file_path = format!("worlds/{}.bin", self.world_name);
+        if let Ok(mut file) = File::open(&file_path) {
+            println!("📂 Kayıtlı dünya bulundu, yüklendi: {}", file_path);
+            let mut buffer = Vec::new();
+            file.read_to_end(&mut buffer).unwrap();
+
+            let chunk_size = 4 + 4 + 4 + 16384; // X + Y + Z Veri + 4096*4 Bayt u32
+            let mut offset = 0;
+
+            while offset + chunk_size <= buffer.len() {
+                let cx = i32::from_le_bytes(buffer[offset..offset + 4].try_into().unwrap());
+                let cy = i32::from_le_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
+                let cz = i32::from_le_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
+
+                let mut data = [0u32; 4096];
+                let data_bytes = &buffer[offset + 12..offset + chunk_size];
+
+                // Diskteki baytları doğrudan u32 dizimize (RAM'e) yapıştırıyoruz
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        data_bytes.as_ptr(),
+                        data.as_mut_ptr() as *mut u8,
+                        16384,
+                    );
+                }
+
+                // Eski dünyalar için Support ve Heat yaması
+                for i in 0..4096 {
+                    let b_type = data[i] & 0xFF;
+                    let support = (data[i] >> 24) & 0xF;
+                    let heat = (data[i] >> 16) & 0xFF;
+                    
+                    if b_type != 0 && support == 0 {
+                        data[i] |= 15 << 24;
+                    }
+                    
+                    if heat == 0 {
+                        data[i] |= 128 << 16;
+                    }
+                }
+
+                if cx == -8 && cy == 4 && cz == 1 {
+                    let lx = (-115i32).rem_euclid(16);
+                    let ly = 68i32.rem_euclid(16);
+                    let lz = 30i32.rem_euclid(16);
+                    let idx = (lz * 256) + (ly * 16) + lx;
+                    println!("DEBUG: Chunk(-8, 4, 1) loaded. Block({}, {}, {}) heat = {}", lx, ly, lz, (data[idx as usize] >> 16) & 0xFF);
+                }
+                self.chunk_cache.insert((cx, cy, cz), data);
+                offset += chunk_size;
+            }
+            println!("✅ {} Chunk başarıyla belleğe yüklendi!", self.chunk_cache.len());
+        } else {
+            println!("🌱 Kayıtlı dünya yok, sıfırdan oluşturulacak.");
+        }
+        // Işık Taşı Hilesi (Slot 1'e 64 adet Işık Taşı ver) (Removed because load_player_data handles inventory now)
+        
+        // Başlangıç Güneş Işığı (Sadece Yüzey)
+        self.initialize_sunlight();
+        
+        self.load_player_data();
+    }
+
+    pub(crate) fn save_metadata(&mut self) {
+        if self.world_name.is_empty() { return; }
+        
+        if self.world_seed == 0 {
+            let time_now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(std::time::Duration::ZERO)
+                .as_millis();
+            self.world_seed = (time_now % u32::MAX as u128) as u32;
+        }
+        
+        std::fs::create_dir_all("worlds").unwrap_or(());
+        let file_path = format!("worlds/{}.meta", self.world_name);
+        if let Ok(mut file) = std::fs::File::create(&file_path) {
+            let mode_str = match self.game_mode {
+                GameMode::Creative => "Creative",
+                GameMode::Survival => "Survival",
+            };
+            writeln!(file, "name={}", self.world_name).unwrap();
+            writeln!(file, "mode={}", mode_str).unwrap();
+            let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or(std::time::Duration::ZERO).as_secs();
+            writeln!(file, "created_at={}", timestamp).unwrap();
+            writeln!(file, "seed={}", self.world_seed).unwrap();
+        }
+    }
+
+    pub(crate) fn save_player_data(&self) {
+        if self.world_name.is_empty() { return; }
+        let file_path = format!("worlds/{}.player", self.world_name);
+        if let Ok(mut file) = std::fs::File::create(&file_path) {
+            let p = self.camera_pos.unwrap_or(cgmath::Point3::new(0.0, 100.0, 0.0));
+            writeln!(file, "pos={},{},{}", p.x, p.y, p.z).unwrap();
+            writeln!(file, "rot={},{}", self.yaw, self.pitch).unwrap();
+            writeln!(file, "stats={},{},{},{}", self.player_state.health, self.player_state.hunger, self.player_state.oxygen, self.player_state.body_temperature).unwrap();
+            for (i, slot) in self.inventory.slots.iter().enumerate() {
+                if let Some(item) = slot {
+                    writeln!(file, "inv_{}={},{}", i, item.block_id, item.count).unwrap();
+                } else {
+                    writeln!(file, "inv_{}=0,0", i).unwrap();
+                }
+            }
+            // Ana envanter (30 slot)
+            for (i, slot) in self.inventory.main.iter().enumerate() {
+                if let Some(item) = slot {
+                    writeln!(file, "main_{}={},{}", i, item.block_id, item.count).unwrap();
+                } else {
+                    writeln!(file, "main_{}=0,0", i).unwrap();
+                }
+            }
+            // Sandıklar: chest=x,y,z, ardından 24 slot için id,count çiftleri
+            for (&(cx, cy, cz), items) in self.chest_inventories.iter() {
+                let mut line = format!("chest={},{},{}", cx, cy, cz);
+                for slot in items.iter() {
+                    match slot {
+                        Some(item) => line.push_str(&format!(",{},{}", item.block_id, item.count)),
+                        None => line.push_str(",0,0"),
+                    }
+                }
+                writeln!(file, "{}", line).unwrap();
+            }
+            // Yere düşmüş eşyalar: drop=x,y,z,block_id,count
+            for it in self.dropped_items.iter() {
+                writeln!(file, "drop={},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count).unwrap();
+            }
+        }
+    }
+
+    // Orijine yakın, su üstü ve mümkün olduğunca düz bir doğma noktası bul.
+    pub(crate) fn find_spawn(&self) -> cgmath::Point3<f32> {
+        let height = crate::world::terrain::make_height_fn(self.world_seed);
+        let seed = self.world_seed;
+        // terrain.rs'deki ağaç yerleşim hash'i: (tx*31 ^ ty*17) + seed) % 1000 < tree_chance.
+        // Biyom bilinmediği için eşiği en yüksek tree_chance'in (15) üstünde, temkinli
+        // tutuyoruz → ağaç olabilecek her noktayı eliyoruz.
+        let tree_at = |tx: i32, ty: i32| -> bool {
+            let h = ((tx.wrapping_mul(31) ^ ty.wrapping_mul(17)) as u32)
+                .wrapping_add(seed) % 1000;
+            h < 20
+        };
+        // Kanopi ±2 yayıldığı için spawn noktasının 5×5 komşuluğunda ağaç olmamalı
+        // (yoksa yaprakların içinde doğup sıkışıyoruz).
+        let tree_near = |x: i32, y: i32| -> bool {
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    if tree_at(x + dx, y + dy) { return true; }
+                }
+            }
+            false
+        };
+        let mut best = (0i32, 0i32);
+        let mut best_h = height(0, 0);
+        let mut best_score = i64::MAX;
+        let mut y = -48;
+        while y <= 48 {
+            let mut x = -48;
+            while x <= 48 {
+                let h = height(x, y);
+                if h >= 66 && h <= 88 && !tree_near(x, y) {
+                    // ne kadar düz (komşularla yükseklik farkı az) + orijine yakınlık
+                    let flat = (h - height(x + 2, y)).abs()
+                        + (h - height(x - 2, y)).abs()
+                        + (h - height(x, y + 2)).abs()
+                        + (h - height(x, y - 2)).abs();
+                    let dist = (x.abs() + y.abs()) as i64;
+                    let score = (flat as i64) * 8 + dist;
+                    if score < best_score {
+                        best_score = score;
+                        best = (x, y);
+                        best_h = h;
+                    }
+                }
+                x += 2;
+            }
+            y += 2;
+        }
+        cgmath::Point3::new(best.0 as f32 + 0.5, best.1 as f32 + 0.5, best_h as f32 + 4.0)
+    }
+
+    // Yaratıcılık modunda envantere geniş bir blok paleti koyar (40 slot dolu).
+    pub(crate) fn fill_creative_inventory(&mut self) {
+        let hotbar: [u32; 10] = [1, 3, 2, 21, 23, 4, 5, 8, 9, 39];
+        let main: [u32; 30] = [
+            33, 34, 24, 25, 7, 40, 41, 10, 11, 12,
+            13, 14, 15, 16, 17, 18, 19, 20, 22, 35,
+            26, 27, 28, 29, 30, 31, 32, 115, 116, 117,
+        ];
+        for (i, &id) in hotbar.iter().enumerate() {
+            self.inventory.slots[i] = Some(ItemStack { block_id: id, count: 1 });
+        }
+        for (i, &id) in main.iter().enumerate() {
+            self.inventory.main[i] = Some(ItemStack { block_id: id, count: 1 });
+        }
+    }
+
+    pub(crate) fn load_player_data(&mut self) {
+        if self.world_name.is_empty() { return; }
+        let file_path = format!("worlds/{}.player", self.world_name);
+
+        // Varsayılan değerler (yeni dünyada düzgün spawn noktası bul)
+        self.camera_pos = Some(self.find_spawn());
+        self.prev_camera_pos = self.camera_pos;
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.player_state.health = 20.0;
+        self.player_state.hunger = 100.0;
+        self.player_state.oxygen = 20.0;
+        self.player_state.body_temperature = 37.0;
+        // Tüm envanteri ve sandıkları sıfırla (dünyalar arası karışmasın)
+        self.inventory.slots = [None; 10];
+        self.inventory.main = [None; 30];
+        self.inventory.crafting_mat = [None; 5];
+        self.inventory.dragged_item = None;
+        self.chest_inventories.clear();
+
+        if let Ok(content) = std::fs::read_to_string(&file_path) {
+            self.is_new_world = false;
+            for line in content.lines() {
+                if let Some(rest) = line.strip_prefix("pos=") {
+                    let parts: Vec<&str> = rest.split(',').collect();
+                    if parts.len() == 3 {
+                        if let (Ok(x), Ok(y), Ok(z)) = (parts[0].parse(), parts[1].parse(), parts[2].parse()) {
+                            self.camera_pos = Some(cgmath::Point3::new(x, y, z));
+                            self.prev_camera_pos = self.camera_pos;
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("rot=") {
+                    let parts: Vec<&str> = rest.split(',').collect();
+                    if parts.len() == 2 {
+                        if let (Ok(y), Ok(p)) = (parts[0].parse(), parts[1].parse()) {
+                            self.yaw = y;
+                            self.pitch = p;
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("stats=") {
+                    let parts: Vec<&str> = rest.split(',').collect();
+                    if parts.len() == 4 {
+                        if let (Ok(h), Ok(hu), Ok(o), Ok(t)) = (parts[0].parse(), parts[1].parse(), parts[2].parse(), parts[3].parse()) {
+                            self.player_state.health = h;
+                            self.player_state.hunger = hu;
+                            self.player_state.oxygen = o;
+                            self.player_state.body_temperature = t;
+                        }
+                    }
+                } else if line.starts_with("inv_") {
+                    let parts: Vec<&str> = line[4..].split('=').collect();
+                    if parts.len() == 2 {
+                        if let Ok(idx) = parts[0].parse::<usize>() {
+                            let item_parts: Vec<&str> = parts[1].split(',').collect();
+                            if item_parts.len() == 2 && idx < 10 {
+                                if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    if id > 0 && count > 0 {
+                                        self.inventory.slots[idx] = Some(ItemStack { block_id: id, count });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if line.starts_with("main_") {
+                    let parts: Vec<&str> = line[5..].split('=').collect();
+                    if parts.len() == 2 {
+                        if let Ok(idx) = parts[0].parse::<usize>() {
+                            let item_parts: Vec<&str> = parts[1].split(',').collect();
+                            if item_parts.len() == 2 && idx < 30 {
+                                if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    if id > 0 && count > 0 {
+                                        self.inventory.main[idx] = Some(ItemStack { block_id: id, count });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("chest=") {
+                    let nums: Vec<&str> = rest.split(',').collect();
+                    if nums.len() >= 3 {
+                        if let (Ok(cx), Ok(cy), Ok(cz)) = (nums[0].parse::<i32>(), nums[1].parse::<i32>(), nums[2].parse::<i32>()) {
+                            let mut items: Vec<Option<ItemStack>> = vec![None; 24];
+                            let mut si = 0usize;
+                            let mut k = 3usize;
+                            while k + 1 < nums.len() && si < 24 {
+                                let id = nums[k].parse::<u32>().unwrap_or(0);
+                                let cnt = nums[k + 1].parse::<u32>().unwrap_or(0);
+                                if id > 0 && cnt > 0 {
+                                    items[si] = Some(ItemStack { block_id: id, count: cnt });
+                                }
+                                si += 1;
+                                k += 2;
+                            }
+                            self.chest_inventories.insert((cx, cy, cz), items);
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("drop=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() == 5 {
+                        if let (Ok(x), Ok(y), Ok(z), Ok(id), Ok(c)) =
+                            (n[0].parse::<f32>(), n[1].parse::<f32>(), n[2].parse::<f32>(), n[3].parse::<u32>(), n[4].parse::<u32>())
+                        {
+                            if id > 0 && c > 0 {
+                                self.dropped_items.push(DroppedItem { x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id: id, count: c, age: 0.0 });
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Hiç player verisi yoksa varsayılan envanter (tamamen boş)
+            self.is_new_world = true;
+        }
+
+        // Yaratıcılık modunda her zaman geniş blok paleti ver
+        if self.game_mode == GameMode::Creative {
+            self.fill_creative_inventory();
+        }
+    }
+
+    pub(crate) fn load_worlds_list(&mut self) {
+        self.worlds_list.clear();
+        std::fs::create_dir_all("worlds").unwrap_or(());
+        if let Ok(entries) = std::fs::read_dir("worlds") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().unwrap_or_default() == "meta" {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        let mut name = String::new();
+                        let mut mode = GameMode::Survival;
+                        let mut created_at = 0;
+                        let mut seed = 0;
+                        for line in content.lines() {
+                            if let Some(rest) = line.strip_prefix("name=") {
+                                name = rest.to_string();
+                            } else if let Some(rest) = line.strip_prefix("mode=") {
+                                if rest == "Creative" {
+                                    mode = GameMode::Creative;
+                                }
+                            } else if let Some(rest) = line.strip_prefix("created_at=") {
+                                created_at = rest.parse().unwrap_or(0);
+                            } else if let Some(rest) = line.strip_prefix("seed=") {
+                                seed = rest.parse().unwrap_or(0);
+                            }
+                        }
+                        if !name.is_empty() {
+                            self.worlds_list.push(WorldMetadata { name, mode, created_at, seed });
+                        }
+                    }
+                }
+            }
+        }
+        self.worlds_list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        self.menu_selection = 0;
+    }
+}

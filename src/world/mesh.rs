@@ -292,7 +292,7 @@ pub fn worker_add_open_chest(
     let (sl, tl) = face_light;
 
     // quad: v0 = üst köşelerin doku V'si, v1 = alt köşelerin doku V'si
-    let mut quad = |vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, p: [[f32; 3]; 4], tex: f32, v0: f32, v1: f32, shade: f32| {
+    let quad = |vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, p: [[f32; 3]; 4], tex: f32, v0: f32, v1: f32, shade: f32| {
         let base_u = tex * 100.0;
         let light = (sl * shade).min(15.0) + tl * 16.0;
         let s = vertices.len() as u32;

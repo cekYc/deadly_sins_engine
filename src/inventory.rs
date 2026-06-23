@@ -130,7 +130,7 @@ impl Inventory {
         // Helper to check if click is inside a rect
         let is_inside = |x, y, w, h| mx >= x && mx <= x + w && my >= y && my <= y + h;
         
-        let mut swap_or_merge = |slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>| {
+        let swap_or_merge = |slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>| {
             if let (Some(s), Some(d)) = (slot.as_mut(), dragged.as_mut()) {
                 if s.block_id == d.block_id {
                     let total = s.count + d.count;
