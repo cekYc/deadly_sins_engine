@@ -9,6 +9,7 @@ pub mod physics;
 pub mod blocks;
 pub mod entities;
 pub mod models;
+pub mod net;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

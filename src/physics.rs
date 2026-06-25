@@ -8,6 +8,9 @@ pub struct CollapseGroup {
 
 // Yere düşen toplanabilir eşya (blok kırınca veya Q ile atılınca çıkar)
 pub struct DroppedItem {
+    /// co-op ağ kimliği: 0 = yerel/senkronsuz (kendi madenciliğin/atışın),
+    /// >0 = host-yetkili ağ eşyası (yaratık ganimeti — herkes görür ve toplayabilir).
+    pub id: u32,
     pub x: f32,
     pub y: f32,
     pub z: f32,

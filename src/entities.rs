@@ -39,6 +39,11 @@ pub struct Entity {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+    // Co-op CLIENT interpolasyon hedefi (host'tan gelen son snapshot konumu). Host
+    // bunları kullanmaz; client render konumunu (x/y/z) her kare bunlara lerp eder.
+    pub tx: f32,
+    pub ty: f32,
+    pub tz: f32,
     pub vx: f32,
     pub vy: f32,
     pub vz: f32,
@@ -70,6 +75,7 @@ impl Entity {
         Self {
             id,
             x, y, z,
+            tx: x, ty: y, tz: z,
             vx: 0.0, vy: 0.0, vz: 0.0,
             entity_type, state, health,
             timer: 0.0, attack_cd: 0.0, on_ground: false, anim: 0.0,

@@ -3,6 +3,8 @@ pub enum GameState {
     MainMenu,
     WorldSelect,
     WorldCreate,
+    JoinInput,      // Co-op: katılma adresi/kodu girişi
+    NicknameInput,  // Co-op: oyuncu adı (nickname) girişi
     Playing,
     PauseMenu,
     Loading,

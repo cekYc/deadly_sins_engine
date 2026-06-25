@@ -103,12 +103,39 @@ impl VoxelEngineApp {
         let jx = ((h & 0xFF) as f32 / 255.0 - 0.5) * 0.4;
         let jy = (((h >> 8) & 0xFF) as f32 / 255.0 - 0.5) * 0.4;
         self.dropped_items.push(DroppedItem {
+            id: 0, // yerel: kendi madenciliğin (her oyuncu kendi düşüşünü alır)
             x: bx as f32 + 0.5 + jx,
             y: by as f32 + 0.5 + jy,
             z: bz as f32 + 0.3,
             vx: 0.0,
             vy: 0.0,
             vz: 1.5, // küçük zıplama
+            block_id,
+            count,
+            age: 0.0,
+        });
+    }
+
+    /// Co-op: HOST-yetkili yere düşen eşya (yaratık ganimeti). id atanır → herkese
+    /// senkronlanır, herkes görür ve toplayabilir. Tek oyuncuda da çalışır (id verilir
+    /// ama ağ yoksa sadece yerel toplanır).
+    pub(crate) fn spawn_drop_networked(&mut self, bx: i32, by: i32, bz: i32, block_id: u32, count: u32) {
+        if block_id == 0 || count == 0 { return; }
+        let id = self.next_drop_id;
+        self.next_drop_id += 1;
+        let n = self.dropped_items.len() as u32;
+        let h = ((bx.wrapping_mul(7) ^ by.wrapping_mul(13) ^ bz.wrapping_mul(17)) as u32)
+            ^ n.wrapping_mul(2654435761);
+        let jx = ((h & 0xFF) as f32 / 255.0 - 0.5) * 0.4;
+        let jy = (((h >> 8) & 0xFF) as f32 / 255.0 - 0.5) * 0.4;
+        self.dropped_items.push(DroppedItem {
+            id,
+            x: bx as f32 + 0.5 + jx,
+            y: by as f32 + 0.5 + jy,
+            z: bz as f32 + 0.3,
+            vx: 0.0,
+            vy: 0.0,
+            vz: 1.5,
             block_id,
             count,
             age: 0.0,
@@ -252,6 +279,10 @@ impl VoxelEngineApp {
         self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
         self.queue_surrounding_blocks(map_x, map_y, map_z);
         self.remove_support(map_x, map_y, map_z);
+
+        // Co-op: kırılan bloğun yeni hâlini (genelde hava) kaydet + yay
+        let new_block = self.get_block_at(map_x, map_y, map_z);
+        self.player_block_edit(map_x, map_y, map_z, new_block);
     }
 
     pub(crate) fn invalidate_mesh_cache_for_block(

@@ -356,7 +356,7 @@ impl VoxelEngineApp {
                             (n[0].parse::<f32>(), n[1].parse::<f32>(), n[2].parse::<f32>(), n[3].parse::<u32>(), n[4].parse::<u32>())
                         {
                             if id > 0 && c > 0 {
-                                self.dropped_items.push(DroppedItem { x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id: id, count: c, age: 0.0 });
+                                self.dropped_items.push(DroppedItem { id: 0, x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id: id, count: c, age: 0.0 });
                             }
                         }
                     }

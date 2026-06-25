@@ -33,6 +33,7 @@ mod physics;
 mod world;
 mod vulkan;
 mod render;
+mod coop;
 
 /// Kamera/oyuncu görünüm modu (F5 ile döner) — v0.3.0.
 #[derive(Clone, Copy, PartialEq)]
@@ -89,6 +90,35 @@ pub struct VoxelEngineApp {
     player_move_phase: f32, // oyuncu yürüyüş animasyon fazı
     body_yaw: f32,          // gövde yönü — bakış yaw'ını sınırlı takip eder (MC tarzı)
     arm_swing: f32,         // kol vuruş animasyonu (kır/atak/koy ile 1.0'a set, söner)
+
+    // Co-op (v0.2.1) — host-yetkili ağ
+    net: Option<crate::net::Net>,
+    remote_players: HashMap<u32, coop::RemotePlayer>,
+    my_net_id: u32,
+    net_send_timer: f32,
+    /// host→client kademeli dünya gönderimi: kalan chunk koordinatları (ana thread donmasın)
+    coop_send_queue: Vec<(i32, i32, i32)>,
+    /// katılma denemesi ayrı thread'de connect eder (yanlış adres UI'ı dondurmasın);
+    /// sonuç (Net veya hata) bu kanaldan gelir, update_net her kare yoklar.
+    pending_join: Option<std::sync::mpsc::Receiver<Result<crate::net::Net, String>>>,
+    /// relay üzerinden host olma denemesi (ayrı thread'de connect); sonuç (Net + kod).
+    pending_host: Option<std::sync::mpsc::Receiver<Result<(crate::net::Net, String), String>>>,
+    /// relay host'tan dönen paylaşım kodu (PauseMenu'de gösterilir; arkadaşlar bununla katılır)
+    coop_code: Option<String>,
+    /// bu oyuncunun adı (ana menüde belirlenir; varsayılan "Player"; dosyada saklanır)
+    nickname: String,
+    /// id → görünen ad (host-yetkili roster; isim etiketlerinde kullanılır)
+    player_names: HashMap<u32, String>,
+    /// son sohbet satırları: (metin, kalan görünürlük saniyesi). Süre dolunca kaybolur.
+    chat_log: Vec<(String, f32)>,
+    /// sohbet giriş kutusu açık mı (Playing'de T ile açılır; input_buffer'ı kullanır)
+    chat_open: bool,
+    /// sohbet giriş kutusu boştayken oto-kapanma sayacı (saniye; yazınca sıfırlanır)
+    chat_idle: f32,
+    /// host-yetkili ağ eşyaları (yaratık ganimeti) için artan kimlik sayacı
+    next_drop_id: u32,
+    /// oyuncu çömeliyor mu (ControlLeft) — avatar çömelme animasyonu + ağ senkronu için
+    is_sneaking: bool,
 
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: Option<vk::CommandPool>,
@@ -266,6 +296,25 @@ impl Default for VoxelEngineApp {
             player_move_phase: 0.0,
             body_yaw: 0.0,
             arm_swing: 0.0,
+            net: None,
+            remote_players: HashMap::new(),
+            my_net_id: 0,
+            net_send_timer: 0.0,
+            coop_send_queue: Vec::new(),
+            pending_join: None,
+            pending_host: None,
+            coop_code: None,
+            nickname: std::fs::read_to_string("nickname.txt")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Player".to_string()),
+            player_names: HashMap::new(),
+            chat_log: Vec::new(),
+            chat_open: false,
+            chat_idle: 0.0,
+            next_drop_id: 1,
+            is_sneaking: false,
 
             framebuffers: Vec::new(),
             command_pool: None,

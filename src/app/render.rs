@@ -43,17 +43,79 @@ impl VoxelEngineApp {
             WindowEvent::KeyboardInput {
                 event: kb_event, ..
             } => {
-                if self.game_state == GameState::WorldCreate {
+                if self.game_state == GameState::WorldCreate
+                    || self.game_state == GameState::JoinInput
+                    || self.game_state == GameState::NicknameInput
+                {
                     if kb_event.state.is_pressed() {
                         if kb_event.logical_key == Key::Named(NamedKey::Backspace) {
                             self.input_buffer.pop();
+                        } else if kb_event.logical_key == Key::Named(NamedKey::Escape) {
+                            self.game_state = GameState::MainMenu;
+                            self.input_buffer.clear();
+                        } else if self.game_state == GameState::NicknameInput
+                            && kb_event.logical_key == Key::Named(NamedKey::Enter)
+                        {
+                            // Adı onayla + kaydet (boşsa "Player")
+                            let n = self.input_buffer.trim();
+                            self.nickname = if n.is_empty() { "Player".to_string() } else { n.to_string() };
+                            self.save_nickname();
+                            self.game_state = GameState::MainMenu;
+                            self.input_buffer.clear();
+                        } else if self.game_state == GameState::JoinInput
+                            && kb_event.logical_key == Key::Named(NamedKey::Enter)
+                        {
+                            // Nokta içeriyorsa LAN IP (port yoksa 25565), değilse relay KODU.
+                            let raw = self.input_buffer.trim().to_string();
+                            if raw.is_empty() {
+                                // boş giriş: bir şey yapma
+                            } else if raw.contains('.') {
+                                let addr = if raw.contains(':') { raw } else { format!("{}:25565", raw) };
+                                self.coop_join(&addr);
+                            } else {
+                                self.coop_join_relay(&raw); // internet: kod ile katıl
+                            }
+                            // Welcome gelince update_net coop_enter_host_world'ü çağırır.
                         } else if let Key::Character(c) = kb_event.logical_key.as_ref() {
-                            if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_') {
+                            let ok = if self.game_state == GameState::JoinInput {
+                                // IP rakam/./: VE relay kodu (harf/rakam) yazılabilsin
+                                c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == ':')
+                            } else {
+                                c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_')
+                            };
+                            // Nickname 16 karakterle sınırlı
+                            let cap = if self.game_state == GameState::NicknameInput { 16 } else { 100 };
+                            if ok && self.input_buffer.chars().count() < cap {
                                 self.input_buffer.push_str(c);
                             }
                         }
                     }
                     return; // Menüde diğer tuşları (WASD vs) işletme
+                }
+
+                // Co-op sohbet girişi: Playing'de T ile açılır; açıkken tüm yazıyı yakalar
+                if self.game_state == GameState::Playing && self.chat_open {
+                    if kb_event.state.is_pressed() {
+                        self.chat_idle = 8.0; // tuşa basıldı → oto-kapanma sayacını sıfırla
+                        if kb_event.logical_key == Key::Named(NamedKey::Backspace) {
+                            self.input_buffer.pop();
+                        } else if kb_event.logical_key == Key::Named(NamedKey::Escape) {
+                            self.chat_open = false;
+                            self.input_buffer.clear();
+                        } else if kb_event.logical_key == Key::Named(NamedKey::Enter) {
+                            let msg = self.input_buffer.trim().to_string();
+                            self.input_buffer.clear();
+                            self.chat_open = false;
+                            if !msg.is_empty() {
+                                self.send_chat(&msg);
+                            }
+                        } else if let Key::Character(c) = kb_event.logical_key.as_ref() {
+                            if self.input_buffer.chars().count() < 100 {
+                                self.input_buffer.push_str(c);
+                            }
+                        }
+                    }
+                    return; // sohbet açıkken oyun tuşlarına geçme
                 }
 
                 if self.game_state != GameState::Playing {
@@ -77,6 +139,28 @@ impl VoxelEngineApp {
                                 CameraMode::ThirdPerson => CameraMode::FirstPersonBody,
                                 _ => CameraMode::ThirdPerson,
                             };
+                        }
+
+                        // Sohbet aç (T): yalnızca co-op aktifken ve envanter kapalıyken
+                        if keycode == KeyCode::KeyT && !kb_event.repeat
+                            && self.game_state == GameState::Playing
+                            && self.net.is_some() && !self.inventory.is_open
+                        {
+                            self.chat_open = true;
+                            self.chat_idle = 8.0; // boştaysa 8 sn sonra oto-kapan
+                            self.input_buffer.clear();
+                            self.keys_down.clear(); // basılı hareket tuşları kaydırmasın
+                        }
+
+                        // CO-OP test tuşları (v0.2.1): F9 = host ol, F10 = localhost'a katıl
+                        if keycode == KeyCode::F9 && !kb_event.repeat && self.game_state == GameState::Playing {
+                            self.coop_host();
+                        }
+                        // F10: ana menüden de katılınabilir (kendi dünyana girmeden)
+                        if keycode == KeyCode::F10 && !kb_event.repeat
+                            && (self.game_state == GameState::Playing || self.game_state == GameState::MainMenu)
+                        {
+                            self.coop_join("127.0.0.1:25565");
                         }
 
                         if keycode == KeyCode::Escape && !kb_event.repeat {
@@ -133,6 +217,7 @@ impl VoxelEngineApp {
                                     let len = (front.x * front.x + front.y * front.y).sqrt();
                                     let (fx, fy) = if len > 0.001 { (front.x / len, front.y / len) } else { (1.0, 0.0) };
                                     self.dropped_items.push(DroppedItem {
+                                        id: 0,
                                         x: cam.x + fx * 0.6,
                                         y: cam.y + fy * 0.6,
                                         z: cam.z - 0.3,
@@ -219,8 +304,18 @@ impl VoxelEngineApp {
                                 self.game_state = GameState::WorldSelect;
                             }
                         }
-                        // btn3: CIKIS
+                        // btn2: COK OYUNCU (KATIL)
+                        else if my > cy + 20.0 * ui_scale && my < cy + 50.0 * ui_scale {
+                            self.game_state = GameState::JoinInput;
+                            self.input_buffer.clear(); // kod ya da IP yazılacak
+                        }
+                        // btn3: ISIM (nickname belirle)
                         else if my > cy + 70.0 * ui_scale && my < cy + 100.0 * ui_scale {
+                            self.game_state = GameState::NicknameInput;
+                            self.input_buffer = self.nickname.clone();
+                        }
+                        // btn4: CIKIS
+                        else if my > cy + 120.0 * ui_scale && my < cy + 150.0 * ui_scale {
                             event_loop.exit();
                         }
                     } else if self.game_state == GameState::WorldSelect {
@@ -352,8 +447,31 @@ impl VoxelEngineApp {
                                 window.set_cursor_visible(false);
                             }
                         }
-                        // SAVE AND QUIT
+                        // DUNYAYI PAYLAS (LAN host)
+                        else if my > cy && my < cy + 30.0 * ui_scale {
+                            if self.net.is_none() && self.pending_host.is_none() {
+                                self.coop_host();
+                            }
+                            self.game_state = GameState::Playing;
+                            if let Some(window) = &self.window {
+                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                window.set_cursor_visible(false);
+                            }
+                        }
+                        // INTERNETTE PAYLAS (relay üzerinden kod al)
                         else if my > cy + 30.0 * ui_scale && my < cy + 60.0 * ui_scale {
+                            if self.net.is_none() && self.pending_host.is_none() {
+                                self.coop_host_relay();
+                            }
+                            self.game_state = GameState::Playing;
+                            if let Some(window) = &self.window {
+                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                                window.set_cursor_visible(false);
+                            }
+                        }
+                        // SAVE AND QUIT
+                        else if my > cy + 60.0 * ui_scale && my < cy + 90.0 * ui_scale {
+                            self.coop_disconnect(); // sunucuyu/bağlantıyı kapat (port serbest kalsın)
                             self.save_world();
                             self.save_player_data();
                             self.game_state = GameState::MainMenu;
@@ -588,8 +706,14 @@ impl VoxelEngineApp {
                                             let intersect_y = (placement_y as f32) < (cam_pos.y + p_width / 2.0) && (placement_y as f32 + 1.0) > (cam_pos.y - p_width / 2.0);
                                             let intersect_z = (placement_z as f32) < (cam_pos.z + 0.2) && (placement_z as f32 + 1.0) > (cam_pos.z - p_height);
                                             let is_inside_player = intersect_x && intersect_y && intersect_z;
+                                            // Co-op: UZAK oyuncuların AABB'sine de blok konulamaz (gömme engeli)
+                                            let is_inside_remote = self.remote_players.values().any(|rp| {
+                                                (placement_x as f32) < (rp.x + p_width / 2.0) && (placement_x as f32 + 1.0) > (rp.x - p_width / 2.0)
+                                                    && (placement_y as f32) < (rp.y + p_width / 2.0) && (placement_y as f32 + 1.0) > (rp.y - p_width / 2.0)
+                                                    && (placement_z as f32) < (rp.z + 0.2) && (placement_z as f32 + 1.0) > (rp.z - p_height)
+                                            });
 
-                                            if !is_inside_player || replace_target { // replace_target ise player içinde olsa bile izin verilebilir
+                                            if (!is_inside_player && !is_inside_remote) || replace_target { // replace_target ise player içinde olsa bile izin verilebilir
                                                 let p_chunk_x = (placement_x as f32 / 16.0).floor() as i32;
                                                 let p_chunk_y = (placement_y as f32 / 16.0).floor() as i32;
                                                 let p_chunk_z = (placement_z as f32 / 16.0).floor() as i32;
@@ -639,6 +763,9 @@ impl VoxelEngineApp {
                                                             placement_x, placement_y, placement_z,
                                                         );
                                                         self.evaluate_and_propagate_support(placement_x, placement_y, placement_z);
+
+                                                        // Co-op: yerleştirilen bloğu kaydet + yay
+                                                        self.player_block_edit(placement_x, placement_y, placement_z, final_place_block as u32);
 
                                                         // Blok oyuncuyla çakışıyorsa oyuncuyu yatayda en yakın boş tarafa it (içinde sıkışma)
                                                         let pw = 0.4;
@@ -754,10 +881,19 @@ impl VoxelEngineApp {
                         self.physics_accumulator -= tick_rate;
                     }
 
-                    // === VARLIK (ENTITY) GÜNCELLEMESİ ===
-                    if self.game_state == GameState::Playing {
+                    // === VARLIK (ENTITY) GÜNCELLEMESİ === (co-op: yalnızca host yürütür;
+                    // client'lar host'tan gelen EntityStates ile render eder)
+                    let run_entities = self.net.as_ref().map_or(true, |n| n.is_host);
+                    if self.game_state == GameState::Playing && run_entities {
                         self.update_entities(delta_time);
                     }
+
+                    // Çömelme durumu (avatar animasyonu + ağ senkronu için her kare güncellenir)
+                    self.is_sneaking = self.game_state == GameState::Playing
+                        && self.keys_down.contains(&KeyCode::ControlLeft);
+
+                    // === CO-OP AĞ SENKRONU (v0.2.1) ===
+                    self.update_net(delta_time);
 
                     // Physics updated self, so we read the latest state:
                     let cam_pos = self.camera_pos.unwrap();
@@ -945,6 +1081,13 @@ impl VoxelEngineApp {
                         if self.mesh_cache.len() > 200 {
                             self.game_state = GameState::Playing;
                             println!("✅ Dünya başarıyla yüklendi! ({} mesh hazır)", self.mesh_cache.len());
+
+                            // Co-op client: dünya yüklendi, host'un değişikliklerini iste
+                            if let Some(net) = &self.net {
+                                if !net.is_host {
+                                    net.send_all(&crate::net::NetMessage::RequestWorld);
+                                }
+                            }
                             
                             if self.is_new_world {
                                 println!("🌍 Yeni dünyadasınız, güvenli zemin aranıyor...");
@@ -1642,6 +1785,49 @@ impl VoxelEngineApp {
                     };
 
                     if self.game_state == GameState::Playing {
+                        // === CO-OP HUD: isim etiketleri (avatar üstü) + sohbet ===
+                        if self.net.is_some() {
+                            let w = current_extent.width as f32;
+                            let h = current_extent.height as f32;
+                            let vp = ubo.proj * ubo.view;
+                            // İsim etiketleri: uzak oyuncu kafasını ekrana projeksiyonla yansıt
+                            for (id, rp) in &self.remote_players {
+                                let name = self.player_names.get(id).map(|s| s.as_str()).unwrap_or("");
+                                if name.is_empty() { continue; }
+                                let dx = rp.x - render_eye.x;
+                                let dy = rp.y - render_eye.y;
+                                let dz = rp.z - render_eye.z;
+                                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                                if dist > 80.0 || dist < 0.3 { continue; }
+                                let clip = vp * cgmath::Vector4::new(rp.x, rp.y, rp.z + 0.55, 1.0);
+                                if clip.w <= 0.05 { continue; } // kamera arkası
+                                let ndc_x = clip.x / clip.w;
+                                let ndc_y = clip.y / clip.w;
+                                if ndc_x < -1.1 || ndc_x > 1.1 || ndc_y < -1.1 || ndc_y > 1.1 { continue; }
+                                let sx = (ndc_x * 0.5 + 0.5) * w;
+                                let sy = (ndc_y * 0.5 + 0.5) * h;
+                                let nsize = (300.0 / dist).clamp(10.0, 26.0);
+                                let tw = name.chars().count() as f32 * nsize * 0.55;
+                                push_string(&mut text_vertices, name, sx - tw / 2.0, sy - nsize * 1.6, nsize, [1.0, 1.0, 0.5, 1.0]);
+                            }
+                            // Sohbet: sol-altta son satırlar + (açıksa) giriş satırı
+                            let cs = 13.0 * ui_scale;
+                            let lh = cs + 3.0;
+                            let input_y = h - 70.0 * ui_scale;
+                            let show = 7usize;
+                            let start = self.chat_log.len().saturating_sub(show);
+                            let shown = &self.chat_log[start..];
+                            for (i, (line, ttl)) in shown.iter().enumerate() {
+                                let y = input_y - (shown.len() as f32 - i as f32) * lh;
+                                let alpha = ttl.min(1.0); // son 1 sn'de yumuşak sol
+                                push_string(&mut text_vertices, line, 10.0 * ui_scale, y, cs, [0.95, 0.95, 0.95, alpha]);
+                            }
+                            if self.chat_open {
+                                let prompt = format!("> {}_", self.input_buffer);
+                                push_string(&mut text_vertices, &prompt, 10.0 * ui_scale, input_y, cs, [0.6, 1.0, 0.6, 1.0]);
+                            }
+                        }
+
                         // Envanterdeki eşya sayılarını (count) yaz
                         let text_size = 10.0 * ui_scale;
                         
@@ -1780,12 +1966,15 @@ impl VoxelEngineApp {
                         let btn1 = "[ TEK OYUNCULU ]";
                         push_string(&mut text_vertices, btn1, cx - (btn1.chars().count() as f32 * size * 0.55) / 2.0, cy - 20.0 * ui_scale, size, [1.0, 1.0, 1.0, 1.0]);
                         
-                        let btn2 = "[ AYARLAR ]";
-                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 30.0 * ui_scale, size, [0.5, 0.5, 0.5, 1.0]);
-                        
-                        let btn3 = "[ OYUNDAN CIK ]";
-                        push_string(&mut text_vertices, btn3, cx - (btn3.chars().count() as f32 * size * 0.55) / 2.0, cy + 80.0 * ui_scale, size, [1.0, 1.0, 1.0, 1.0]);
-                        
+                        let btn2 = "[ COK OYUNCU - KATIL ]";
+                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 30.0 * ui_scale, size, [0.4, 0.8, 1.0, 1.0]);
+
+                        let btn3 = format!("[ ISIM: {} ]", self.nickname);
+                        push_string(&mut text_vertices, &btn3, cx - (btn3.chars().count() as f32 * size * 0.55) / 2.0, cy + 80.0 * ui_scale, size, [1.0, 0.85, 0.4, 1.0]);
+
+                        let btn4 = "[ OYUNDAN CIK ]";
+                        push_string(&mut text_vertices, btn4, cx - (btn4.chars().count() as f32 * size * 0.55) / 2.0, cy + 130.0 * ui_scale, size, [1.0, 1.0, 1.0, 1.0]);
+
                     } else if self.game_state == GameState::WorldSelect {
                         let cx = current_extent.width as f32 / 2.0;
                         let size = 16.0 * ui_scale;
@@ -1847,6 +2036,36 @@ impl VoxelEngineApp {
                         cy += 40.0 * ui_scale;
                         let btn_back = "[ IPTAL ]";
                         push_string(&mut text_vertices, btn_back, cx - (btn_back.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
+                    } else if self.game_state == GameState::JoinInput {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let size = 16.0 * ui_scale;
+                        let mut cy = 120.0 * ui_scale;
+                        let title = "COK OYUNCUYA KATIL";
+                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
+                        cy += 70.0 * ui_scale;
+                        let input_text = format!("KOD veya IP: {}", self.input_buffer);
+                        push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
+                        cy += 50.0 * ui_scale;
+                        let hint1 = "Internet: arkadasinin KODUNU yaz (orn. ABC234)";
+                        push_string(&mut text_vertices, hint1, cx - (hint1.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.9, 1.0, 1.0]);
+                        cy += 30.0 * ui_scale;
+                        let hint2 = "LAN: nokta iceren IP yaz (orn. 192.168.1.5)";
+                        push_string(&mut text_vertices, hint2, cx - (hint2.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.8, 0.6, 1.0]);
+                        cy += 30.0 * ui_scale;
+                        let hint = "ENTER = baglan    ESC = geri";
+                        push_string(&mut text_vertices, hint, cx - (hint.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.6, 0.6, 1.0]);
+                    } else if self.game_state == GameState::NicknameInput {
+                        let cx = current_extent.width as f32 / 2.0;
+                        let size = 16.0 * ui_scale;
+                        let mut cy = 140.0 * ui_scale;
+                        let title = "OYUNCU ADI";
+                        push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
+                        cy += 80.0 * ui_scale;
+                        let input_text = format!("AD: {}", self.input_buffer);
+                        push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
+                        cy += 60.0 * ui_scale;
+                        let hint = "ENTER = kaydet    ESC = iptal";
+                        push_string(&mut text_vertices, hint, cx - (hint.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.6, 0.6, 1.0]);
                     } else if self.game_state == GameState::PauseMenu {
                         let cx = current_extent.width as f32 / 2.0;
                         let cy = current_extent.height as f32 / 2.0;
@@ -1857,9 +2076,25 @@ impl VoxelEngineApp {
 
                         let btn1 = "[ OYUNA DON ]";
                         push_string(&mut text_vertices, btn1, cx - (btn1.chars().count() as f32 * size * 0.55) / 2.0, cy - 20.0 * ui_scale, size, [0.4, 1.0, 0.4, 1.0]);
-                        
+
+                        // Co-op LAN: Dünyayı Paylaş / durum
+                        let lan_text = if self.net.is_some() { "[ COK OYUNCU ACIK ]" } else { "[ DUNYAYI PAYLAS (LAN) ]" };
+                        let lan_color = if self.net.is_some() { [0.4, 0.8, 1.0, 1.0] } else { [1.0, 1.0, 0.4, 1.0] };
+                        push_string(&mut text_vertices, lan_text, cx - (lan_text.chars().count() as f32 * size * 0.55) / 2.0, cy + 10.0 * ui_scale, size, lan_color);
+
+                        // Co-op İNTERNET: kod al / kodu göster
+                        let net_text = if let Some(code) = &self.coop_code {
+                            format!("[ KOD: {} ]", code)
+                        } else if self.pending_host.is_some() {
+                            "[ KOD ALINIYOR... ]".to_string()
+                        } else {
+                            "[ INTERNETTE PAYLAS (KOD) ]".to_string()
+                        };
+                        let net_color = if self.coop_code.is_some() { [0.4, 1.0, 0.6, 1.0] } else { [0.6, 0.9, 1.0, 1.0] };
+                        push_string(&mut text_vertices, &net_text, cx - (net_text.chars().count() as f32 * size * 0.55) / 2.0, cy + 40.0 * ui_scale, size, net_color);
+
                         let btn2 = "[ KAYDET VE MENUYE DON ]";
-                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 40.0 * ui_scale, size, [1.0, 0.4, 0.4, 1.0]);
+                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 70.0 * ui_scale, size, [1.0, 0.4, 0.4, 1.0]);
                     }
 
                     // Dinamik Text Buffer'a Kopyala

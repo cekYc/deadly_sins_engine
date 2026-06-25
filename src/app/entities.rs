@@ -9,11 +9,26 @@ use cgmath::Vector3;
 
 impl VoxelEngineApp {
     pub(crate) fn update_entities(&mut self, dt: f32) {
-        // --- Doğurma (spawn) ---
+        // Tüm oyuncuların göz konumları (host + uzak). Yaratıklar EN YAKIN oyuncuyu
+        // hedefler; doğurma da oyuncular arasında dağıtılır → co-op'ta herkesin
+        // çevresinde can olur, sadece host'un değil.
+        let mut players: Vec<(u32, [f32; 3])> = Vec::with_capacity(1 + self.remote_players.len());
+        if let Some(p) = self.camera_pos {
+            players.push((self.my_net_id, [p.x, p.y, p.z]));
+        }
+        for (id, rp) in &self.remote_players {
+            players.push((*id, [rp.x, rp.y, rp.z]));
+        }
+        if players.is_empty() {
+            return;
+        }
+
+        // --- Doğurma (spawn): oyuncular arasında sırayla bir anchor seç ---
         self.entity_spawn_timer -= dt;
         if self.entity_spawn_timer <= 0.0 {
             self.entity_spawn_timer = 5.0;
-            self.try_spawn_entity();
+            let idx = (self.next_entity_id as usize) % players.len();
+            self.try_spawn_entity(players[idx].1);
         }
 
         // --- Arındırma: Işık Taşı çevresindeki kirliliği yavaşça geri al ---
@@ -23,27 +38,42 @@ impl VoxelEngineApp {
             self.cleanse_corruption();
         }
 
-        let player = match self.camera_pos {
-            Some(p) => [p.x, p.y, p.z],
-            None => return,
-        };
-
-        // Oyuncunun ayakları su içinde mi? (Abyssal Snare çekimi için)
-        let player_in_water = {
-            let fx = player[0].floor() as i32;
-            let fy = player[1].floor() as i32;
-            let fz = (player[2] - 1.6).floor() as i32; // ayak hizası
-            let b = self.get_block_global(fx, fy, fz);
-            b == 6 || (b >= 100 && b <= 106)
-        };
+        // Her oyuncunun ayakları su içinde mi? (Abyssal Snare çekimi için, hedef bazlı)
+        let players_water: Vec<bool> = players
+            .iter()
+            .map(|(_, pos)| {
+                let fx = pos[0].floor() as i32;
+                let fy = pos[1].floor() as i32;
+                let fz = (pos[2] - 1.6).floor() as i32; // ayak hizası
+                let b = self.get_block_global(fx, fy, fz);
+                b == 6 || (b >= 100 && b <= 106)
+            })
+            .collect();
 
         // entities'i geçici olarak dışarı alıyoruz: is_solid kapanışı self'i ödünç
         // alırken varlıkları aynı anda &mut gezebilmek için (borrow checker).
         let mut ents = std::mem::take(&mut self.entities);
-        let mut hits: Vec<EntityHit> = Vec::new();
+        let mut hits: Vec<(u32, EntityHit)> = Vec::new(); // (hedef oyuncu id, vuruş)
         let mut corrupt_at: Vec<(i32, i32, i32)> = Vec::new();
 
         for e in ents.iter_mut() {
+            // EN YAKIN oyuncuyu hedef seç
+            let mut best_i = 0usize;
+            let mut best_d2 = f32::MAX;
+            for (i, (_, pos)) in players.iter().enumerate() {
+                let dx = pos[0] - e.x;
+                let dy = pos[1] - e.y;
+                let dz = pos[2] - e.z;
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_i = i;
+                }
+            }
+            let target = players[best_i].1;
+            let target_id = players[best_i].0;
+            let target_in_water = players_water[best_i];
+
             // Oyuncu çarpışmasıyla aynı geçilebilirlik kuralı: hava/su/bitki/eşya geçilir.
             let is_solid = |bx: i32, by: i32, bz: i32| -> bool {
                 let b = self.get_block_global(bx, by, bz);
@@ -52,8 +82,8 @@ impl VoxelEngineApp {
                 let item = (b >= 42 && b <= 52) || b == 113 || b == 114;
                 b != 0 && !water && !plant && !item
             };
-            if let Some(hit) = e.update(dt, player, player_in_water, &is_solid) {
-                hits.push(hit);
+            if let Some(hit) = e.update(dt, target, target_in_water, &is_solid) {
+                hits.push((target_id, hit));
             }
             if e.wants_corrupt {
                 e.wants_corrupt = false;
@@ -69,35 +99,34 @@ impl VoxelEngineApp {
             }
         }
 
-        // Ölüleri VE oyuncudan çok uzaklaşanları çıkar (cap dolup spawn kurumasın;
-        // uzakta kaybolan/çukura düşen varlıklar slot işgal etmesin).
+        // Ölüleri VE TÜM oyunculardan çok uzaklaşanları çıkar (cap dolup spawn kurumasın;
+        // uzakta kaybolan/çukura düşen varlıklar slot işgal etmesin). Co-op: herhangi
+        // bir oyuncuya yakınsa kalsın (host'tan uzakta ama bir joiner'ın yanındaki yaratık
+        // silinmesin).
         let despawn_r2 = 72.0_f32 * 72.0;
         ents.retain(|e| {
             if e.is_dead() { return false; }
-            let dx = e.x - player[0];
-            let dy = e.y - player[1];
-            let dz = e.z - player[2];
-            dx * dx + dy * dy + dz * dz <= despawn_r2
+            players.iter().any(|(_, pos)| {
+                let dx = e.x - pos[0];
+                let dy = e.y - pos[1];
+                let dz = e.z - pos[2];
+                dx * dx + dy * dy + dz * dz <= despawn_r2
+            })
         });
         self.entities = ents;
 
-        // --- Etkileri oyuncuya uygula ---
-        for hit in hits {
-            if hit.damage > 0.0 && self.game_mode != GameMode::Creative {
-                self.player_state.take_damage(hit.damage);
-            }
-            // Yatay itme input tarafından ezilmesin diye knockback_velocity'ye gider.
-            self.knockback_velocity.x += hit.knockback[0];
-            self.knockback_velocity.y += hit.knockback[1];
-            let kz = hit.knockback[2];
-            if kz < 0.0 {
-                // Aşağı çekim (Snare): nazik sabit batış hızı; asla slam yok → ölümcül değil.
-                // Sadece oyuncunun yukarı çıkışını keser, kalanı oksijen mekaniğine bırakır.
-                if self.player_velocity.z > kz {
-                    self.player_velocity.z = kz;
-                }
-            } else {
-                self.player_velocity.z += kz; // yukarı pop (Echo)
+        // --- Etkileri hedef oyuncuya uygula ---
+        // Hedef host'un kendisiyse yerel uygula; uzak bir oyuncuysa ona EntityHitPlayer
+        // yolla (yalnızca o client kendi id'sini görünce hasarı+geri itmeyi uygular).
+        for (target_id, hit) in hits {
+            if target_id == self.my_net_id {
+                self.apply_local_entity_hit(hit.damage, hit.knockback);
+            } else if let Some(net) = &self.net {
+                net.send_all(&crate::net::NetMessage::EntityHitPlayer {
+                    target_id,
+                    damage: hit.damage,
+                    knockback: hit.knockback,
+                });
             }
         }
 
@@ -107,17 +136,43 @@ impl VoxelEngineApp {
         }
 
         // --- Cursed Taint ölünce değerli ganimet düşür (v0.1.9 item entity) ---
+        // Co-op'ta host-yetkili ağ eşyası (herkes görür/toplayabilir); tek oyuncuda yerel.
+        let coop = self.net.is_some();
         for (cx, cy, cz) in loot_at {
-            self.spawn_drop(cx, cy, cz, 9, 2); // Işık Taşı ×2
+            if coop {
+                self.spawn_drop_networked(cx, cy, cz, 9, 2); // Işık Taşı ×2
+            } else {
+                self.spawn_drop(cx, cy, cz, 9, 2);
+            }
         }
     }
 
-    /// Karada, oyuncudan belirli uzaklıkta rastgele bir noktada bir Echo doğurur.
-    /// Yüklü olmayan chunk'larda tüm bloklar 0 döndüğü için zemin bulunamaz → doğmaz.
-    /// Ortama göre uygun bir varlık doğurur: derin suda Abyssal Snare, karada
-    /// çoğunlukla Echo (ara sıra Cursed Taint). Yüklü olmayan chunk'larda tüm
-    /// bloklar 0 döndüğü için zemin bulunamaz → doğmaz.
-    fn try_spawn_entity(&mut self) {
+    /// Bir yaratığın bu tick'teki vuruşunu YEREL oyuncuya uygular (host kendi vuruşu için,
+    /// client de host'tan gelen EntityHitPlayer için aynı yolu kullanır).
+    pub(crate) fn apply_local_entity_hit(&mut self, damage: f32, knockback: [f32; 3]) {
+        if damage > 0.0 && self.game_mode != GameMode::Creative {
+            self.player_state.take_damage(damage);
+        }
+        // Yatay itme input tarafından ezilmesin diye knockback_velocity'ye gider.
+        self.knockback_velocity.x += knockback[0];
+        self.knockback_velocity.y += knockback[1];
+        let kz = knockback[2];
+        if kz < 0.0 {
+            // Aşağı çekim (Snare): nazik sabit batış hızı; asla slam yok → ölümcül değil.
+            // Sadece oyuncunun yukarı çıkışını keser, kalanı oksijen mekaniğine bırakır.
+            if self.player_velocity.z > kz {
+                self.player_velocity.z = kz;
+            }
+        } else {
+            self.player_velocity.z += kz; // yukarı pop (Echo)
+        }
+    }
+
+    /// `anchor` (bir oyuncunun göz konumu) çevresinde belirli uzaklıkta rastgele bir
+    /// noktada uygun bir varlık doğurur: derin suda Abyssal Snare, karada çoğunlukla
+    /// Echo (ara sıra Cursed Taint). Yüklü olmayan chunk'larda tüm bloklar 0 döndüğü
+    /// için zemin bulunamaz → doğmaz.
+    fn try_spawn_entity(&mut self, anchor: [f32; 3]) {
         if self.entities.len() >= 12 { return; } // küresel üst sınır
 
         // Taint sayısını sınırla: gezindikleri için fazlası tüm dünyayı kirletir
@@ -125,10 +180,7 @@ impl VoxelEngineApp {
             .filter(|e| e.entity_type == EntityType::CursedTaint)
             .count();
 
-        let p = match self.camera_pos {
-            Some(p) => p,
-            None => return,
-        };
+        let p = cgmath::Point3::new(anchor[0], anchor[1], anchor[2]);
 
         // Zaman tabanlı basit xorshift tohumu (rand bağımlılığı yok)
         let nanos = std::time::SystemTime::now()
@@ -247,6 +299,7 @@ impl VoxelEngineApp {
                     // çamur, kireçtaşı, kar (cevher/su/buz/yapı/bitki dönüşmez)
                     if matches!(b, 1 | 2 | 3 | 5 | 10 | 11 | 12 | 13 | 14) {
                         self.set_block(x, y, z, CORRUPT_ID);
+                        self.player_block_edit(x, y, z, CORRUPT_ID); // co-op: client'lar da görsün
                     }
                 }
             }
@@ -284,6 +337,7 @@ impl VoxelEngineApp {
                             let above = self.get_block_global(x, y, z + 1);
                             let new_id = if above == 0 { 1 } else { 3 }; // açıksa çim, değilse toprak
                             self.set_block(x, y, z, new_id);
+                            self.player_block_edit(x, y, z, new_id); // co-op: client'lar da görsün
                             budget -= 1;
                         }
                     }
@@ -323,10 +377,50 @@ impl VoxelEngineApp {
             }
         }
 
+        // PvP: en yakın uzak oyuncuyu da koni içinde ara
+        let mut best_player: Option<(u32, f32, f32, f32)> = None; // (id, dist, dirx, diry)
+        for (id, rp) in &self.remote_players {
+            let dx = rp.x - cam_pos.x;
+            let dy = rp.y - cam_pos.y;
+            let dz = (rp.z - 0.9) - cam_pos.z; // gövde ortası
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist > reach || dist < 1e-4 { continue; }
+            let dot = (dx * cam_front.x + dy * cam_front.y + dz * cam_front.z) / (dist * fl);
+            if dot < 0.9 { continue; } // ~25° bakış konisi
+            if best_player.map_or(true, |(_, bd, _, _)| dist < bd) {
+                let hl = (dx * dx + dy * dy).sqrt().max(1e-4);
+                best_player = Some((*id, dist, dx / hl, dy / hl));
+            }
+        }
+
+        // İki hedef de koni içindeyse yakını seç. Oyuncu kazanırsa PvP vuruşu yolla.
+        let entity_dist = best.map(|(_, d)| d).unwrap_or(f32::MAX);
+        if let Some((id, pdist, dirx, diry)) = best_player {
+            if pdist <= entity_dist {
+                let knockback = [dirx * 7.0, diry * 7.0, 4.0];
+                if let Some(net) = &self.net {
+                    net.send_all(&crate::net::NetMessage::PlayerHit { target_id: id, damage: dmg, knockback });
+                }
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/break.ogg");
+                }
+                return;
+            }
+        }
+
         if let Some((i, _)) = best {
-            let e = &mut self.entities[i];
-            e.health -= dmg;
-            e.on_damage();
+            // Co-op client: hasarı doğrudan uygulama — host-yetkili, host'a istek yolla
+            let is_client = self.net.as_ref().map_or(false, |n| !n.is_host);
+            if is_client {
+                let id = self.entities[i].id;
+                if let Some(net) = &self.net {
+                    net.send_all(&crate::net::NetMessage::AttackEntity { id, dmg });
+                }
+            } else {
+                let e = &mut self.entities[i];
+                e.health -= dmg;
+                e.on_damage();
+            }
             if let Some(audio) = &self.audio_engine {
                 audio.play_sound("sounds/break.ogg");
             }
@@ -363,6 +457,7 @@ impl VoxelEngineApp {
                         e.move_phase,
                         amp,
                         0.0,
+                        0.0,
                         light,
                         false,
                         &mut verts,
@@ -385,7 +480,7 @@ impl VoxelEngineApp {
                     Self::push_model(
                         &crate::models::SNARE_MODEL,
                         [e.x, e.y, e.z],
-                        yaw, 0.0, 0.0, 0.0, light, false,
+                        yaw, 0.0, 0.0, 0.0, 0.0, light, false,
                         &mut verts, &mut indices,
                     );
                 }
@@ -401,12 +496,32 @@ impl VoxelEngineApp {
                     Self::push_model(
                         &crate::models::TAINT_MODEL,
                         [e.x, e.y, e.z + bob],
-                        yaw, 0.0, 0.0, 0.0, light, false,
+                        yaw, 0.0, 0.0, 0.0, 0.0, light, false,
                         &mut verts, &mut indices,
                     );
                 }
             }
         }
+
+        // --- Uzak oyuncular (co-op): PLAYER_MODEL ile avatar çiz ---
+        for rp in self.remote_players.values() {
+            let crouch = if rp.sneak { 0.25 } else { 0.0 }; // çömelme: avatar alçalır
+            let foot = [rp.x, rp.y, rp.z - crate::models::PLAYER_EYE_HEIGHT - crouch];
+            let fx = foot[0].floor() as i32;
+            let fy = foot[1].floor() as i32;
+            let fz = (foot[2] + 1.0) as i32;
+            let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
+            let torch = self.get_torchlight(fx, fy, fz) as f32;
+            let light = sun + torch * 16.0;
+            Self::push_model(
+                &crate::models::PLAYER_MODEL,
+                foot,
+                rp.yaw,
+                rp.move_phase, rp.amp, rp.arm_swing, -rp.pitch.to_radians(), light, false,
+                &mut verts, &mut indices,
+            );
+        }
+
         (verts, indices)
     }
 
@@ -456,10 +571,11 @@ impl VoxelEngineApp {
         // suratı kaplamasın, ön gövde → bacak → ayak görünsün. (tunable: 0.3)
         let back = if hide_head { 0.3 } else { 0.0 };
         let (s, c) = yaw.sin_cos();
+        let crouch = if self.is_sneaking { 0.25 } else { 0.0 }; // çömelme: model alçalır
         let foot = [
             eye.x - c * back,
             eye.y - s * back,
-            eye.z - crate::models::PLAYER_EYE_HEIGHT,
+            eye.z - crate::models::PLAYER_EYE_HEIGHT - crouch,
         ];
         let speed = (self.player_velocity.x * self.player_velocity.x
             + self.player_velocity.y * self.player_velocity.y)
@@ -478,6 +594,7 @@ impl VoxelEngineApp {
             self.player_move_phase,
             amp,
             self.arm_swing,
+            -self.pitch.to_radians(), // 3. şahışta kafa bakış yönüne eğilsin
             light,
             hide_head,
             verts,
@@ -512,6 +629,7 @@ impl VoxelEngineApp {
         phase: f32,
         amp: f32,
         arm_swing: f32,
+        head_pitch: f32, // kafa yukarı/aşağı eğimi (radyan; yalnızca Head parçası)
         light: f32,
         skip_head: bool,
         verts: &mut Vec<Vertex>,
@@ -544,6 +662,10 @@ impl VoxelEngineApp {
             // Sağ kol (ana el): kır/atak/koy vuruş chop'u (öne savrulur, geri döner)
             if part.part == BodyPart::ArmR && arm_swing > 0.0 {
                 angle -= (arm_swing * std::f32::consts::PI).sin() * 1.5;
+            }
+            // Kafa: yukarı/aşağı bakış eğimi (pitch) — pivot boyundan döner
+            if part.part == BodyPart::Head {
+                angle += head_pitch;
             }
             let (s_sw, c_sw) = angle.sin_cos();
             let pv = part.pivot;

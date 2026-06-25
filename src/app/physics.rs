@@ -84,6 +84,7 @@ impl VoxelEngineApp {
                 for (i, (bid, cnt)) in to_drop.into_iter().enumerate() {
                     let ang = i as f32 * 1.3;
                     self.dropped_items.push(DroppedItem {
+                        id: 0,
                         x: death_pos.x + ang.cos() * 0.5,
                         y: death_pos.y + ang.sin() * 0.5,
                         z: death_pos.z - 0.5,
@@ -521,11 +522,18 @@ impl VoxelEngineApp {
 
         // YERE DÜŞEN EŞYALARI GÜNCELLE (yerçekimi + toplama)
         {
+            // Co-op client: host-yetkili (id>0) eşyaları İŞLEMEZ — konumları snapshot'tan
+            // gelir, toplama host'ta yapılır. Yalnızca kendi yerel (id==0) eşyalarını işler.
+            let coop_client = self.net.as_ref().map_or(false, |n| !n.is_host);
             let pick_x = cam_pos.x;
             let pick_y = cam_pos.y;
             let pick_z = cam_pos.z - 0.9; // oyuncu gövde ortasına yakın nokta
             let mut di = 0;
             while di < self.dropped_items.len() {
+                if coop_client && self.dropped_items[di].id != 0 {
+                    di += 1;
+                    continue;
+                }
                 // Item'in chunk'ı yüklü değilse dondur: yaşlanmaz, despawn olmaz (uzaktayken kalıcı)
                 let icx = (self.dropped_items[di].x / 16.0).floor() as i32;
                 let icy = (self.dropped_items[di].y / 16.0).floor() as i32;
