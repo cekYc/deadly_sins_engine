@@ -65,21 +65,17 @@ impl VoxelEngineApp {
                         } else if self.game_state == GameState::JoinInput
                             && kb_event.logical_key == Key::Named(NamedKey::Enter)
                         {
-                            // Nokta içeriyorsa LAN IP (port yoksa 25565), değilse relay KODU.
+                            // Sadece LAN: girilen host'un IP'si (port yazılmadıysa 25565 eklenir).
                             let raw = self.input_buffer.trim().to_string();
-                            if raw.is_empty() {
-                                // boş giriş: bir şey yapma
-                            } else if raw.contains('.') {
+                            if !raw.is_empty() {
                                 let addr = if raw.contains(':') { raw } else { format!("{}:25565", raw) };
                                 self.coop_join(&addr);
-                            } else {
-                                self.coop_join_relay(&raw); // internet: kod ile katıl
                             }
                             // Welcome gelince update_net coop_enter_host_world'ü çağırır.
                         } else if let Key::Character(c) = kb_event.logical_key.as_ref() {
                             let ok = if self.game_state == GameState::JoinInput {
-                                // IP rakam/./: VE relay kodu (harf/rakam) yazılabilsin
-                                c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == ':')
+                                // LAN IP: yalnızca rakam, nokta ve iki nokta (port) yazılabilir
+                                c.chars().all(|ch| ch.is_ascii_digit() || ch == '.' || ch == ':')
                             } else {
                                 c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_')
                             };
@@ -449,7 +445,7 @@ impl VoxelEngineApp {
                         }
                         // DUNYAYI PAYLAS (LAN host)
                         else if my > cy && my < cy + 30.0 * ui_scale {
-                            if self.net.is_none() && self.pending_host.is_none() {
+                            if self.net.is_none() {
                                 self.coop_host();
                             }
                             self.game_state = GameState::Playing;
@@ -458,20 +454,9 @@ impl VoxelEngineApp {
                                 window.set_cursor_visible(false);
                             }
                         }
-                        // INTERNETTE PAYLAS (relay üzerinden kod al)
-                        else if my > cy + 30.0 * ui_scale && my < cy + 60.0 * ui_scale {
-                            if self.net.is_none() && self.pending_host.is_none() {
-                                self.coop_host_relay();
-                            }
-                            self.game_state = GameState::Playing;
-                            if let Some(window) = &self.window {
-                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                window.set_cursor_visible(false);
-                            }
-                        }
                         // SAVE AND QUIT
-                        else if my > cy + 60.0 * ui_scale && my < cy + 90.0 * ui_scale {
-                            self.coop_disconnect(); // sunucuyu/bağlantıyı kapat (port serbest kalsın)
+                        else if my > cy + 30.0 * ui_scale && my < cy + 60.0 * ui_scale {
+                            self.coop_disconnect(); // bağlantıyı kapat (port serbest kalsın)
                             self.save_world();
                             self.save_player_data();
                             self.game_state = GameState::MainMenu;
@@ -2040,17 +2025,17 @@ impl VoxelEngineApp {
                         let cx = current_extent.width as f32 / 2.0;
                         let size = 16.0 * ui_scale;
                         let mut cy = 120.0 * ui_scale;
-                        let title = "COK OYUNCUYA KATIL";
+                        let title = "COK OYUNCUYA KATIL (LAN)";
                         push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
                         cy += 70.0 * ui_scale;
-                        let input_text = format!("KOD veya IP: {}", self.input_buffer);
+                        let input_text = format!("IP: {}", self.input_buffer);
                         push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
                         cy += 50.0 * ui_scale;
-                        let hint1 = "Internet: arkadasinin KODUNU yaz (orn. ABC234)";
-                        push_string(&mut text_vertices, hint1, cx - (hint1.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.9, 1.0, 1.0]);
+                        let hint1 = "Host'un ayni agdaki IP'sini yaz (orn. 192.168.1.5)";
+                        push_string(&mut text_vertices, hint1, cx - (hint1.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.8, 0.6, 1.0]);
                         cy += 30.0 * ui_scale;
-                        let hint2 = "LAN: nokta iceren IP yaz (orn. 192.168.1.5)";
-                        push_string(&mut text_vertices, hint2, cx - (hint2.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.8, 0.6, 1.0]);
+                        let hint2 = "Host bu IP'yi DUNYAYI PAYLAS ekraninda gorur";
+                        push_string(&mut text_vertices, hint2, cx - (hint2.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.55, 0.7, 0.9, 1.0]);
                         cy += 30.0 * ui_scale;
                         let hint = "ENTER = baglan    ESC = geri";
                         push_string(&mut text_vertices, hint, cx - (hint.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.6, 0.6, 1.0]);
@@ -2077,24 +2062,31 @@ impl VoxelEngineApp {
                         let btn1 = "[ OYUNA DON ]";
                         push_string(&mut text_vertices, btn1, cx - (btn1.chars().count() as f32 * size * 0.55) / 2.0, cy - 20.0 * ui_scale, size, [0.4, 1.0, 0.4, 1.0]);
 
-                        // Co-op LAN: Dünyayı Paylaş / durum
-                        let lan_text = if self.net.is_some() { "[ COK OYUNCU ACIK ]" } else { "[ DUNYAYI PAYLAS (LAN) ]" };
+                        // Co-op DÜNYA PAYLAŞ butonu (LAN host). Aktifken durum etiketine döner;
+                        // paylaşılacak LAN adresi butonların altında ayrı satırda gösterilir.
+                        let is_hosting = self.net.as_ref().map_or(false, |n| n.is_host);
+                        let lan_text = if is_hosting { "[ COK OYUNCU ACIK (LAN) ]" } else { "[ DUNYAYI PAYLAS (LAN) ]" };
                         let lan_color = if self.net.is_some() { [0.4, 0.8, 1.0, 1.0] } else { [1.0, 1.0, 0.4, 1.0] };
                         push_string(&mut text_vertices, lan_text, cx - (lan_text.chars().count() as f32 * size * 0.55) / 2.0, cy + 10.0 * ui_scale, size, lan_color);
 
-                        // Co-op İNTERNET: kod al / kodu göster
-                        let net_text = if let Some(code) = &self.coop_code {
-                            format!("[ KOD: {} ]", code)
-                        } else if self.pending_host.is_some() {
-                            "[ KOD ALINIYOR... ]".to_string()
-                        } else {
-                            "[ INTERNETTE PAYLAS (KOD) ]".to_string()
-                        };
-                        let net_color = if self.coop_code.is_some() { [0.4, 1.0, 0.6, 1.0] } else { [0.6, 0.9, 1.0, 1.0] };
-                        push_string(&mut text_vertices, &net_text, cx - (net_text.chars().count() as f32 * size * 0.55) / 2.0, cy + 40.0 * ui_scale, size, net_color);
-
                         let btn2 = "[ KAYDET VE MENUYE DON ]";
-                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 70.0 * ui_scale, size, [1.0, 0.4, 0.4, 1.0]);
+                        push_string(&mut text_vertices, btn2, cx - (btn2.chars().count() as f32 * size * 0.55) / 2.0, cy + 40.0 * ui_scale, size, [1.0, 0.4, 0.4, 1.0]);
+
+                        // Host isek: arkadaşların KATIL ekranına yazacağı LAN adresini buton
+                        // bloğunun ALTINDA göster (aynı ağ = sunucusuz, sıfır kurulum).
+                        if is_hosting {
+                            let small = size * 0.62;
+                            let mut iy = cy + 80.0 * ui_scale;
+                            let head = "AYNI AGDAKI ARKADASIN KATIL EKRANINA YAZSIN:";
+                            push_string(&mut text_vertices, head, cx - (head.chars().count() as f32 * small * 0.55) / 2.0, iy, small, [0.85, 0.85, 0.85, 1.0]);
+                            iy += 28.0 * ui_scale;
+                            let addr = match &self.coop_lan_ip {
+                                Some(ip) => format!("{ip}"),
+                                None => "(IP bulunamadi - ipconfig ile bak)".to_string(),
+                            };
+                            let addr_col = if self.coop_lan_ip.is_some() { [0.6, 1.0, 0.7, 1.0] } else { [1.0, 0.7, 0.5, 1.0] };
+                            push_string(&mut text_vertices, &addr, cx - (addr.chars().count() as f32 * size * 0.55) / 2.0, iy, size, addr_col);
+                        }
                     }
 
                     // Dinamik Text Buffer'a Kopyala

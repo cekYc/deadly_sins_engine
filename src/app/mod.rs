@@ -101,10 +101,6 @@ pub struct VoxelEngineApp {
     /// katılma denemesi ayrı thread'de connect eder (yanlış adres UI'ı dondurmasın);
     /// sonuç (Net veya hata) bu kanaldan gelir, update_net her kare yoklar.
     pending_join: Option<std::sync::mpsc::Receiver<Result<crate::net::Net, String>>>,
-    /// relay üzerinden host olma denemesi (ayrı thread'de connect); sonuç (Net + kod).
-    pending_host: Option<std::sync::mpsc::Receiver<Result<(crate::net::Net, String), String>>>,
-    /// relay host'tan dönen paylaşım kodu (PauseMenu'de gösterilir; arkadaşlar bununla katılır)
-    coop_code: Option<String>,
     /// bu oyuncunun adı (ana menüde belirlenir; varsayılan "Player"; dosyada saklanır)
     nickname: String,
     /// id → görünen ad (host-yetkili roster; isim etiketlerinde kullanılır)
@@ -119,6 +115,9 @@ pub struct VoxelEngineApp {
     next_drop_id: u32,
     /// oyuncu çömeliyor mu (ControlLeft) — avatar çömelme animasyonu + ağ senkronu için
     is_sneaking: bool,
+    /// Host'un LAN IPv4'ü (paylaşınca hemen belirlenir). Aynı ağdaki arkadaşlar bunu
+    /// yazarak sunucusuz, sıfır kurulumla katılır (PauseMenu'de gösterilir).
+    coop_lan_ip: Option<String>,
 
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: Option<vk::CommandPool>,
@@ -302,8 +301,6 @@ impl Default for VoxelEngineApp {
             net_send_timer: 0.0,
             coop_send_queue: Vec::new(),
             pending_join: None,
-            pending_host: None,
-            coop_code: None,
             nickname: std::fs::read_to_string("nickname.txt")
                 .ok()
                 .map(|s| s.trim().to_string())
@@ -315,6 +312,7 @@ impl Default for VoxelEngineApp {
             chat_idle: 0.0,
             next_drop_id: 1,
             is_sneaking: false,
+            coop_lan_ip: None,
 
             framebuffers: Vec::new(),
             command_pool: None,

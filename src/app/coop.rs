@@ -1,16 +1,12 @@
 // ============================================================================
 //  CO-OP app-mantığı (v0.2.1) — net.rs taşıma katmanını oyuna bağlar.
-//  Host-yetkili: host gelen oyuncu/blok mesajlarını diğerlerine yayar (relay).
+//  Yalnızca LAN (aynı ağ) — sunucusuz doğrudan bağlanma. Host-yetkili: host gelen
+//  oyuncu/blok mesajlarını diğer oyunculara yeniden yayınlar.
 // ============================================================================
 use super::VoxelEngineApp;
 use crate::net::{Net, NetMessage};
 use crate::game_state::GameState;
 use crate::entities::{Entity, EntityType};
-
-/// Relay sunucunun adresi. İNTERNET üzerinden kod ile oynamak için kendi relay'ini
-/// (cargo run --release --bin relay) bir sunucuda çalıştır ve burayı onun "ip:port"'una
-/// çevir. Yerel testte relay'i bu makinede çalıştırırsan 127.0.0.1:25566 yeterli.
-pub(crate) const RELAY_ADDR: &str = "127.0.0.1:25566";
 
 /// Bir chunk'ın 4096 bloğunu RLE çiftlerine (tekrar_sayısı, blok_id) kodlar.
 /// Katmanlı/tekdüze voxel verisinde aktarımı çok küçültür.
@@ -80,45 +76,20 @@ impl VoxelEngineApp {
         }
         match Net::host(25565, self.world_seed) {
             Ok(net) => {
-                println!("🌐 CO-OP AÇIK — host, port 25565. Arkadaşların '<ip>:25565' ile katılabilir.");
+                println!("🌐 CO-OP AÇIK — host, port 25565. Aynı ağdaki arkadaşların '<ip>:25565' ile katılabilir.");
                 self.my_net_id = 0;
                 self.net = Some(net);
                 self.player_names.clear();
                 self.player_names.insert(0, self.nickname.clone());
+                // LAN IP'yi HEMEN belirle (ağ trafiği üretmez): aynı ağdaki arkadaşlar
+                // bunu yazarak sunucusuz, sıfır kurulumla katılır.
+                self.coop_lan_ip = crate::net::local_ipv4();
+                if let Some(ip) = &self.coop_lan_ip {
+                    println!("🏠 Aynı ağdaki arkadaşların KATIL → {ip} ile bağlanabilir.");
+                }
             }
             Err(e) => println!("❌ Host başlatılamadı: {e}"),
         }
-    }
-
-    /// RELAY üzerinden internete aç: connect AYRI THREAD'de (UI donmasın). Başarılıysa
-    /// update_net self.net + paylaşım kodunu (self.coop_code) kurar; kod PauseMenu'de görünür.
-    pub(crate) fn coop_host_relay(&mut self) {
-        if self.net.is_some() || self.pending_host.is_some() {
-            println!("⚠ Zaten bir ağ oturumu/denemesi açık.");
-            return;
-        }
-        let seed = self.world_seed;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Net::host_relay(RELAY_ADDR, seed).map_err(|e| e.to_string()));
-        });
-        self.pending_host = Some(rx);
-        println!("🌐 Relay'e bağlanılıyor ({RELAY_ADDR}) — kod alınıyor...");
-    }
-
-    /// RELAY üzerinden bir koda katıl: connect+el sıkışma AYRI THREAD'de (UI donmasın).
-    pub(crate) fn coop_join_relay(&mut self, code: &str) {
-        if self.net.is_some() || self.pending_join.is_some() {
-            println!("⚠ Zaten bir ağ oturumu/denemesi açık.");
-            return;
-        }
-        let code = code.trim().to_uppercase();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Net::join_relay(RELAY_ADDR, &code).map_err(|e| e.to_string()));
-        });
-        self.pending_join = Some(rx);
-        println!("🌐 Relay üzerinden bağlanılıyor (kod ile)...");
     }
 
     /// Bir host'a katıl (addr = "ip:port"). Connect AYRI THREAD'de yapılır → yanlış/erişilemez
@@ -206,8 +177,7 @@ impl VoxelEngineApp {
         self.remote_players.clear();
         self.coop_send_queue.clear();
         self.pending_join = None;
-        self.pending_host = None;
-        self.coop_code = None;
+        self.coop_lan_ip = None;
         self.player_names.clear();
         self.chat_log.clear();
         self.chat_open = false;
@@ -280,8 +250,10 @@ impl VoxelEngineApp {
         let _ = std::fs::write("nickname.txt", self.nickname.trim());
     }
 
-    /// Joiner'ın co-op envanter dosyası (nickname'e göre). Host'un dünyasında oynayan
-    /// joiner'ın world_name'i boştur → normal .player kaydı çalışmaz; envanteri burada saklarız.
+    /// Joiner'ın co-op envanter dosyası (nickname + host dünya seed'ine göre). Host'un
+    /// dünyasında oynayan joiner'ın world_name'i boştur → normal .player kaydı çalışmaz.
+    /// Seed'e göre anahtarlandığı için her host dünyası AYRI envanter tutar: yeni dünya
+    /// = sıfırdan başla, aynı dünyaya rejoin = eşyalar geri gelir.
     fn coop_player_path(&self) -> String {
         let safe: String = self
             .nickname
@@ -290,7 +262,7 @@ impl VoxelEngineApp {
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
         let safe = if safe.is_empty() { "Player".to_string() } else { safe };
-        format!("coop_{safe}.dat")
+        format!("coop_{safe}_{}.dat", self.world_seed)
     }
 
     /// Joiner: mevcut envanteri (hotbar + ana) co-op dosyasına kaydet. Konum/sandık
@@ -375,29 +347,6 @@ impl VoxelEngineApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {} // hâlâ bağlanıyor
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.pending_join = None;
-                }
-            }
-        }
-
-        // Bekleyen relay-host denemesini yokla (kod gelince sakla)
-        if let Some(rx) = &self.pending_host {
-            match rx.try_recv() {
-                Ok(Ok((net, code))) => {
-                    println!("🌐 İNTERNET AÇIK — paylaşım kodu: {code}");
-                    self.my_net_id = 0;
-                    self.net = Some(net);
-                    self.coop_code = Some(code);
-                    self.player_names.clear();
-                    self.player_names.insert(0, self.nickname.clone());
-                    self.pending_host = None;
-                }
-                Ok(Err(e)) => {
-                    println!("❌ Relay host başlatılamadı: {e}");
-                    self.pending_host = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.pending_host = None;
                 }
             }
         }
@@ -761,5 +710,33 @@ impl VoxelEngineApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rle_decode, rle_encode};
+
+    /// Host'un dünyası joiner'a RLE ile aktarılır; kodla-çöz turu bit-birebir olmalı.
+    #[test]
+    fn rle_roundtrip_preserves_chunk() {
+        // Katmanlı tipik chunk: taban taş, üstü hava, birkaç serpiştirilmiş blok.
+        let mut chunk = [0u32; 4096];
+        for (i, v) in chunk.iter_mut().enumerate() {
+            *v = if i < 1024 { 1 } else if i < 1088 { 3 } else { 0 };
+        }
+        chunk[2000] = 9;
+        chunk[4095] = 42;
+
+        let encoded = rle_encode(&chunk);
+        let decoded = rle_decode(&encoded).expect("4096 bloğa geri açılmalı");
+        assert_eq!(decoded, chunk, "RLE kodla-çöz turu chunk'ı bozdu");
+    }
+
+    /// Bozuk/eksik RLE (toplam 4096 değil) sessizce yutulmayıp None dönmeli.
+    #[test]
+    fn rle_decode_rejects_wrong_length() {
+        assert!(rle_decode(&[(10, 1)]).is_none(), "kısa RLE None dönmeli");
+        assert!(rle_decode(&[(5000, 1)]).is_none(), "taşan RLE None dönmeli");
     }
 }

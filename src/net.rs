@@ -72,13 +72,23 @@ pub struct Net {
     streams: Arc<Mutex<Vec<TcpStream>>>,
     /// ağdan gelen mesajların kuyruğu (ana döngü her kare boşaltır)
     pub inbox: Receiver<NetMessage>,
-    /// host için dinlenen port (relay modunda 0 — doğrudan dinleme yok)
+    /// host için dinlenen port (client tarafında 0 — dinlemez)
     pub port: u16,
     /// kapatma bayrağı (accept döngüsünü durdurur)
     shutdown: Arc<AtomicBool>,
-    /// relay modunda host'un kontrol kanalı (PEER bildirimleri buradan gelir).
-    /// shutdown'da kapatılınca kontrol-okuma thread'i uyanıp biter. Doğrudan modda None.
-    relay_control: Option<TcpStream>,
+}
+
+/// Bu makinenin LAN IPv4'ü (internet rotasının kaynak adresi). Ağ trafiği ÜRETMEZ —
+/// UDP soketine hedef atamak yerel yönlendirme tablosundan kaynak adresi seçer, anında döner.
+/// Host paylaştığında aynı ağdaki arkadaşların yazacağı adresi göstermek için kullanılır.
+pub fn local_ipv4() -> Option<String> {
+    use std::net::{IpAddr, UdpSocket};
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip.to_string()),
+        IpAddr::V6(_) => None,
+    }
 }
 
 const MAX_MSG: usize = 64 * 1024 * 1024; // 64 MB güvenlik kıskacı
@@ -90,24 +100,6 @@ fn write_msg(stream: &mut TcpStream, msg: &NetMessage) -> std::io::Result<()> {
     stream.write_all(&len.to_le_bytes())?;
     stream.write_all(&bytes)?;
     Ok(())
-}
-
-/// Bir soketten '\n'e kadar tek bir metin satırı okur (relay el sıkışması). Trimlenmiş döner.
-/// Tek-byte read_exact ile okur → satırdan sonraki ikili veriyi (oyun protokolü) yutmaz.
-fn read_line_net(stream: &mut TcpStream) -> std::io::Result<String> {
-    let mut buf = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        stream.read_exact(&mut byte)?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        buf.push(byte[0]);
-        if buf.len() > 256 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "satır çok uzun"));
-        }
-    }
-    Ok(String::from_utf8_lossy(&buf).trim().to_string())
 }
 
 fn read_msg(stream: &mut TcpStream) -> std::io::Result<NetMessage> {
@@ -181,7 +173,7 @@ impl Net {
             }
         });
 
-        Ok(Net { is_host: true, streams, inbox: rx, port, shutdown, relay_control: None })
+        Ok(Net { is_host: true, streams, inbox: rx, port, shutdown })
     }
 
     /// Bir host'a bağlan (addr = "ip:port"). Bağlanır bağlanmaz Hello yollar;
@@ -196,90 +188,7 @@ impl Net {
         let streams = Arc::new(Mutex::new(vec![send_clone]));
         thread::spawn(move || reader_loop(stream, tx, None));
 
-        Ok(Net { is_host: false, streams, inbox: rx, port: 0, shutdown: Arc::new(AtomicBool::new(false)), relay_control: None })
-    }
-
-    /// RELAY üzerinden host ol: relay'e GİDEN bir kontrol bağlantısı kur (NAT/firewall
-    /// sorununu çözer), relay bir KOD üretip döner. Relay her yeni client için kontrol
-    /// kanalından `PEER <token>` bildirir; buna karşılık relay'e yeni bir VERİ bağlantısı
-    /// açıp client'ı normal bir client gibi (Welcome + reader_loop) bağlarız. Oyun
-    /// protokolü tünelin üstünden değişmeden akar. Dönen String paylaşılacak kod.
-    pub fn host_relay(relay_addr: &str, seed: u32) -> std::io::Result<(Net, String)> {
-        let mut ctrl = TcpStream::connect(relay_addr)?;
-        let _ = ctrl.set_nodelay(true);
-        ctrl.write_all(b"HOST\n")?;
-        let resp = read_line_net(&mut ctrl)?;
-        let code = resp
-            .strip_prefix("CODE ")
-            .map(|s| s.to_string())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, format!("relay beklenmeyen yanıt: {resp}")))?;
-
-        let (tx, rx) = mpsc::channel();
-        let streams: Arc<Mutex<Vec<TcpStream>>> = Arc::new(Mutex::new(Vec::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-
-        let streams_c = streams.clone();
-        let shutdown_c = shutdown.clone();
-        let relay_addr_s = relay_addr.to_string();
-        let mut ctrl_reader = ctrl.try_clone()?;
-        thread::spawn(move || {
-            let mut next_id: u32 = 1;
-            loop {
-                if shutdown_c.load(Ordering::Relaxed) {
-                    break;
-                }
-                let line = match read_line_net(&mut ctrl_reader) {
-                    Ok(l) => l,
-                    Err(_) => break, // kontrol kanalı koptu (relay/host kapandı)
-                };
-                if let Some(token) = line.strip_prefix("PEER ") {
-                    // Yeni client geldi: relay'e veri bağlantısı aç, ACCEPT <token> yolla
-                    let mut data = match TcpStream::connect(&relay_addr_s) {
-                        Ok(s) => s,
-                        Err(_) => continue,
-                    };
-                    let _ = data.set_nodelay(true);
-                    if data.write_all(format!("ACCEPT {token}\n").as_bytes()).is_err() {
-                        continue;
-                    }
-                    let id = next_id;
-                    next_id += 1;
-                    if write_msg(&mut data, &NetMessage::Welcome { player_id: id, seed }).is_err() {
-                        continue;
-                    }
-                    if let Ok(clone) = data.try_clone() {
-                        streams_c.lock().unwrap().push(clone);
-                    }
-                    let txc = tx.clone();
-                    thread::spawn(move || reader_loop(data, txc, Some(id)));
-                }
-            }
-        });
-
-        Ok((
-            Net { is_host: true, streams, inbox: rx, port: 0, shutdown, relay_control: Some(ctrl) },
-            code,
-        ))
-    }
-
-    /// RELAY üzerinden bir koda katıl: relay'e bağlanıp `JOIN <kod>` yolla, `OK` bekle,
-    /// sonra tünel canlı → normal join gibi Hello yollayıp reader_loop başlat.
-    pub fn join_relay(relay_addr: &str, code: &str) -> std::io::Result<Net> {
-        let mut stream = TcpStream::connect(relay_addr)?;
-        let _ = stream.set_nodelay(true);
-        stream.write_all(format!("JOIN {}\n", code.trim()).as_bytes())?;
-        let resp = read_line_net(&mut stream)?;
-        if resp != "OK" {
-            return Err(std::io::Error::new(std::io::ErrorKind::Other, format!("relay: {resp}")));
-        }
-        write_msg(&mut stream, &NetMessage::Hello { name: "Oyuncu".into() })?;
-
-        let (tx, rx) = mpsc::channel();
-        let send_clone = stream.try_clone()?;
-        let streams = Arc::new(Mutex::new(vec![send_clone]));
-        thread::spawn(move || reader_loop(stream, tx, None));
-
-        Ok(Net { is_host: false, streams, inbox: rx, port: 0, shutdown: Arc::new(AtomicBool::new(false)), relay_control: None })
+        Ok(Net { is_host: false, streams, inbox: rx, port: 0, shutdown: Arc::new(AtomicBool::new(false)) })
     }
 
     /// Oturumu kapat: accept döngüsünü durdur (host) ve tüm bağlantıları kes.
@@ -287,12 +196,8 @@ impl Net {
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if self.is_host && self.port != 0 {
-            // doğrudan host: accept thread'i incoming()'de bloklu — kendine bağlanıp uyandır
+            // host: accept thread'i incoming()'de bloklu — kendine bağlanıp uyandır
             let _ = TcpStream::connect(("127.0.0.1", self.port));
-        }
-        if let Some(ctrl) = &self.relay_control {
-            // relay host: kontrol-okuma thread'i read'de bloklu — kanalı kapatıp uyandır
-            let _ = ctrl.shutdown(std::net::Shutdown::Both);
         }
         if let Ok(streams) = self.streams.lock() {
             for s in streams.iter() {
@@ -311,5 +216,78 @@ impl Net {
     /// Bağlı eş sayısı (host için bağlı client sayısı).
     pub fn peer_count(&self) -> usize {
         self.streams.lock().unwrap().len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// inbox'tan belirli bir mesaj tipi gelene kadar bekler (kısa poll döngüsü).
+    fn wait_recv(net: &Net, timeout: Duration) -> Option<NetMessage> {
+        let start = Instant::now();
+        loop {
+            if let Ok(m) = net.inbox.try_recv() {
+                return Some(m);
+            }
+            if start.elapsed() > timeout {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Boş bir TCP portu bul (0'a bağlan → OS atar → portu al → serbest bırak).
+    fn free_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    /// Sunucusuz doğrudan LAN bağlanması: host↔join el sıkışması ve blok
+    /// değişikliğinin iki yönde de aktığını doğrular.
+    #[test]
+    fn direct_host_join_roundtrip() {
+        let port = free_port();
+        let host = Net::host(port, 4242).expect("host bind");
+        let joiner = Net::join(&format!("127.0.0.1:{port}")).expect("join connect");
+
+        // Joiner, host'tan Welcome (id + seed) almalı.
+        let welcome = wait_recv(&joiner, Duration::from_secs(3)).expect("Welcome gelmedi");
+        match welcome {
+            NetMessage::Welcome { player_id, seed } => {
+                assert_eq!(player_id, 1, "ilk client id=1 olmalı");
+                assert_eq!(seed, 4242, "host seed'i aktarılmalı");
+            }
+            other => panic!("Welcome beklenirken {other:?} geldi"),
+        }
+
+        // Host, joiner'ın Hello'sunu almalı.
+        let hello = wait_recv(&host, Duration::from_secs(3)).expect("Hello gelmedi");
+        assert!(matches!(hello, NetMessage::Hello { .. }), "Hello beklendi, {hello:?}");
+        assert_eq!(host.peer_count(), 1, "host'a 1 client bağlı olmalı");
+
+        // Host bir blok değişikliği yayar → joiner almalı (host-yetkili senkron).
+        host.send_all(&NetMessage::BlockChange { x: 5, y: 6, z: 7, block: 9 });
+        let bc = wait_recv(&joiner, Duration::from_secs(3)).expect("BlockChange gelmedi");
+        match bc {
+            NetMessage::BlockChange { x, y, z, block } => {
+                assert_eq!((x, y, z, block), (5, 6, 7, 9));
+            }
+            other => panic!("BlockChange beklenirken {other:?} geldi"),
+        }
+
+        // Joiner → host yönü de çalışmalı (client blok koyunca host'a ulaşır).
+        joiner.send_all(&NetMessage::BlockChange { x: 1, y: 2, z: 3, block: 4 });
+        let bc2 = wait_recv(&host, Duration::from_secs(3)).expect("host'a BlockChange gelmedi");
+        assert!(matches!(bc2, NetMessage::BlockChange { x: 1, y: 2, z: 3, block: 4 }), "{bc2:?}");
+
+        // Joiner ayrılınca (üretimde coop_disconnect → net.shutdown ile sokete Shutdown
+        // uygulanır) host PlayerLeft görmeli → avatarı silinsin.
+        joiner.shutdown();
+        let left = wait_recv(&host, Duration::from_secs(3)).expect("PlayerLeft gelmedi");
+        assert!(matches!(left, NetMessage::PlayerLeft { id: 1 }), "{left:?}");
+
+        host.shutdown();
     }
 }
