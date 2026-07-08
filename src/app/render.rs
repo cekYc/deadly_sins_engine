@@ -549,15 +549,19 @@ impl VoxelEngineApp {
 
                         let max_ray_steps = 50;
                         let mut hit = false;
+                        let mut hit_t = 0.0f32; // ışının yüz sınırını geçtiği mesafe (tıklanan nokta için)
 
                         for _ in 0..max_ray_steps {
                             if side_dist_x < side_dist_y && side_dist_x < side_dist_z {
+                                hit_t = side_dist_x;
                                 side_dist_x += delta_dist_x;
                                 map_x += step_x;
                             } else if side_dist_y < side_dist_x && side_dist_y < side_dist_z {
+                                hit_t = side_dist_y;
                                 side_dist_y += delta_dist_y;
                                 map_y += step_y;
                             } else {
+                                hit_t = side_dist_z;
                                 side_dist_z += delta_dist_z;
                                 map_z += step_z;
                             }
@@ -684,6 +688,44 @@ impl VoxelEngineApp {
                                                     }
                                                 }
                                             }
+                                            // === BLOK YÖNÜ: türe göre yerleştirme yönü (bit 28-31) ===
+                                            // Işının girdiği yüzün normali (yerleştirme hücresi, vurulan
+                                            // hücrenin bu yüzünün önündedir)
+                                            let normal = (prev_map_x - map_x, prev_map_y - map_y, prev_map_z - map_z);
+                                            let place_orient: u32 = match crate::blocks::orient_kind(final_place_block) {
+                                                crate::blocks::OrientKind::Axis => {
+                                                    // Kütük tıklanan yüzün eksenine uzanır (yerde dikey, duvarda yatay)
+                                                    if normal.0 != 0 { 1 } else if normal.1 != 0 { 2 } else { 0 }
+                                                }
+                                                crate::blocks::OrientKind::Facing => {
+                                                    // Sandık/fırın/askı ön yüzü oyuncuya baksın (bakışın tersi)
+                                                    if cam_front.x.abs() > cam_front.y.abs() {
+                                                        if cam_front.x > 0.0 { 3 } else { 2 }
+                                                    } else if cam_front.y > 0.0 { 1 } else { 0 }
+                                                }
+                                                crate::blocks::OrientKind::SlabZ => {
+                                                    if normal.2 == 1 { 0 }       // bloğun üstüne → alt yarım
+                                                    else if normal.2 == -1 { 1 } // tavana → üst yarım
+                                                    else {
+                                                        // yan yüze: tıklanan noktanın yüksekliğine göre
+                                                        let hit_z = cam_pos.z + cam_front.z * hit_t;
+                                                        if hit_z - placement_z as f32 >= 0.5 { 1 } else { 0 }
+                                                    }
+                                                }
+                                                crate::blocks::OrientKind::SlabSide => {
+                                                    // Duvara koyunca duvara yapışık yarım; yere/tavana
+                                                    // koyunca oyuncuya yakın yarım
+                                                    if normal.0 == 1 { 2 }
+                                                    else if normal.0 == -1 { 3 }
+                                                    else if normal.1 == 1 { 0 }
+                                                    else if normal.1 == -1 { 1 }
+                                                    else if cam_front.x.abs() > cam_front.y.abs() {
+                                                        if cam_front.x > 0.0 { 2 } else { 3 }
+                                                    } else if cam_front.y > 0.0 { 0 } else { 1 }
+                                                }
+                                                crate::blocks::OrientKind::None => 0,
+                                            };
+
                                             // Gövdeyle (AABB) çakışan hedefi engelle (içine girmesin)
                                             let p_width = 0.8;
                                             let p_height = 1.6;
@@ -723,14 +765,14 @@ impl VoxelEngineApp {
                                                         if let Some(audio) = &self.audio_engine {
                                                             audio.play_sound("sounds/place.ogg");
                                                         }
-                                                        p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0xFFFFFF00) | (final_place_block as u32 & 0xFF);
+                                                        p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0x0FFFFF00) | (final_place_block as u32 & 0xFF) | (place_orient << 28);
 
                                                         if final_place_block == 9 {
                                                             self.light_sources.insert((placement_x, placement_y, placement_z));
                                                             self.propagate_torchlight(placement_x, placement_y, placement_z, 15);
                                                             self.propagate_heat(placement_x, placement_y, placement_z, 160); // Torch emits heat
                                                         } else {
-                                                            let is_transparent = final_place_block == 0 || final_place_block == 6 || final_place_block == 7 || final_place_block == 8 || final_place_block == 15 || final_place_block == 40 || final_place_block == 41 || final_place_block == 42 || (final_place_block >= 26 && final_place_block <= 32) || (final_place_block >= 100 && final_place_block <= 106) || (final_place_block >= 43 && final_place_block <= 52);
+                                                            let is_transparent = crate::blocks::light_transparent(final_place_block);
                                                             self.light_sources.remove(&(placement_x, placement_y, placement_z));
                                                             if !is_transparent {
                                                                 self.remove_torchlight(placement_x, placement_y, placement_z);
@@ -749,8 +791,9 @@ impl VoxelEngineApp {
                                                         );
                                                         self.evaluate_and_propagate_support(placement_x, placement_y, placement_z);
 
-                                                        // Co-op: yerleştirilen bloğu kaydet + yay
-                                                        self.player_block_edit(placement_x, placement_y, placement_z, final_place_block as u32);
+                                                        // Co-op: yerleştirilen bloğu YÖNÜYLE kaydet + yay
+                                                        // (yön, blok id'sinin kullanılmayan üst 4 bitinde taşınır)
+                                                        self.player_block_edit(placement_x, placement_y, placement_z, (final_place_block as u32 & 0xFF) | (place_orient << 28));
 
                                                         // Blok oyuncuyla çakışıyorsa oyuncuyu yatayda en yakın boş tarafa it (içinde sıkışma)
                                                         let pw = 0.4;
@@ -1943,7 +1986,7 @@ impl VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.2";
+                        let title = "PROJECT M - Alpha v0.2.1";
                         let title_size = size * 1.15; // ekrana sığsın
                         let title_w = title.chars().count() as f32 * title_size * 0.55;
                         push_string(&mut text_vertices, title, cx - title_w / 2.0, cy - 100.0 * ui_scale, title_size, [1.0, 0.2, 0.2, 1.0]);

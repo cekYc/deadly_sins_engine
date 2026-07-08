@@ -123,11 +123,21 @@ impl VoxelEngineApp {
         if self.world_name.is_empty() { return; }
         
         if self.world_seed == 0 {
-            let time_now = std::time::SystemTime::now()
+            let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or(std::time::Duration::ZERO)
-                .as_millis();
-            self.world_seed = (time_now % u32::MAX as u128) as u32;
+                .as_nanos();
+            // Ardışık oluşturulan dünyaların zaman damgaları birbirine yakındır;
+            // avalanche karıştırıcı (splitmix64 finalizeri) sayesinde 1 birimlik
+            // fark bile bambaşka bir seed üretir → "yeni dünya eskisine benziyor" olmaz.
+            let mut s = (nanos as u64) ^ ((nanos >> 64) as u64);
+            s ^= s >> 33;
+            s = s.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+            s ^= s >> 33;
+            s = s.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+            s ^= s >> 33;
+            self.world_seed = (s as u32) ^ ((s >> 32) as u32);
+            if self.world_seed == 0 { self.world_seed = 0x9E37_79B9; } // 0 = "yeni üret" işareti
         }
         
         std::fs::create_dir_all("worlds").unwrap_or(());
@@ -153,6 +163,7 @@ impl VoxelEngineApp {
             writeln!(file, "pos={},{},{}", p.x, p.y, p.z).unwrap();
             writeln!(file, "rot={},{}", self.yaw, self.pitch).unwrap();
             writeln!(file, "stats={},{},{},{}", self.player_state.health, self.player_state.hunger, self.player_state.oxygen, self.player_state.body_temperature).unwrap();
+            writeln!(file, "time={}", self.day_time).unwrap();
             for (i, slot) in self.inventory.slots.iter().enumerate() {
                 if let Some(item) = slot {
                     writeln!(file, "inv_{}={},{}", i, item.block_id, item.count).unwrap();
@@ -190,20 +201,17 @@ impl VoxelEngineApp {
     pub(crate) fn find_spawn(&self) -> cgmath::Point3<f32> {
         let height = crate::world::terrain::make_height_fn(self.world_seed);
         let seed = self.world_seed;
-        // terrain.rs'deki ağaç yerleşim hash'i: (tx*31 ^ ty*17) + seed) % 1000 < tree_chance.
-        // Biyom bilinmediği için eşiği en yüksek tree_chance'in (15) üstünde, temkinli
-        // tutuyoruz → ağaç olabilecek her noktayı eliyoruz.
-        let tree_at = |tx: i32, ty: i32| -> bool {
-            let h = ((tx.wrapping_mul(31) ^ ty.wrapping_mul(17)) as u32)
-                .wrapping_add(seed) % 1000;
-            h < 20
-        };
-        // Kanopi ±2 yayıldığı için spawn noktasının 5×5 komşuluğunda ağaç olmamalı
-        // (yoksa yaprakların içinde doğup sıkışıyoruz).
+        // Kanopi ±2 yayıldığı için spawn noktasının 5×5 komşuluğunda ağaç adayı
+        // olmamalı (yoksa yaprakların içinde doğup sıkışıyoruz). Biyom bilinmediği
+        // için zar eşiği en yoğun biyomunki (TREE_MAX_CHANCE) — temkinli eleme.
         let tree_near = |x: i32, y: i32| -> bool {
-            for dy in -2..=2 {
-                for dx in -2..=2 {
-                    if tree_at(x + dx, y + dy) { return true; }
+            use crate::world::terrain::{tree_candidate, TREE_CELL, TREE_MAX_CHANCE};
+            for cy in (y - 2).div_euclid(TREE_CELL)..=(y + 2).div_euclid(TREE_CELL) {
+                for cx in (x - 2).div_euclid(TREE_CELL)..=(x + 2).div_euclid(TREE_CELL) {
+                    let (gx, gy, roll) = tree_candidate(seed, cx, cy);
+                    if roll < TREE_MAX_CHANCE && (gx - x).abs() <= 2 && (gy - y).abs() <= 2 {
+                        return true;
+                    }
                 }
             }
             false
@@ -266,6 +274,9 @@ impl VoxelEngineApp {
         self.player_state.hunger = 100.0;
         self.player_state.oxygen = 20.0;
         self.player_state.body_temperature = 37.0;
+        // Gün saati dünyaya aittir: kayıttan gelmezse öğlenden başla
+        // (önceki dünyanın saati bu dünyaya taşınmasın)
+        self.day_time = 0.25;
         // Tüm envanteri ve sandıkları sıfırla (dünyalar arası karışmasın)
         self.inventory.slots = [None; 10];
         self.inventory.main = [None; 30];
@@ -291,6 +302,10 @@ impl VoxelEngineApp {
                             self.yaw = y;
                             self.pitch = p;
                         }
+                    }
+                } else if let Some(rest) = line.strip_prefix("time=") {
+                    if let Ok(t) = rest.parse::<f32>() {
+                        self.day_time = t.rem_euclid(1.0);
                     }
                 } else if let Some(rest) = line.strip_prefix("stats=") {
                     let parts: Vec<&str> = rest.split(',').collect();

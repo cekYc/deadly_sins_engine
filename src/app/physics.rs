@@ -34,14 +34,24 @@ impl VoxelEngineApp {
                     let is_plant = block_type >= 26 && block_type <= 32;
                     let is_item = (block_type >= 42 && block_type <= 52) || block_type == 113 || block_type == 114;
                     if block_type != 0 && !is_water && !is_plant && !is_item {
-                        let b_max_x = (x as f32) + 1.0;
+                        let mut b_min_x = x as f32;
+                        let mut b_max_x = (x as f32) + 1.0;
+                        let mut b_min_y = y as f32;
                         let mut b_max_y = (y as f32) + 1.0;
+                        let mut b_min_z = z as f32;
                         let mut b_max_z = (z as f32) + 1.0;
 
                         if block_type >= 115 && block_type <= 117 {
-                            b_max_z -= 0.5;
+                            // Yarım basamak: yöne göre alt (varsayılan) / üst yarım
+                            if self.get_orient(x, y, z) == 1 { b_min_z += 0.5; } else { b_max_z -= 0.5; }
                         } else if block_type >= 118 && block_type <= 120 {
-                            b_max_y -= 0.5;
+                            // Dikey kalas: dolu yarım (0:-Y, 1:+Y, 2:-X, 3:+X)
+                            match self.get_orient(x, y, z) {
+                                1 => b_min_y += 0.5,
+                                2 => b_max_x -= 0.5,
+                                3 => b_min_x += 0.5,
+                                _ => b_max_y -= 0.5,
+                            }
                         }
 
                         let p_min_x = pos.x - width / 2.0;
@@ -51,9 +61,9 @@ impl VoxelEngineApp {
                         let p_min_z = pos.z - height;
                         let p_max_z = pos.z + 0.2;
 
-                        if p_min_x < b_max_x && (x as f32) < p_max_x &&
-                           p_min_y < b_max_y && (y as f32) < p_max_y &&
-                           p_min_z < b_max_z && (z as f32) < p_max_z {
+                        if p_min_x < b_max_x && b_min_x < p_max_x &&
+                           p_min_y < b_max_y && b_min_y < p_max_y &&
+                           p_min_z < b_max_z && b_min_z < p_max_z {
                             return true;
                         }
                     }
@@ -641,7 +651,7 @@ impl VoxelEngineApp {
                 let local_y = y.rem_euclid(16);
                 let local_z = z.rem_euclid(16);
                 let block_index = (local_z * 256) + (local_y * 16) + local_x;
-                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | (block_id as u32 & 0xFF);
+                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | (block_id as u32 & 0xFF);
                 self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
             }
             self.mesh_dirty = true;

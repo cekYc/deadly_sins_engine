@@ -141,6 +141,7 @@ impl VoxelEngineApp {
         self.player_state.hunger = 100.0;
         self.player_state.oxygen = 20.0;
         self.player_state.body_temperature = 37.0;
+        self.day_time = 0.25; // önceki dünyanın saati host dünyasına taşınmasın
         self.is_new_world = true; // güvenli zemin taraması yapılsın
         self.camera_pos = Some(self.find_spawn());
         self.prev_camera_pos = self.camera_pos;
@@ -297,7 +298,14 @@ impl VoxelEngineApp {
     /// Ağdan gelen bir blok değişikliğini uygular — yerel kır/koy gibi ışık ve destek
     /// (collapse/düşen blok) hesabını da yapar. Ganimet DÜŞÜRMEZ (onu aksiyonu yapan aldı).
     pub(crate) fn apply_remote_block(&mut self, x: i32, y: i32, z: i32, block: u32) {
-        self.set_block(x, y, z, block);
+        // Blok id'sinin üst 4 biti yerleştirme yönünü taşır (bit 28-31)
+        let id = block & 0xFF;
+        let orient = (block >> 28) & 0xF;
+        self.set_block(x, y, z, id);
+        if orient != 0 {
+            self.set_orient(x, y, z, orient);
+        }
+        let block = id;
         let dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
         if block == 0 {
             // Kırıldı: ışığı temizle, komşulardan yay; desteği yeniden değerlendir (düşen bloklar)
@@ -318,10 +326,7 @@ impl VoxelEngineApp {
             self.evaluate_and_propagate_support(x, y, z);
         } else {
             // Katı/diğer blok kondu: opaksa altındaki ışığı kes; desteği değerlendir
-            let transparent = block == 6 || block == 7 || block == 8 || block == 15
-                || block == 40 || block == 41 || block == 42
-                || (block >= 26 && block <= 32) || (block >= 100 && block <= 106)
-                || (block >= 43 && block <= 52);
+            let transparent = crate::blocks::light_transparent(block);
             if !transparent {
                 self.remove_torchlight(x, y, z);
                 self.remove_sunlight(x, y, z);

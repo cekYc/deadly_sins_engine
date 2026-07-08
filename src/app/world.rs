@@ -36,7 +36,7 @@ impl VoxelEngineApp {
                         if let Some(data) = self.chunk_cache.get_mut(&(cx, cy, chunk_z)) {
                             let idx = (local_z * 256) + (ly * 16) + lx;
                             let b = data[idx as usize] & 0xFF;
-                            let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106) || (b >= 43 && b <= 52);
+                            let is_transparent = crate::blocks::light_transparent(b);
                             
                             if is_transparent && !hit_opaque {
                                 data[idx as usize] = (data[idx as usize] & 0xFFFFF0FF) | (15 << 8);
@@ -61,7 +61,7 @@ impl VoxelEngineApp {
                 let n_light = self.get_sunlight(nx, ny, nz);
                 if n_light < light - 1 {
                     let b = self.get_block_at(nx, ny, nz);
-                    let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106) || (b >= 43 && b <= 52);
+                    let is_transparent = crate::blocks::light_transparent(b);
                     if is_transparent {
                         self.set_sunlight(nx, ny, nz, light - 1);
                     }
@@ -238,7 +238,7 @@ impl VoxelEngineApp {
 
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
         }
 
         // Üstteki desteksiz bitkileri (cross-quad) ve düz dekorları (çakıl taşı 44)
@@ -466,6 +466,38 @@ impl VoxelEngineApp {
         }
     }
 
+    /// Blok yönü (bit 28-31): 0 = varsayılan. Anlamı blok türüne göre
+    /// (crate::blocks::orient_kind) yorumlanır.
+    pub fn get_orient(&self, world_x: i32, world_y: i32, world_z: i32) -> u32 {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            (data[block_index as usize] >> 28) & 0xF
+        } else {
+            0
+        }
+    }
+
+    pub fn set_orient(&mut self, world_x: i32, world_y: i32, world_z: i32, orient: u32) {
+        let chunk_x = world_x.div_euclid(16);
+        let chunk_y = world_y.div_euclid(16);
+        let chunk_z = world_z.div_euclid(16);
+        let local_x = world_x.rem_euclid(16);
+        let local_y = world_y.rem_euclid(16);
+        let local_z = world_z.rem_euclid(16);
+
+        if let Some(data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
+            let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            data[block_index as usize] = (data[block_index as usize] & 0x0FFF_FFFF) | ((orient & 0xF) << 28);
+        }
+    }
+
     pub fn get_support(&self, world_x: i32, world_y: i32, world_z: i32) -> u8 {
         let chunk_x = world_x.div_euclid(16);
         let chunk_y = world_y.div_euclid(16);
@@ -526,7 +558,7 @@ impl VoxelEngineApp {
             let local_y = y.rem_euclid(16);
             let local_z = z.rem_euclid(16);
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
             self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
             self.mesh_dirty = true;
         }
@@ -570,7 +602,7 @@ impl VoxelEngineApp {
                 let local_y = y.rem_euclid(16);
                 let local_z = z.rem_euclid(16);
                 let block_index = (local_z * 256) + (local_y * 16) + local_x;
-                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | 0;
+                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
                 self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
             }
             
@@ -618,7 +650,7 @@ impl VoxelEngineApp {
                         &mut vertices, &mut indices, &mut scratch_transparent,
                         b_id, wx, wy, wz, 1.0, face_id,
                         0.0, 0.0, 0.0,
-                        false, face_light,
+                        false, face_light, 0,
                     );
                 }
             }
@@ -657,6 +689,9 @@ impl VoxelEngineApp {
 
         // Kapak, gövdenin üst-arka kenarından (yerel y=0, z=0.69) menteşeli döner.
         // (Menteşe gövde tepesinde olmalı, yoksa kapak havada asılı kalır.)
+        // Menteşe dönüşünden sonra sandığın yerleştirme yönü uygulanır (rot_xy) —
+        // böylece kapak, oyuncuya dönük ön yüzün karşısından açılır.
+        let orient = self.get_orient(cx, cy, cz);
         let hinge_z = 0.69;
         let theta = t * 1.83; // ~105 derece
         let (sin, cos) = theta.sin_cos();
@@ -664,7 +699,8 @@ impl VoxelEngineApp {
             let dz = z - hinge_z;
             let ny = y * cos - dz * sin;
             let nz = y * sin + dz * cos;
-            [ox + x, oy + ny, oz + hinge_z + nz]
+            let (wx, wy) = crate::world::mesh::rot_xy(x, ny, orient);
+            [ox + wx, oy + wy, oz + hinge_z + nz]
         };
 
         // Kapak, sandık dokusunun ÜST %31'ini kullanır (gövde alt %69'u). Yan yüzlerde V 0..0.31.
@@ -936,7 +972,7 @@ impl VoxelEngineApp {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             
             // Mevcut veriyi temizle (sadece ID kısmını 0-255) ve yeni ID'yi ekle
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | (block_id as u32 & 0xFF);
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | (block_id as u32 & 0xFF);
             
             // Mesh'in yeniden örülmesi için işarete al
             self.invalidate_mesh_cache_for_block(
@@ -962,12 +998,12 @@ impl VoxelEngineApp {
                 let nz = z + dz;
                 
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || block_id == 40 || block_id == 41 || block_id == 42 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106) || (block_id >= 43 && block_id <= 52);
-                
+                let is_transparent = crate::blocks::light_transparent(block_id);
+
                 if is_transparent {
                     let mut drop = 1;
                     if block_id == 6 { drop = 2; } // Su
-                    
+
                     if light > drop {
                         let new_light = light - drop;
                         let current_light = self.get_torchlight(nx, ny, nz);
@@ -1039,9 +1075,9 @@ impl VoxelEngineApp {
                 let nz = z + dz;
                 
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                
-                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || block_id == 40 || block_id == 41 || block_id == 42 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106) || (block_id >= 43 && block_id <= 52);
-                
+
+                let is_transparent = crate::blocks::light_transparent(block_id);
+
                 if is_transparent {
                     let mut drop = 4; // Isı çabuk kaybolur (blok başına 4 derece)
                     if block_id == 6 { drop = 20; } // Su ısıyı çok hızlı keser
@@ -1084,8 +1120,8 @@ impl VoxelEngineApp {
                 let nz = z + dz;
                 
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                let is_transparent = block_id == 0 || block_id == 6 || block_id == 7 || block_id == 8 || block_id == 15 || block_id == 40 || block_id == 41 || block_id == 42 || (block_id >= 26 && block_id <= 32) || (block_id >= 100 && block_id <= 106) || (block_id >= 43 && block_id <= 52);
-                
+                let is_transparent = crate::blocks::light_transparent(block_id);
+
                 if is_transparent {
                     let mut drop = 1;
                     if block_id == 6 { drop = 2; } // Su
@@ -1184,7 +1220,7 @@ impl VoxelEngineApp {
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFFF00) | (block_type as u32 & 0xFF);
+            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | (block_type as u32 & 0xFF);
 
             if block_type == 9 {
                 self.light_sources.insert((x, y, z));

@@ -1,35 +1,55 @@
-@everyone 🧟‍♂️🧍 **Project M - Alpha v0.2 Yayında! — "Varlıklar & 3D Modeller"** 🧍🧟‍♂️
+@everyone 🌐🎮 **Project M - Alpha v0.2.1 Yayında! — "Co-op (LAN) & Büyük Bakım"** 🎮🌐
 
-Herkese selam! 🔥 Bu, motorun şimdiye kadarki **en büyük güncellemesi**: dünya artık yaşıyor! İlk canlı yaratıklar geldi ve oyunun TÜM görünümü değişti — billboard'lar gitti, yerine gerçek **3 boyutlu modeller** ve bir **oyuncu bedeni** geldi! 💀
+Herkese selam! 🔥 Beklenen an geldi: Project M artık **ÇOK OYUNCULU**! Aynı ağdaki arkadaşınla sunucusuz, sıfır kurulumla aynı dünyada oyna. Üstüne, motorun en eski sistemleri baştan aşağı elden geçirildi — daha doğal dünyalar, akıllı blok yerleştirme ve düzelen ışıklar! 💪
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
 
 ---
 
-🧟 **Yeni Yaratıklar (Entities)**
+🌐 **Co-op — Arkadaşınla Aynı Dünyada! (LAN)**
 
-Dünya artık tek başınıza değil. Durum makinesi tabanlı, kendine has davranışları olan 3 varlık:
+🏠 **Sunucu Yok, Kurulum Yok:** Oyunu duraklat, **"Dünyayı Paylaş"** de — ekranda çıkan adresi arkadaşına gönder. O da ana menüden **"Çok Oyuncu (Katıl)"** ile adresi yazsın, senin dünyanda belirsin! (Aynı Wi-Fi/ağda olmanız yeterli.)
 
-👻 **The Echo (Yankı)** — Karada gezen çevik bir avcı. Sizi görünce düz gelmez; yana doğru **zig-zag sıçramalarla** üstünüze atılır, engelleri tırmanıp aşar, değince hasar verip sizi **geriye savurur**.
+🔄 **Her Şey Senkronize:** Blok kır/koy, yaratıklarla savaş, ganimet topla — herkes aynı şeyi görür. Yaratıkların beyni host'ta çalışır, hile yok! 😎
 
-🌊 **Abyssal Snare (Derinlik Pusu)** — Derin suların **dibinde** pusu kurar. Suya girip yaklaşınca sizi **aşağı çeker**, yüzeye çıkmanızı engelleyip **oksijeninizi tüketir**. Boğulmaya dikkat!
+💬 **Sohbet & İsimler:** **T** ile yaz, konuş; ana menüden takma adını belirle — herkesin üstünde ismi yazar.
 
-🟣 **The Cursed Taint (Lanet)** — Havada süzülen dünya bozucu. Gezdiği yerin çevresindeki çim, toprak, kar, kumu **lanetleyip karartır** — arkasında bir bozulma izi bırakır. Vurup öldürün, **değerli ganimet** düşürsün!
+🎒 **Envanterin Kaybolmaz:** Arkadaşının dünyasından çıkıp sonra tekrar katıldığında eşyaların seni bekliyor olur.
 
-⚔️ **Savaş & Arınma:** Sol tıkla yaratıklara saldırın (aletiniz ne kadar iyiyse o kadar hasar). Lanetlenen toprağı temizlemek için **Işık Taşı** koyun — çevresi yavaşça arınıp doğal hâline döner. ✨
-
----
-
-🧍 **3 Boyutlu Modeller — Artık Bir Bedeniniz Var!**
-
-🎭 **Gerçek 3D Modeller:** Yaratıklar ve oyuncu artık 2D düzlemler değil; kafa, gövde, kol ve bacaklardan oluşan **gerçek kutu-modeller**. Yürürken bacaklar sallanıyor, Taint dönüyor, Snare çenesini size çeviriyor!
-
-👀 **1. Şahıs Beden (varsayılan):** Aşağı bakınca artık kendi **gövdenizi, kollarınızı, bacaklarınızı ve ayaklarınızı** görüyorsunuz. Sade görünüm isterseniz **F1** ile bedeni gizleyin.
-
-🎥 **3. Şahıs Kamera:** **F5**'e basın, kamera arkanıza geçsin ve karakterinizi tepeden izleyin — duvara girmeden!
-
-✊ **Aksiyon Animasyonları:** Blok kırarken, saldırırken ve blok koyarken **kolunuz savruluyor**. Kafanızı çevirince gövdeniz bir yere kadar yerinde kalıp omuzlarınızı gösteriyor, sonra dönüyor — tam istediğiniz gibi.
+⚔️ **PvP:** Arkadaşına vurabilirsin. Vurmalı mısın? Orası size kalmış. 😈
 
 ---
 
-Keyifli oyunlar! 🎮❤️ Yeni yaratıkları avlamayı (ya da onlardan kaçmayı 😈) deneyin, geri bildirimlerinizi bekliyoruz!
+🧭 **Bloklar Artık Yön Biliyor!**
+
+🪵 **Kütükler:** Duvara koyunca yatay, yere koyunca dikey — tıkladığın yüzün eksenine uzanır. Artık gerçek ahşap yapılar mümkün!
+
+📦 **Sandık & Fırın:** Ön yüzü artık hep SANA döner; sandığın kapağı da doğru yönden açılır.
+
+🪜 **Yarım Basamaklar:** Tavana koyunca üst yarıma, yere koyunca alt yarıma oturur — yan yüzde tıkladığın noktaya göre seçilir.
+
+🧱 **Dikey Kalaslar:** Ortada asılı durma devri bitti — duvara bakarak koyunca duvara yapışır, yere koyunca sana yakın yarıma gelir.
+
+---
+
+🌿 **Dünya Artık Çok Daha Doğal**
+
+🌳 **Ormanlar:** Ağaçlar tek sıra dizilmiyor; doğal aralıklarla, düzensiz serpiliyor.
+
+🌾 **Bitki Öbekleri:** Uzun çimenler ve mantarlar artık kümeler halinde — çayırlar, mantar köşeleri ve araları boş açıklıklar.
+
+🎲 **Gerçek Eşsiz Seed'ler:** "Bu dünya öncekine benziyor" hissi tarih oldu — her yeni dünya artık gerçekten bambaşka.
+
+---
+
+🔧 **Önemli Düzeltmeler**
+
+🌗 **Gece/Gündüz Kaydediliyor:** Güneş artık her dünyanın kendi saatinde — çıkıp girince kaldığın vakitten devam.
+
+🌑 **Gölge Hatası Düzeltildi:** Çakıl taşı ve basamakların yerde bıraktığı chunk boyu ince karanlık şeritler tamamen giderildi.
+
+🖥️ **AMD/Intel Çökmesi:** Oyunun bazı AMD ve Intel ekran kartlarında açılışta çökmesi düzeltildi.
+
+---
+
+Keyifli oyunlar! 🎮❤️ Arkadaşını da indir, LAN'da buluşun — co-op deneyimlerinizi ve geri bildirimlerinizi bekliyoruz!

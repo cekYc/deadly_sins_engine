@@ -13,12 +13,14 @@ pub fn worker_add_face(
     block_type: u32, fx: f32, fy: f32, fz: f32, w: f32, face_id: u8,
     world_x: f32, world_y: f32, world_z: f32,
     water_above: bool,
-    face_light: (f32, f32)
+    face_light: (f32, f32),
+    orient: u32,
 ) {
-    // Doku no'su merkezi blok tablosundan (src/blocks.rs) okunur.
-    let tex_id = def(block_type).faces[face_id as usize] as f32;
+    // Doku no'su merkezi blok tablosundan yöne göre okunur (kütük ekseni,
+    // sandık/fırın ön yüzü vb. — src/blocks.rs face_tex).
+    let tex_id = crate::blocks::face_tex(block_type, orient, face_id) as f32;
 
-    let base_u = tex_id * 100.0; 
+    let base_u = tex_id * 100.0;
     let u_max = w;
     let v_max = 1.0;
 
@@ -36,7 +38,7 @@ pub fn worker_add_face(
     let gz = fz + world_z;
 
     let mut z_top = 1.0;
-    let mut v_start = 0.0;
+    let mut z_bot = 0.0;
     if !water_above {
         if block_type >= 100 && block_type <= 106 {
             let level = block_type - 100;
@@ -46,8 +48,8 @@ pub fn worker_add_face(
         } else if block_type == 44 || (block_type >= 48 && block_type <= 52) || block_type == 113 || block_type == 114 {
             z_top = 0.0625; // 1 pixel height
         } else if block_type >= 115 && block_type <= 117 {
-            z_top = 0.5; // Slab height
-            v_start = 0.5;
+            // Yarım basamak: yöne göre alt (varsayılan) veya üst yarım
+            if orient == 1 { z_bot = 0.5; } else { z_top = 0.5; }
         }
     }
 
@@ -60,21 +62,37 @@ pub fn worker_add_face(
     if is_inset {
         ix0 = 0.25; ix1 = 0.25; iy0 = 0.25; iy1 = 0.25;
     } else if block_type >= 118 && block_type <= 120 {
-        iy0 = 0.25; iy1 = 0.25; // Vertical Slab (half on Y axis)
+        // Dikey kalas: hücrenin yöne göre YARISINI kaplar (ortada asılı durmaz)
+        // 0 = -Y, 1 = +Y, 2 = -X, 3 = +X yarısı
+        match orient {
+            1 => { iy0 = 0.5; }
+            2 => { ix1 = 0.5; }
+            3 => { ix0 = 0.5; }
+            _ => { iy1 = 0.5; }
+        }
     }
 
     let mut t_u0 = 0.0;
     let mut t_u1 = u_max;
-    let mut t_v0 = v_start;
+    let mut t_v0 = 0.0;
     let mut t_v1 = v_max;
 
-    if block_type >= 118 && block_type <= 120 {
-        if face_id == 0 || face_id == 1 {
-            t_v0 = 0.25;
-            t_v1 = 0.75;
-        } else if face_id == 4 || face_id == 5 {
-            t_u0 = 0.25;
-            t_u1 = 0.75;
+    if block_type >= 115 && block_type <= 117 && face_id >= 2 {
+        // Yarım basamak yan yüzü: dokunun bloğun kapladığı dikey dilimi
+        t_v0 = 1.0 - z_top;
+        t_v1 = 1.0 - z_bot;
+    } else if block_type >= 118 && block_type <= 120 {
+        // Dikey kalas: daralan eksen boyunca akan dokular yarıya iner
+        match orient {
+            2 | 3 => {
+                let (lo, hi) = if orient == 3 { (0.5, 1.0) } else { (0.0, 0.5) };
+                if face_id <= 3 { t_u0 = lo; t_u1 = hi; } // üst/alt + ±Y yüzleri (u → x)
+            }
+            _ => {
+                let (lo, hi) = if orient == 1 { (0.5, 1.0) } else { (0.0, 0.5) };
+                if face_id == 0 || face_id == 1 { t_v0 = lo; t_v1 = hi; }      // v → y
+                else if face_id == 4 || face_id == 5 { t_u0 = lo; t_u1 = hi; } // u → y
+            }
         }
     }
 
@@ -86,34 +104,34 @@ pub fn worker_add_face(
             vertices.push(Vertex { pos: [gx + ix0, gy + 1.0 - iy1, gz + z_top], tex_coord: [base_u + t_u0, t_v1], light });
         },
         1 => { // Bottom
-            vertices.push(Vertex { pos: [gx + ix0, gy + 1.0 - iy1, gz], tex_coord: [base_u + t_u0, t_v0], light });
-            vertices.push(Vertex { pos: [gx + w - ix1, gy + 1.0 - iy1, gz], tex_coord: [base_u + t_u1, t_v0], light });
-            vertices.push(Vertex { pos: [gx + w - ix1, gy + iy0, gz], tex_coord: [base_u + t_u1, t_v1], light });
-            vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz], tex_coord: [base_u + t_u0, t_v1], light });
+            vertices.push(Vertex { pos: [gx + ix0, gy + 1.0 - iy1, gz + z_bot], tex_coord: [base_u + t_u0, t_v0], light });
+            vertices.push(Vertex { pos: [gx + w - ix1, gy + 1.0 - iy1, gz + z_bot], tex_coord: [base_u + t_u1, t_v0], light });
+            vertices.push(Vertex { pos: [gx + w - ix1, gy + iy0, gz + z_bot], tex_coord: [base_u + t_u1, t_v1], light });
+            vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz + z_bot], tex_coord: [base_u + t_u0, t_v1], light });
         },
         2 => { // +Y
             vertices.push(Vertex { pos: [gx + ix0, gy + 1.0 - iy1, gz + z_top], tex_coord: [base_u + t_u0, t_v0], light });
             vertices.push(Vertex { pos: [gx + w - ix1, gy + 1.0 - iy1, gz + z_top], tex_coord: [base_u + t_u1, t_v0], light });
-            vertices.push(Vertex { pos: [gx + w - ix1, gy + 1.0 - iy1, gz], tex_coord: [base_u + t_u1, t_v1], light });
-            vertices.push(Vertex { pos: [gx + ix0, gy + 1.0 - iy1, gz], tex_coord: [base_u + t_u0, t_v1], light });
+            vertices.push(Vertex { pos: [gx + w - ix1, gy + 1.0 - iy1, gz + z_bot], tex_coord: [base_u + t_u1, t_v1], light });
+            vertices.push(Vertex { pos: [gx + ix0, gy + 1.0 - iy1, gz + z_bot], tex_coord: [base_u + t_u0, t_v1], light });
         },
         3 => { // -Y
             vertices.push(Vertex { pos: [gx + w - ix1, gy + iy0, gz + z_top], tex_coord: [base_u + t_u0, t_v0], light });
             vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz + z_top], tex_coord: [base_u + t_u1, t_v0], light });
-            vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz], tex_coord: [base_u + t_u1, t_v1], light });
-            vertices.push(Vertex { pos: [gx + w - ix1, gy + iy0, gz], tex_coord: [base_u + t_u0, t_v1], light });
+            vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz + z_bot], tex_coord: [base_u + t_u1, t_v1], light });
+            vertices.push(Vertex { pos: [gx + w - ix1, gy + iy0, gz + z_bot], tex_coord: [base_u + t_u0, t_v1], light });
         },
         4 => { // +X
             vertices.push(Vertex { pos: [gx + 1.0 - ix1, gy + w - iy1, gz + z_top], tex_coord: [base_u + t_u0, t_v0], light });
             vertices.push(Vertex { pos: [gx + 1.0 - ix1, gy + iy0, gz + z_top], tex_coord: [base_u + t_u1, t_v0], light });
-            vertices.push(Vertex { pos: [gx + 1.0 - ix1, gy + iy0, gz], tex_coord: [base_u + t_u1, t_v1], light });
-            vertices.push(Vertex { pos: [gx + 1.0 - ix1, gy + w - iy1, gz], tex_coord: [base_u + t_u0, t_v1], light });
+            vertices.push(Vertex { pos: [gx + 1.0 - ix1, gy + iy0, gz + z_bot], tex_coord: [base_u + t_u1, t_v1], light });
+            vertices.push(Vertex { pos: [gx + 1.0 - ix1, gy + w - iy1, gz + z_bot], tex_coord: [base_u + t_u0, t_v1], light });
         },
         5 => { // -X
             vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz + z_top], tex_coord: [base_u + t_u0, t_v0], light });
             vertices.push(Vertex { pos: [gx + ix0, gy + w - iy1, gz + z_top], tex_coord: [base_u + t_u1, t_v0], light });
-            vertices.push(Vertex { pos: [gx + ix0, gy + w - iy1, gz], tex_coord: [base_u + t_u1, t_v1], light });
-            vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz], tex_coord: [base_u + t_u0, t_v1], light });
+            vertices.push(Vertex { pos: [gx + ix0, gy + w - iy1, gz + z_bot], tex_coord: [base_u + t_u1, t_v1], light });
+            vertices.push(Vertex { pos: [gx + ix0, gy + iy0, gz + z_bot], tex_coord: [base_u + t_u0, t_v1], light });
         },
         _ => {}
     }
@@ -165,6 +183,19 @@ pub fn worker_get_block_type(
 ) -> u32 {
     let raw = worker_get_block(x, y, z, center, nx, px, ny, py, nz, pz);
     (raw & 0xFF) as u32
+}
+
+/// Yerel (0..1) kare koordinatını hücre merkezi etrafında yöne çevirir.
+/// Facing yönleri: 0 = +Y ön (varsayılan), 1 = -Y, 2 = +X, 3 = -X.
+/// Açık sandık gövdesi ve dönen kapak bu dönüşümle oyuncuya bakar.
+#[inline]
+pub fn rot_xy(x: f32, y: f32, orient: u32) -> (f32, f32) {
+    match orient {
+        1 => (1.0 - x, 1.0 - y),
+        2 => (y, 1.0 - x),
+        3 => (1.0 - y, x),
+        _ => (x, y),
+    }
 }
 
 pub fn worker_add_cross_quad(
@@ -270,6 +301,13 @@ fn is_inset_block(b: u32) -> bool {
     b == 44 || (b >= 47 && b <= 52) || (b >= 113 && b <= 120)
 }
 
+// Yönlenebilen bloklar greedy birleştirmeye giremez: birleşen şeridin tek bir
+// doku/geometri seti var, farklı yönler tek yüzde temsil edilemez.
+#[inline]
+fn is_orientable(b: u32) -> bool {
+    !matches!(crate::blocks::orient_kind(b), crate::blocks::OrientKind::None)
+}
+
 // Çapraz billboard (X şeklinde iki kesişen quad) olarak çizilen bitkiler.
 // Hangi blokların bitki olduğu merkezi blok tablosundaki render tipinden gelir.
 #[inline]
@@ -285,6 +323,7 @@ pub fn worker_add_open_chest(
     fx: f32, fy: f32, fz: f32,
     world_x: f32, world_y: f32, world_z: f32,
     face_light: (f32, f32),
+    orient: u32,
 ) {
     let gx = fx + world_x;
     let gy = fy + world_y;
@@ -307,7 +346,11 @@ pub fn worker_add_open_chest(
     let h = 0.69;       // gövde yüksekliği = doku bölme noktası
     let split = 0.31;   // gövdenin en üstündeki doku V değeri
     let zf = 0.06;      // iç taban yüksekliği
-    let p = |x: f32, y: f32, z: f32| [gx + x, gy + y, gz + z];
+    // Yerleştirme yönüne göre döndür (ön yüz oyuncuya bakar)
+    let p = |x: f32, y: f32, z: f32| {
+        let (rx, ry) = rot_xy(x, y, orient);
+        [gx + rx, gy + ry, gz + z]
+    };
 
     // DIŞ DUVARLAR (V: split..1.0 = dokunun alt/gövde kısmı). worker_add_face CCW sarımı.
     quad(vertices, indices, [p(0.0, 1.0, h), p(1.0, 1.0, h), p(1.0, 1.0, 0.0), p(0.0, 1.0, 0.0)], 56.0, split, 1.0, 0.85); // ön +Y
@@ -357,6 +400,11 @@ pub fn worker_build_chunk_mesh(
         (sunlight, torchlight)
     };
 
+    // Blok yönü (bit 28-31): kütük ekseni, sandık ön yüzü, basamak yarımı...
+    let get_orient = |lx: i32, ly: i32, lz: i32| -> u32 {
+        (worker_get_block(lx, ly, lz, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) >> 28) & 0xF
+    };
+
     // Açık sandık: bu hücre normal küp döngülerinden hariç tutulur, ayrı oyuk model çizilir.
     let is_open_chest = |x: i32, y: i32, z: i32| -> bool { open_chest_local == Some((x, y, z)) };
 
@@ -369,10 +417,10 @@ pub fn worker_build_chunk_mesh(
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y, z + 1);
-                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 {
-                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + w, y, z + 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 115 && b <= 117) || (b >= 44 && b <= 52) || b == 113 || b == 114) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) { w += 1; }
+                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 && !is_orientable(b) {
+                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + w, y, z + 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 115 && b <= 117) || (b >= 44 && b <= 52) || b == 113 || b == 114) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) && get_light_level(x + w, y, z + 1) == face_light { w += 1; }
                     }
-                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 0, world_x, world_y, world_z, wa, face_light);
+                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 0, world_x, world_y, world_z, wa, face_light, get_orient(x, y, z));
                     x += w;
                 } else { x += 1; }
             }
@@ -384,10 +432,10 @@ pub fn worker_build_chunk_mesh(
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y, z - 1);
-                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 {
-                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && is_transparent_to(b, worker_get_block_type(x + w, y, z - 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) { w += 1; }
+                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 && !is_orientable(b) {
+                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && is_transparent_to(b, worker_get_block_type(x + w, y, z - 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) && get_light_level(x + w, y, z - 1) == face_light { w += 1; }
                     }
-                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 1, world_x, world_y, world_z, wa, face_light);
+                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 1, world_x, world_y, world_z, wa, face_light, get_orient(x, y, z));
                     x += w;
                 } else { x += 1; }
             }
@@ -399,10 +447,10 @@ pub fn worker_build_chunk_mesh(
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y + 1, z);
-                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 {
-                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + w, y + 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) { w += 1; }
+                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 && !is_orientable(b) {
+                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + w, y + 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) && get_light_level(x + w, y + 1, z) == face_light { w += 1; }
                     }
-                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 2, world_x, world_y, world_z, wa, face_light);
+                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 2, world_x, world_y, world_z, wa, face_light, get_orient(x, y, z));
                     x += w;
                 } else { x += 1; }
             }
@@ -414,10 +462,10 @@ pub fn worker_build_chunk_mesh(
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y - 1, z);
-                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 {
-                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + w, y - 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) { w += 1; }
+                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 && !is_orientable(b) {
+                        while x + w < 16 && worker_get_block_type(x + w, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + w, y - 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x + w, y, z)) && get_light_level(x + w, y - 1, z) == face_light { w += 1; }
                     }
-                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 3, world_x, world_y, world_z, wa, face_light);
+                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b, x as f32, y as f32, z as f32, w as f32, 3, world_x, world_y, world_z, wa, face_light, get_orient(x, y, z));
                     x += w;
                 } else { x += 1; }
             }
@@ -433,10 +481,10 @@ pub fn worker_build_chunk_mesh(
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x + 1, y, z);
-                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 {
-                        while y + w < 16 && worker_get_block_type(x, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + 1, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x, y + w, z)) { w += 1; }
+                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 && !is_orientable(b) {
+                        while y + w < 16 && worker_get_block_type(x, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x + 1, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x, y + w, z)) && get_light_level(x + 1, y + w, z) == face_light { w += 1; }
                     }
-                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b as u32, x as f32, y as f32, z as f32, w as f32, 4, world_x, world_y, world_z, wa, face_light);
+                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b as u32, x as f32, y as f32, z as f32, w as f32, 4, world_x, world_y, world_z, wa, face_light, get_orient(x, y, z));
                     y += w;
                 } else { y += 1; }
             }
@@ -448,10 +496,10 @@ pub fn worker_build_chunk_mesh(
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x - 1, y, z);
-                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 {
-                        while y + w < 16 && worker_get_block_type(x, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x - 1, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x, y + w, z)) { w += 1; }
+                    if !is_inset_block(b) && b != 7 && b != 40 && b != 41 && !is_orientable(b) {
+                        while y + w < 16 && worker_get_block_type(x, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref) == b && (is_transparent_to(b, worker_get_block_type(x - 1, y + w, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) && (!is_water_fn(b) || wa == water_above_fn(x, y + w, z)) && get_light_level(x - 1, y + w, z) == face_light { w += 1; }
                     }
-                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b as u32, x as f32, y as f32, z as f32, w as f32, 5, world_x, world_y, world_z, wa, face_light);
+                    worker_add_face(&mut vertices, &mut indices, &mut transparent_indices, b as u32, x as f32, y as f32, z as f32, w as f32, 5, world_x, world_y, world_z, wa, face_light, get_orient(x, y, z));
                     y += w;
                 } else { y += 1; }
             }
@@ -477,7 +525,7 @@ pub fn worker_build_chunk_mesh(
         {
             // Işığı som sandık hücresinden değil, üstündeki hava hücresinden örnekle (yoksa kapkara olur)
             let face_light = get_light_level(clx, cly, clz + 1);
-            worker_add_open_chest(&mut vertices, &mut indices, clx as f32, cly as f32, clz as f32, world_x, world_y, world_z, face_light);
+            worker_add_open_chest(&mut vertices, &mut indices, clx as f32, cly as f32, clz as f32, world_x, world_y, world_z, face_light, get_orient(clx, cly, clz));
         }
     }
 

@@ -174,6 +174,72 @@ pub fn def(id: u32) -> &'static BlockDef {
     if i < 256 { &BLOCKS[i] } else { &BlockDef::AIR }
 }
 
+/// Işık (güneş/meşale/ısı) bu bloktan geçebilir mi?
+/// Render'ın şeffaf saydığı her blok ışığı da geçirir; iki tanım tek kaynaktan
+/// (BLOCKS tablosu) okunur. Aksi halde çakıl taşı/yarım basamak gibi bloklar
+/// ışığı sıfırlayıp zemin üzerinde chunk boyu gölge şeritleri bırakıyordu.
+#[inline]
+pub fn light_transparent(id: u32) -> bool {
+    def(id).transparent
+}
+
+// ============================================================================
+//  BLOK YÖNÜ (bit 28-31'de saklanır; 0 = varsayılan yön)
+// ============================================================================
+
+/// Bloğun yönlenme davranışı — yön değeri (0-15) bu türe göre yorumlanır.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OrientKind {
+    /// Yönsüz: yön bitleri yok sayılır.
+    None,
+    /// Eksenli (kütük/balya): 0 = dikey (Z), 1 = X ekseni, 2 = Y ekseni.
+    Axis,
+    /// Yüzü dönük (fırın/askı/sandık): ön yüzün baktığı yön
+    /// 0 = +Y, 1 = -Y, 2 = +X, 3 = -X.
+    Facing,
+    /// Yatay yarım basamak: 0 = alt yarım, 1 = üst yarım.
+    SlabZ,
+    /// Dikey yarım kalas (hücrenin hangi yarısı dolu):
+    /// 0 = -Y, 1 = +Y, 2 = -X, 3 = +X yarısı.
+    SlabSide,
+}
+
+pub fn orient_kind(id: u32) -> OrientKind {
+    match id {
+        4 | 33 | 34 | 35 => OrientKind::Axis,      // kütükler + saman balyası
+        37 | 38 | 39 => OrientKind::Facing,        // fırın, kurutma askısı, sandık
+        115..=117 => OrientKind::SlabZ,            // yarım basamaklar
+        118..=120 => OrientKind::SlabSide,         // dikey kalaslar
+        _ => OrientKind::None,
+    }
+}
+
+/// Yön dikkate alınarak bir yüzün doku no'su.
+/// face_id sırası worker_add_face ile aynı: 0 üst, 1 alt, 2 +Y, 3 -Y, 4 +X, 5 -X.
+pub fn face_tex(id: u32, orient: u32, face_id: u8) -> u16 {
+    let d = def(id);
+    match orient_kind(id) {
+        OrientKind::Axis => {
+            let ring = d.faces[0]; // halka (kesit) dokusu
+            let bark = d.faces[2]; // kabuk (yan) dokusu
+            match orient {
+                1 => if face_id == 4 || face_id == 5 { ring } else { bark }, // X ekseni
+                2 => if face_id == 2 || face_id == 3 { ring } else { bark }, // Y ekseni
+                _ => d.faces[face_id as usize],                              // dikey
+            }
+        }
+        OrientKind::Facing => {
+            if face_id < 2 { return d.faces[face_id as usize]; } // üst/alt değişmez
+            let front: u8 = match orient { 1 => 3, 2 => 4, 3 => 5, _ => 2 };
+            let back: u8 = match front { 2 => 3, 3 => 2, 4 => 5, _ => 4 };
+            if face_id == front { d.faces[2] }      // ön doku
+            else if face_id == back { d.faces[3] }  // arka doku
+            else { d.faces[4] }                     // yan doku
+        }
+        _ => d.faces[face_id as usize],
+    }
+}
+
 // ============================================================================
 //  ESKİ API (artık tablodan okur) + ALET MANTIĞI
 // ============================================================================
@@ -231,4 +297,56 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     }
 
     base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kütük X eksenine yatınca halka (kesit) dokusu ±X yüzlerine geçmeli.
+    #[test]
+    fn face_tex_log_axis() {
+        let d = def(4);
+        let ring = d.faces[0];
+        let bark = d.faces[2];
+        // dikey (varsayılan): üst/alt halka, yanlar kabuk
+        assert_eq!(face_tex(4, 0, 0), ring);
+        assert_eq!(face_tex(4, 0, 4), bark);
+        // X ekseni: ±X halka, üst kabuk
+        assert_eq!(face_tex(4, 1, 4), ring);
+        assert_eq!(face_tex(4, 1, 5), ring);
+        assert_eq!(face_tex(4, 1, 0), bark);
+        // Y ekseni: ±Y halka
+        assert_eq!(face_tex(4, 2, 2), ring);
+        assert_eq!(face_tex(4, 2, 0), bark);
+    }
+
+    /// Sandığın ön dokusu, yönün gösterdiği yüze gitmeli; üst/alt değişmemeli.
+    #[test]
+    fn face_tex_chest_facing() {
+        let d = def(39);
+        let front = d.faces[2];
+        let back = d.faces[3];
+        let side = d.faces[4];
+        // varsayılan: +Y'ye dönük
+        assert_eq!(face_tex(39, 0, 2), front);
+        assert_eq!(face_tex(39, 0, 3), back);
+        // +X'e dönük
+        assert_eq!(face_tex(39, 2, 4), front);
+        assert_eq!(face_tex(39, 2, 5), back);
+        assert_eq!(face_tex(39, 2, 2), side);
+        assert_eq!(face_tex(39, 2, 0), d.faces[0]);
+    }
+
+    /// Işık geçirgenliği render şeffaflığıyla aynı kaynaktan gelmeli:
+    /// çakıl taşı ve basamaklar ışığı KESMEMELİ (gölge şeridi hatası).
+    #[test]
+    fn light_transparency_matches_render() {
+        assert!(light_transparent(0));   // hava
+        assert!(light_transparent(44));  // çakıl taşı
+        assert!(light_transparent(115)); // yarım basamak
+        assert!(light_transparent(118)); // dikey kalas
+        assert!(!light_transparent(2));  // taş opak
+        assert!(!light_transparent(4));  // kütük opak
+    }
 }

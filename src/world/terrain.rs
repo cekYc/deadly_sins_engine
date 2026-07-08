@@ -1,5 +1,46 @@
 use noise::{NoiseFn, Perlin};
 
+// ---------------------------------------------------------------------------
+// Deterministik özellik hash'i (ağaç/bitki/cevher/katman kayası yerleşimi).
+// Eski `(x*31 ^ y*17) + seed` biçimi iki soruna yol açıyordu:
+//  1. Desen çapraz çizgiler/sıralar halindeydi (zayıf karışım).
+//  2. Seed yalnızca deseni kaydırıyordu — her dünyada aynı şekil görünüyordu.
+// Bu fonksiyon seed'i her turda çarpım+kaydırma ile karıştırır (avalanche):
+// seed'in 1 bit değişmesi bile tüm yerleşimi değiştirir.
+#[inline]
+pub fn feature_hash(seed: u32, x: i32, y: i32, z: i32, salt: u32) -> u32 {
+    let mut h = seed.wrapping_add(0x9E37_79B9).wrapping_add(salt);
+    h ^= x as u32;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h ^= y as u32;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 13;
+    h ^= z as u32;
+    h = h.wrapping_mul(0x27D4_EB2F);
+    h ^= h >> 16;
+    h
+}
+
+// Ağaç adayı ızgarası: dünya TREE_CELL×TREE_CELL hücrelere bölünür; her hücrede
+// hash ile jitter'lanmış EN FAZLA bir aday nokta olur. Böylece ağaçlar ne
+// satır/sütun dizilir ne de dip dibe yığılır; hücre zarı (roll) biyom
+// yoğunluğuyla karşılaştırılıp adayın gerçek ağaca dönüşmesine karar verilir.
+pub const TREE_CELL: i32 = 5;
+
+/// Bir hücrenin aday noktası: (global_x, global_y, zar 0..999).
+pub fn tree_candidate(seed: u32, cell_x: i32, cell_y: i32) -> (i32, i32, u32) {
+    let h = feature_hash(seed, cell_x, cell_y, 0, 0xA6C3);
+    let gx = cell_x * TREE_CELL + (h % TREE_CELL as u32) as i32;
+    let gy = cell_y * TREE_CELL + ((h >> 8) % TREE_CELL as u32) as i32;
+    let roll = (h >> 16) % 1000;
+    (gx, gy, roll)
+}
+
+/// Hücre başına ağaç zarı eşiği — en yoğun biyomun (orman) üst sınırı.
+/// find_spawn temkinli tarama için de bunu kullanır.
+pub const TREE_MAX_CHANCE: u32 = 340;
+
 // Çok oktavlı (fractal/FBM) gürültü — sonuç ~[-1, 1] aralığında normalize edilir.
 fn fbm2(noise: &Perlin, x: f64, y: f64, octaves: u32, base_freq: f64, persistence: f64) -> f64 {
     let mut sum = 0.0;
@@ -54,44 +95,41 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
 
     let mut data = [0u32; 4096];
 
-    // Ağaçların yerini bulmak için 
-    // Tüm lokal x ve y için (komşu ağaçlar taşabilir) -5 ile +20 aralığında sanal ağaç noktaları bul
+    // Ağaç yerleşimi: jitter'lı TREE_CELL ızgarasındaki aday noktalar.
+    // Kanopi komşu chunk'a taşabildiği için adaylar lokal -5..+20 penceresinde toplanır.
     let mut trees: Vec<(i32, i32, i32, u32)> = Vec::new(); // (x, y, z_base, tree_type)
-    for ty in -5..=20 {
-        for tx in -5..=20 {
-            let global_tx = (chunk_x * 16) + tx;
-            let global_ty = (chunk_y * 16) + ty;
-            
-            // Ağaç oluşma şansını belirle
-            let tree_hash = ((global_tx.wrapping_mul(31) ^ global_ty.wrapping_mul(17)) as u32).wrapping_add(seed) % 1000;
-            
+    let win_min_x = chunk_x * 16 - 5;
+    let win_max_x = chunk_x * 16 + 20;
+    let win_min_y = chunk_y * 16 - 5;
+    let win_max_y = chunk_y * 16 + 20;
+    for cell_y in win_min_y.div_euclid(TREE_CELL)..=win_max_y.div_euclid(TREE_CELL) {
+        for cell_x in win_min_x.div_euclid(TREE_CELL)..=win_max_x.div_euclid(TREE_CELL) {
+            let (global_tx, global_ty, roll) = tree_candidate(seed, cell_x, cell_y);
+            let tx = global_tx - chunk_x * 16;
+            let ty = global_ty - chunk_y * 16;
+            if tx < -5 || tx > 20 || ty < -5 || ty > 20 { continue; }
+
             // Hangi biyomda olduğumuzu bulalım ki ağaç yoğunluğunu bilelim
             let tn = temp_noise.get([(global_tx as f64) * 0.01, (global_ty as f64) * 0.01]);
             let mn = moist_noise.get([(global_tx as f64) * 0.01, (global_ty as f64) * 0.01]);
-            
-            let mut tree_chance = 0; // out of 1000
-            
-            let mut is_beach_or_ocean = false;
-            let ez = height_at(global_tx, global_ty);
 
-            if ez < 68 {
-                is_beach_or_ocean = true;
-            } else if tn > 0.3 {
-                // Çöl
-                tree_chance = 0;
+            let ez = height_at(global_tx, global_ty);
+            if ez < 68 { continue; }  // sahil/okyanusta ağaç yok
+            if ez > 120 { continue; } // Ağaç sınırı: dağ zirvelerinde ağaç yok
+
+            // Hücre (25 sütun) başına şans — eski sütun-başına yoğunlukların dengi
+            let tree_chance: u32 = if tn > 0.3 {
+                0 // Çöl
             } else if mn > 0.0 {
-                // Orman
-                tree_chance = 15;
+                TREE_MAX_CHANCE // Orman
             } else {
-                // Düzlük
-                tree_chance = 2;
-            }
-            
-            if ez > 120 { tree_chance = 0; } // Ağaç sınırı: dağ zirvelerinde ağaç yok
-            if !is_beach_or_ocean && tree_hash < tree_chance {
-                let mut tree_type = 4; // Default Oak
-                let sub_hash = ((global_tx.wrapping_mul(101) ^ global_ty.wrapping_mul(73)) as u32).wrapping_add(seed) % 100;
-                
+                50 // Düzlük
+            };
+
+            if roll < tree_chance {
+                let tree_type;
+                let sub_hash = feature_hash(seed, global_tx, global_ty, 0, 0x7E11) % 100;
+
                 if tn < 0.0 {
                     // Soğuk bölge (Çam Ormanı)
                     tree_type = if sub_hash < 85 { 33 } else if sub_hash < 95 { 34 } else { 4 };
@@ -195,18 +233,25 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 // YÜZEY BİTKİLERİ
                 if block_type == 0 && global_z == expected_z + 1 && expected_z >= 68 {
                     if heat <= 0.3 { // Çöl değilse
-                        let flora_hash = ((global_x.wrapping_mul(17) ^ global_y.wrapping_mul(31)) as u32).wrapping_add(seed) % 1000;
-                        if flora_hash < 85 { // %8.5 şans
-                            if flora_hash >= 80 {
+                        // Yama yoğunluğu: bitkiler tek tek eşit serpilmek yerine
+                        // düşük frekanslı bir alanla öbeklenir (çayır/mantar kümeleri,
+                        // araları görece çıplak) — doğal görünümün ana kaynağı bu.
+                        let patch = perlin.get([(global_x as f64) * 0.03 + 512.0, (global_y as f64) * 0.03 - 512.0]);
+                        let density = (((patch + 1.0) * 0.5).powf(1.6) * 220.0) as u32; // 0..220, ortalama ~%8.5
+                        let flora_hash = feature_hash(seed, global_x, global_y, 0, 0xF10A) % 1000;
+                        if flora_hash < density {
+                            // Tür seçimi ayrı hash ile (yerleşim eşiğiyle korelasyon olmasın)
+                            let kind = feature_hash(seed, global_x, global_y, 1, 0xF10B) % 100;
+                            if kind >= 94 {
                                 block_type = 44; // Çakıl Taşı (Pebble)
                             } else if moist > 0.2 { // Orman/Bataklık
-                                if flora_hash < 20 { block_type = 27; } // Eğrelti
-                                else if flora_hash < 30 { block_type = 30; } // Kırmızı Mantar
-                                else if flora_hash < 40 { block_type = 31; } // Kahverengi Mantar
-                                else if flora_hash < 60 { block_type = 29; } // Meyve Çalısı
+                                if kind < 22 { block_type = 27; } // Eğrelti
+                                else if kind < 33 { block_type = 30; } // Kırmızı Mantar
+                                else if kind < 44 { block_type = 31; } // Kahverengi Mantar
+                                else if kind < 66 { block_type = 29; } // Meyve Çalısı
                                 else { block_type = 26; } // Uzun Çimen
                             } else { // Düzlük
-                                if flora_hash < 60 { block_type = 26; } // Uzun Çimen
+                                if kind < 70 { block_type = 26; } // Uzun Çimen
                                 else { block_type = 28; } // Çalı
                             }
                         }
@@ -224,7 +269,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                     }
                     // Cevherler: yüzeyin altındaki taşta her derinlikte; nadir olanlar derinde
                     if global_z < expected_z - 2 {
-                        let ore_hash = ((global_x.wrapping_mul(73) ^ global_y.wrapping_mul(101) ^ global_z.wrapping_mul(137)) as u32).wrapping_add(seed) % 1000;
+                        let ore_hash = feature_hash(seed, global_x, global_y, global_z, 0x04E5) % 1000;
                         if ore_hash < 4 && global_z < 24 { block_type = 19; } // Obsidyen (derin)
                         else if ore_hash < 12 { block_type = 18; } // Demir
                         else if ore_hash < 26 { block_type = 17; } // Bakır
@@ -253,7 +298,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 if global_z <= world_bottom {
                     block_type = 53;
                 } else if global_z <= world_bottom + 3 {
-                    let bh = ((global_x.wrapping_mul(91) ^ global_y.wrapping_mul(53) ^ global_z.wrapping_mul(140009)) as u32).wrapping_add(seed) % 100;
+                    let bh = feature_hash(seed, global_x, global_y, global_z, 0x0BED) % 100;
                     let chance = match global_z - world_bottom { 1 => 70, 2 => 40, _ => 15 };
                     if bh < chance {
                         block_type = 53;
@@ -265,7 +310,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 // Heat'i 0-255 arasına sıkıştır (128 = 0 Derece Nötr)
                 let heat_val = ((heat.clamp(-1.0, 1.0) * 127.0) + 128.0) as u32;
                 
-                // data format: [Bits 0-7: BlockID] [Bits 8-11: Torch] [Bits 12-15: Sun] [Bits 16-23: Heat] [Bits 24-27: Support]
+                // data format: [Bits 0-7: BlockID] [Bits 8-11: Torch] [Bits 12-15: Sun] [Bits 16-23: Heat] [Bits 24-27: Support] [Bits 28-31: Yön (orient)]
                 let support_val = if block_type != 0 { 15u32 } else { 0u32 };
                 data[block_index as usize] = block_type | (heat_val << 16) | (support_val << 24);
             }
@@ -348,7 +393,7 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 let global_z = chunk_z * 16 + lz;
                 let block_index = (lz * 256) + (ly * 16) + lx;
                 let b = data[block_index as usize] & 0xFF;
-                let is_transparent = b == 0 || b == 6 || b == 7 || b == 8 || b == 15 || b == 40 || b == 41 || b == 42 || (b >= 26 && b <= 32) || (b >= 100 && b <= 106);
+                let is_transparent = crate::blocks::light_transparent(b);
                 
                 // Yüzeyin üstündeki şeffaf bloklar her zaman tam güneş ışığı (15) alır
                 if is_transparent && global_z >= ez {
@@ -357,6 +402,55 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
             }
         }
     }
-    
+
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Aynı seed aynı chunk'ı üretmeli (kayıtlı dünyaya dönüş tutarlılığı).
+    #[test]
+    fn chunk_gen_deterministic() {
+        let a = worker_generate_chunk(0, 0, 4, 12345);
+        let b = worker_generate_chunk(0, 0, 4, 12345);
+        assert!(a.iter().eq(b.iter()), "aynı seed farklı chunk üretti");
+    }
+
+    /// Bitişik (1 farklı) seed'ler bile bambaşka bir dünya üretmeli. Eski zayıf
+    /// hash'te seed yalnızca deseni kaydırıyordu — dünyalar birbirine benziyordu.
+    #[test]
+    fn chunk_gen_seed_sensitive() {
+        let a = worker_generate_chunk(0, 0, 4, 12345);
+        let b = worker_generate_chunk(0, 0, 4, 12346);
+        let diff = a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
+        assert!(diff > 400, "seed+1 neredeyse aynı chunk üretti (fark: {diff}/4096)");
+    }
+
+    /// feature_hash: seed'in 1 birim değişmesi çıktıyı hep değiştirmeli (avalanche).
+    #[test]
+    fn feature_hash_avalanche() {
+        let mut changed = 0;
+        for i in 0..100 {
+            if feature_hash(7, i, -i, 3, 1) != feature_hash(8, i, -i, 3, 1) {
+                changed += 1;
+            }
+        }
+        assert!(changed >= 99, "seed değişimi hash'i etkilemedi ({changed}/100)");
+    }
+
+    /// Ağaç adayı kendi ızgara hücresinin içinde kalmalı (jitter taşmasın) —
+    /// aksi halde chunk penceresi dışına ağaç düşer, komşu chunk'lar tutarsız olur.
+    #[test]
+    fn tree_candidate_stays_in_cell() {
+        for cy in -10..10 {
+            for cx in -10..10 {
+                let (gx, gy, roll) = tree_candidate(99, cx, cy);
+                assert!(gx >= cx * TREE_CELL && gx < (cx + 1) * TREE_CELL, "x taştı");
+                assert!(gy >= cy * TREE_CELL && gy < (cy + 1) * TREE_CELL, "y taştı");
+                assert!(roll < 1000);
+            }
+        }
+    }
 }
