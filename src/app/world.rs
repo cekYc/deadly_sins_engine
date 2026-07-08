@@ -928,6 +928,25 @@ impl VoxelEngineApp {
             self.spawn_collapse_group(falling);
         }
     }
+    /// Yüklü chunk'larda (x, y) sütununu yukarıdan aşağı tarayıp üzerinde
+    /// durulabilecek EN YÜKSEK bloğun üstüne denk gelen kamera yüksekliğini döndürür.
+    /// Yaprak da zemin sayılır: doğma noktası bir ağaca denk gelirse oyuncu
+    /// tepesinde başlar, kanopinin içinde sıkışmaz. Bitki/su/yerde duran ince
+    /// eşyalar geçilir. Sütunda durulabilir blok yoksa (chunk yüklü değilse)
+    /// fallback döner.
+    pub(crate) fn settle_spawn_z(&self, x: i32, y: i32, fallback: f32) -> f32 {
+        for wz in (-128..384).rev() {
+            let b = self.get_block_at(x, y, wz);
+            if b == 0 || b == 6 || (b >= 100 && b <= 106) { continue; } // hava / su
+            if matches!(crate::blocks::def(b).render, crate::blocks::RenderType::Cross { .. }) { continue; } // bitkiler
+            if b == 42 || b == 44 || (b >= 45 && b <= 52) || b == 113 || b == 114 { continue; } // ince eşyalar
+            // Blok üstü wz+1; ayaklar 0.3 blok yukarıdan yumuşakça iner
+            // (kamera = ayak + 1.7)
+            return (wz + 1) as f32 + 2.0;
+        }
+        fallback
+    }
+
     pub fn get_block_at(&self, world_x: i32, world_y: i32, world_z: i32) -> u32 {
         let chunk_x = world_x.div_euclid(16);
         let chunk_y = world_y.div_euclid(16);
@@ -1347,5 +1366,29 @@ impl VoxelEngineApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VoxelEngineApp;
+
+    /// Doğma sütununda ağaç varsa oyuncu KANOPİNİN İÇİNE değil, en üstteki
+    /// yaprağın ÜSTÜNE inmeli; bitkiler zemin sayılmamalı; yüklü olmayan
+    /// sütunda fallback dönmeli.
+    #[test]
+    fn settle_spawn_lands_on_treetop() {
+        let mut app = VoxelEngineApp::default();
+        let mut data = [0u32; 4096];
+        let idx = |lz: i32| ((lz * 256) + (4 * 16) + 3) as usize;
+        for lz in 0..=5 { data[idx(lz)] = 2; }  // taş zemin
+        for lz in 6..=8 { data[idx(lz)] = 7; }  // meşe yaprağı (ağaç tepesi z=8)
+        data[idx(9)] = 26;                       // uzun çimen (durulamaz, geçilmeli)
+        app.chunk_cache.insert((0, 0, 0), data);
+
+        // En üst durulabilir blok yaprak (z=8) → kamera (8+1) + 2.0 = 11.0
+        assert_eq!(app.settle_spawn_z(3, 4, 100.0), 11.0);
+        // Yüklü olmayan sütun → fallback
+        assert_eq!(app.settle_spawn_z(100, 100, 42.0), 42.0);
     }
 }

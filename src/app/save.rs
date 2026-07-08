@@ -201,15 +201,16 @@ impl VoxelEngineApp {
     pub(crate) fn find_spawn(&self) -> cgmath::Point3<f32> {
         let height = crate::world::terrain::make_height_fn(self.world_seed);
         let seed = self.world_seed;
-        // Kanopi ±2 yayıldığı için spawn noktasının 5×5 komşuluğunda ağaç adayı
-        // olmamalı (yoksa yaprakların içinde doğup sıkışıyoruz). Biyom bilinmediği
-        // için zar eşiği en yoğun biyomunki (TREE_MAX_CHANCE) — temkinli eleme.
+        // Kanopi çamda ±4'e kadar yayılabildiği için spawn noktasının 9×9
+        // komşuluğunda ağaç adayı olmamalı (yoksa yaprakların içinde doğup
+        // sıkışıyoruz). Biyom bilinmediği için zar eşiği en yoğun biyomunki
+        // (TREE_MAX_CHANCE) — temkinli eleme.
         let tree_near = |x: i32, y: i32| -> bool {
             use crate::world::terrain::{tree_candidate, TREE_CELL, TREE_MAX_CHANCE};
-            for cy in (y - 2).div_euclid(TREE_CELL)..=(y + 2).div_euclid(TREE_CELL) {
-                for cx in (x - 2).div_euclid(TREE_CELL)..=(x + 2).div_euclid(TREE_CELL) {
+            for cy in (y - 4).div_euclid(TREE_CELL)..=(y + 4).div_euclid(TREE_CELL) {
+                for cx in (x - 4).div_euclid(TREE_CELL)..=(x + 4).div_euclid(TREE_CELL) {
                     let (gx, gy, roll) = tree_candidate(seed, cx, cy);
-                    if roll < TREE_MAX_CHANCE && (gx - x).abs() <= 2 && (gy - y).abs() <= 2 {
+                    if roll < TREE_MAX_CHANCE && (gx - x).abs() <= 4 && (gy - y).abs() <= 4 {
                         return true;
                     }
                 }

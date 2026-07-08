@@ -1119,24 +1119,15 @@ impl VoxelEngineApp {
                             
                             if self.is_new_world {
                                 println!("🌍 Yeni dünyadasınız, güvenli zemin aranıyor...");
-                                let mut spawn_z = 100.0;
-                                // Merkez (0,0) koordinatlarında gökyüzünden aşağı inerek en yüksek katı bloğu bul
-                                'z_search: for cz in (0..=23).rev() {
-                                    if let Some(chunk_data) = self.chunk_cache.get(&(0, 0, cz)) {
-                                        for lz in (0..16).rev() {
-                                            let block_index = (lz * 256) + (0 * 16) + 0;
-                                            let block_type = chunk_data[block_index as usize] & 0xFF;
-                                            // Katı zemin kontrolü; hava/su/buz ve TÜM yaprakları (7/40/41) atla
-                                            let is_leaf = block_type == 7 || block_type == 40 || block_type == 41;
-                                            if block_type != 0 && block_type != 6 && block_type != 15 && !is_leaf {
-                                                spawn_z = (cz * 16 + lz) as f32 + 2.5; // Zeminin 2.5 blok üstü
-                                                break 'z_search;
-                                            }
-                                        }
-                                    }
-                                }
-                                println!("📍 Karakter {} yüksekliğine ışınlanıyor.", spawn_z);
-                                self.camera_pos = Some(cgmath::Point3::new(0.5, 0.5, spawn_z));
+                                // find_spawn'ın seçtiği sütunda tara — sabit (0,0) DEĞİL
+                                // (eski kod oyuncuyu orijine ışınlayıp yaprakları da atladığı
+                                // için ağaç denk gelince kanopinin içine gömüyordu).
+                                // settle_spawn_z yaprağı zemin sayar: ağaç varsa tepesine iner.
+                                let sp = self.camera_pos.unwrap_or(cgmath::Point3::new(0.5, 0.5, 100.0));
+                                let spawn_z = self.settle_spawn_z(sp.x.floor() as i32, sp.y.floor() as i32, 100.0);
+                                println!("📍 Karakter ({:.1}, {:.1}, {:.1}) noktasına indiriliyor.", sp.x, sp.y, spawn_z);
+                                self.camera_pos = Some(cgmath::Point3::new(sp.x, sp.y, spawn_z));
+                                self.prev_camera_pos = self.camera_pos;
                                 self.is_new_world = false;
                             }
                         }

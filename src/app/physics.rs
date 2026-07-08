@@ -113,7 +113,11 @@ impl VoxelEngineApp {
             self.player_state.hunger = 100.0;
             self.player_state.oxygen = 20.0;
             self.player_state.body_temperature = 37.0;
-            self.camera_pos = Some(self.find_spawn());
+            // Sütun yüklüyse gerçek zemine otur (ağaç tepesi dahil) —
+            // yaprak/kanopi içinde yeniden doğmayı engeller
+            let mut sp = self.find_spawn();
+            sp.z = self.settle_spawn_z(sp.x.floor() as i32, sp.y.floor() as i32, sp.z);
+            self.camera_pos = Some(sp);
             self.yaw = 0.0;
             self.pitch = 0.0;
         }
