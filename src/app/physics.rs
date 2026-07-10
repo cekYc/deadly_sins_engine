@@ -611,12 +611,37 @@ impl VoxelEngineApp {
                     let it = &self.dropped_items[di];
                     (it.x, it.y, it.z, it.vx, it.vy, it.vz)
                 };
-                let nx = ix + ivx * delta_time;
-                let ny = iy + ivy * delta_time;
+                let mut nx = ix + ivx * delta_time;
+                let mut ny = iy + ivy * delta_time;
+                // Yatay çarpışma: eşya katı bloğun ya da KAPALI kapının içine
+                // uçamaz (duvar/kapı arkasında görünmez kaybolma hatası).
+                // Açık kapı, su, bitki ve düz eşyalar geçilebilir.
+                {
+                    let tz = (iz + 0.1).floor() as i32;
+                    let cell_blocked = |wx: i32, wy: i32| -> bool {
+                        let tb = self.get_block_at(wx, wy, tz);
+                        let water = tb == 6 || (tb >= 100 && tb <= 106);
+                        let plant = matches!(crate::blocks::def(tb).render, crate::blocks::RenderType::Cross { .. });
+                        let flat = (tb >= 42 && tb <= 52) || tb == 113 || tb == 114;
+                        let open_door = crate::blocks::is_door(tb)
+                            && (self.get_orient(wx, wy, tz) >> 2) & 1 == 1;
+                        tb != 0 && !water && !plant && !flat && !open_door
+                    };
+                    // Mevcut hücre de katıysa (kapıya yapışık atış) çıkışa izin ver
+                    if cell_blocked(nx.floor() as i32, ny.floor() as i32)
+                        && !cell_blocked(ix.floor() as i32, iy.floor() as i32)
+                    {
+                        // hedef hücre katı: olduğu yerde dur (önüne düşer)
+                        nx = ix;
+                        ny = iy;
+                        self.dropped_items[di].vx = 0.0;
+                        self.dropped_items[di].vy = 0.0;
+                    }
+                }
                 self.dropped_items[di].x = nx;
                 self.dropped_items[di].y = ny;
-                self.dropped_items[di].vx = ivx * 0.96; // daha az sürtünme → daha uzağa süzülür
-                self.dropped_items[di].vy = ivy * 0.96;
+                self.dropped_items[di].vx *= 0.96; // daha az sürtünme → daha uzağa süzülür
+                self.dropped_items[di].vy *= 0.96;
                 // Yerçekimi + zemine oturma
                 let cell_z = (iz - 0.15).floor() as i32;
                 let below = self.get_block_at(nx.floor() as i32, ny.floor() as i32, cell_z);

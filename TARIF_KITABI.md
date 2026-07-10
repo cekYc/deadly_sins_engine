@@ -18,7 +18,7 @@ altında ikon olarak belirir — istediğine tıkla, ürünü imlecine al.
 | Bakır Cevheri | **Ham Bakır Cevheri** | Herhangi bir kazma ister |
 | Demir Cevheri | **Ham Demir Cevheri** | En az **Bakır Kazma** ister |
 | Obsidyen | **Obsidyen Parçası** | En az **Demir Kazma** ister |
-| Taş kır | Kırık Taş | Kazma ister |
+| Taş kır | Kırık Taş | Kazma ister — fırında ısıtılarak tekrar **Taş** olur |
 
 > **İlerleme zinciri:** Çakmak Taşı Kazma → bakır kazabilirsin → Bakır Kazma →
 > demir kazabilirsin → Demir Kazma → obsidyen kazabilirsin.
@@ -112,6 +112,7 @@ Fırın "koy ve bekle" değildir; **süreci sen yönetirsin**:
 |---|---|---|---|---|
 | Kum | **Cam** | 600–900° | 12 sn | Kalas / Kütük |
 | Çamur | Kerpiç Tuğla | 500–800° | 10 sn | Kalas |
+| Kırık Taş | **Taş** | 650–1000° | 15 sn | Kütük |
 | Ham Bakır Cevheri | İşlenmiş Bakır | 750–950° | 20 sn | **Kütük** |
 | Ham Demir Cevheri | İşlenmiş Demir | 1000–1200° | 25 sn | **Kömür** (şart) |
 

@@ -57,6 +57,7 @@ impl VoxelEngineApp {
         let mut corrupt_at: Vec<(i32, i32, i32)> = Vec::new();
 
         for e in ents.iter_mut() {
+            e.age += dt; // doğal ömür sayacı (aşağıdaki retain'de kullanılır)
             // EN YAKIN oyuncuyu hedef seç
             let mut best_i = 0usize;
             let mut best_d2 = f32::MAX;
@@ -104,14 +105,23 @@ impl VoxelEngineApp {
         // bir oyuncuya yakınsa kalsın (host'tan uzakta ama bir joiner'ın yanındaki yaratık
         // silinmesin).
         let despawn_r2 = 72.0_f32 * 72.0;
+        // Doğal ömür: öldürülmeyen Echo/Taint'ler zamanla birikmesin. Ömrü dolan
+        // varlık, bir oyuncunun DİBİNDE değilse (göz önünde buharlaşmasın /
+        // çatışma bölünmesin) sessizce doğaya karışır; yerine spawner yenisini getirir.
+        let linger_r2 = 20.0_f32 * 20.0;
         ents.retain(|e| {
             if e.is_dead() { return false; }
-            players.iter().any(|(_, pos)| {
+            let min_d2 = players.iter().map(|(_, pos)| {
                 let dx = e.x - pos[0];
                 let dy = e.y - pos[1];
                 let dz = e.z - pos[2];
-                dx * dx + dy * dy + dz * dz <= despawn_r2
-            })
+                dx * dx + dy * dy + dz * dz
+            }).fold(f32::MAX, f32::min);
+            if min_d2 > despawn_r2 { return false; } // tüm oyunculardan çok uzak
+            if e.age > crate::entities::lifetime(e.entity_type) && min_d2 > linger_r2 {
+                return false; // ömrü doldu ve kimse yakınında değil
+            }
+            true
         });
         self.entities = ents;
 
@@ -731,5 +741,38 @@ impl VoxelEngineApp {
                 indices.extend_from_slice(&[s, s + 3, s + 2, s + 2, s + 1, s]); // çift taraflı
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::{Entity, EntityType};
+
+    /// Ömrü dolan varlık, oyuncu uzaktaysa doğaya karışmalı; oyuncunun
+    /// dibindeyse (göz önünde) kalmalı — birikme yerine döngü.
+    #[test]
+    fn aged_entities_despawn_when_player_away() {
+        let mut app = VoxelEngineApp::default();
+        app.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 80.0));
+        // Zemin olmadan update çalışsın diye boş chunk yeterli (varlıklar düşer ama silinmez)
+        app.chunk_cache.insert((0, 0, 5), [0u32; 4096]);
+
+        // Ömrü dolmuş, oyuncudan 40 blok uzakta bir Echo → silinmeli
+        let mut old_far = Entity::new(1, EntityType::Echo, 40.0, 0.0, 80.0);
+        old_far.age = crate::entities::lifetime(EntityType::Echo) + 1.0;
+        // Ömrü dolmuş ama oyuncunun dibinde (5 blok) → kalmalı
+        let mut old_near = Entity::new(2, EntityType::Echo, 5.0, 0.0, 80.0);
+        old_near.age = crate::entities::lifetime(EntityType::Echo) + 1.0;
+        // Genç ve 40 blok uzakta → kalmalı
+        let young = Entity::new(3, EntityType::CursedTaint, 0.0, 40.0, 80.0);
+
+        app.entities = vec![old_far, old_near, young];
+        app.update_entities(0.016);
+
+        let ids: Vec<u32> = app.entities.iter().map(|e| e.id).collect();
+        assert!(!ids.contains(&1), "ömrü dolan uzak Echo silinmeliydi");
+        assert!(ids.contains(&2), "oyuncunun dibindeki varlık göz önünde buharlaşmamalı");
+        assert!(ids.contains(&3), "genç varlık yaşamalı");
     }
 }

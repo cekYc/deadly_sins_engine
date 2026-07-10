@@ -360,18 +360,26 @@ pub fn worker_add_door(
 
     let t = crate::blocks::DOOR_THICKNESS;
     let thin_y = (y1 - y0) < (x1 - x0);
+    // Doku, DÜNYA uzayında tutarlı eşlenir: u=0 her zaman MENTEŞE (pivot)
+    // ucundadır ve her iki büyük yüz de aynı dünya yönünde okur. Böylece
+    // gerçek bir kapı gibi, dışarıdan solda görünen menteşe içeriden
+    // bakınca sağda görünür (ayna-kopya görünmez).
+    let ((pvx, pvy), _, _) = crate::blocks::door_hinge(orient);
     if thin_y {
         // Panel X boyunca uzanır: ±Y yüzleri tam doku, ±X kenarları dilim
-        quad(vertices, indices, [[ax0, ay1, z1], [ax1, ay1, z1], [ax1, ay1, z0], [ax0, ay1, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
-        quad(vertices, indices, [[ax1, ay0, z1], [ax0, ay0, z1], [ax0, ay0, z0], [ax1, ay0, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
+        // u eşlemesi: menteşe hangi x ucundaysa u=0 orada (her iki yüzde de)
+        let (u_lo, u_hi) = if pvx < 0.5 { (0.0, 1.0) } else { (1.0, 0.0) };
+        quad(vertices, indices, [[ax0, ay1, z1], [ax1, ay1, z1], [ax1, ay1, z0], [ax0, ay1, z0]], u_lo, u_hi, 0.0, 1.0, 0.85);
+        quad(vertices, indices, [[ax0, ay0, z1], [ax1, ay0, z1], [ax1, ay0, z0], [ax0, ay0, z0]], u_lo, u_hi, 0.0, 1.0, 0.85);
         quad(vertices, indices, [[ax1, ay1, z1], [ax1, ay0, z1], [ax1, ay0, z0], [ax1, ay1, z0]], 0.0, t, 0.0, 1.0, 0.6);
         quad(vertices, indices, [[ax0, ay0, z1], [ax0, ay1, z1], [ax0, ay1, z0], [ax0, ay0, z0]], 0.0, t, 0.0, 1.0, 0.6);
         quad(vertices, indices, [[ax0, ay0, z1], [ax1, ay0, z1], [ax1, ay1, z1], [ax0, ay1, z1]], 0.0, 1.0, 0.0, t, 1.0);
         quad(vertices, indices, [[ax0, ay1, z0], [ax1, ay1, z0], [ax1, ay0, z0], [ax0, ay0, z0]], 0.0, 1.0, 0.0, t, 0.4);
     } else {
         // Panel Y boyunca uzanır: ±X yüzleri tam doku, ±Y kenarları dilim
-        quad(vertices, indices, [[ax1, ay1, z1], [ax1, ay0, z1], [ax1, ay0, z0], [ax1, ay1, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
-        quad(vertices, indices, [[ax0, ay0, z1], [ax0, ay1, z1], [ax0, ay1, z0], [ax0, ay0, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
+        let (u_lo, u_hi) = if pvy < 0.5 { (0.0, 1.0) } else { (1.0, 0.0) };
+        quad(vertices, indices, [[ax1, ay0, z1], [ax1, ay1, z1], [ax1, ay1, z0], [ax1, ay0, z0]], u_lo, u_hi, 0.0, 1.0, 0.85);
+        quad(vertices, indices, [[ax0, ay0, z1], [ax0, ay1, z1], [ax0, ay1, z0], [ax0, ay0, z0]], u_lo, u_hi, 0.0, 1.0, 0.85);
         quad(vertices, indices, [[ax0, ay1, z1], [ax1, ay1, z1], [ax1, ay1, z0], [ax0, ay1, z0]], 0.0, t, 0.0, 1.0, 0.6);
         quad(vertices, indices, [[ax1, ay0, z1], [ax0, ay0, z1], [ax0, ay0, z0], [ax1, ay0, z0]], 0.0, t, 0.0, 1.0, 0.6);
         quad(vertices, indices, [[ax0, ay0, z1], [ax1, ay0, z1], [ax1, ay1, z1], [ax0, ay1, z1]], 0.0, t, 0.0, 1.0, 1.0);

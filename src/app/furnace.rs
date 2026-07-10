@@ -66,6 +66,7 @@ pub fn smelt_recipe(id: u32) -> Option<(u32, f32, f32, f32)> {
         56 => Some((59, 750.0, 950.0, 20.0)),    // ham bakır → işlenmiş bakır
         57 => Some((60, 1000.0, 1200.0, 25.0)),  // ham demir → işlenmiş demir
         12 => Some((20, 500.0, 800.0, 10.0)),    // çamur → kerpiç tuğla
+        21 => Some((2, 650.0, 1000.0, 15.0)),    // kırık taş → taş (yeniden kaynaştırma)
         _ => None,
     }
 }
@@ -306,5 +307,30 @@ mod tests {
         let st = app.furnaces.get(&pos).unwrap();
         assert!(st.burn_left <= 0.0, "2 saniyede kendiliğinden tutuşmamalı");
         assert!(st.ignition > 0.0 && st.ignition < 0.2, "tutuşma yavaş ilerlemeli");
+    }
+}
+
+#[cfg(test)]
+mod stone_tests {
+    use super::*;
+
+    /// Kırık taş, kütük ateşiyle yeniden Taş'a kaynaşmalı (örs tarifi için).
+    #[test]
+    fn cracked_stone_refuses_back_to_stone() {
+        let mut app = VoxelEngineApp::default();
+        let mut data = [0u32; 4096];
+        data[0] = 37;
+        app.chunk_cache.insert((0, 0, 0), data);
+        let pos = (0, 0, 0);
+        {
+            let st = app.furnaces.entry(pos).or_default();
+            st.input = Some(ItemStack { block_id: 21, count: 1, data: 0 }); // kırık taş
+            st.fuel = Some(ItemStack { block_id: 4, count: 1, data: 0 });   // kütük
+        }
+        assert!(app.ignite_furnace(pos));
+        for _ in 0..800 { app.update_furnaces(0.05); } // 40 sn
+        let st = app.furnaces.get(&pos).unwrap();
+        let out = st.output.expect("taş çıkmalıydı");
+        assert_eq!(out.block_id, 2, "kırık taş fırında Taş'a dönmeli");
     }
 }

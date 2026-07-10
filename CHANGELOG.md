@@ -14,7 +14,7 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Süreç Odaklı İşleme:** Basit "yakıt koy → piş" yerine ustalık isteyen bir süreç: yakıt önce **tutuşmalı** (soğuk fırında çok yavaş; **Çakmak** ile anında), yanan yakıt iç sıcaklığı kendi karakteristik sıcaklığına çeker, işlenen eşya **ideal sıcaklık bandında ideal süre** kalmalı. Bandın üstüne çıkarsan metalin **yanar, kalitesi düşer**.
 * **Yakıt Karakterleri:** Çubuk (~400°, 8sn), Kalas (~700°, 20sn), Kütük (~800°, 35sn), Kömür (~1100°, 60sn). Bakır kütük ateşinde ideal pişer; demir ancak kömürle işlenir; bakırı kömürle pişirirsen kalite yanar — doğru yakıt seçimi öğrenilen bir mekanik.
 * **Kalite → Dayanıklılık:** İşlenmiş metalin fırın kalitesi (0-100), ondan üretilen aletin/zırhın başlangıç dayanıklılığına aktarılır. Özenli fırıncılık = uzun ömürlü alet.
-* **Yeni İşlemeler:** Ham Bakır → İşlenmiş Bakır, Ham Demir → İşlenmiş Demir, **Kum → Cam** (cam artık üretilebilir!), Çamur → Kerpiç Tuğla.
+* **Yeni İşlemeler:** Ham Bakır → İşlenmiş Bakır, Ham Demir → İşlenmiş Demir, **Kum → Cam** (cam artık üretilebilir!), Çamur → Kerpiç Tuğla, **Kırık Taş → Taş** (kazılan taş fırında yeniden kaynaştırılır — örs tarifi için gereklidir).
 * **Fırın Paneli:** Girdi/yakıt/çıktı slotları, tutuşma alevi göstergesi, ideal bandı yeşille işaretleyen dikey sıcaklık göstergesi ve pişme çubuğu. Fırın yanarken çevresine gerçek ısı yayar (ısı sistemi), içeriği dünya kaydında saklanır, kırılınca içindekiler dökülür. Sistem, ileride eklenecek Tuğla ve Demir Fırın'a hazır.
 
 #### İki Bloklu Kapılar (Meşe / Çam / Huş)
@@ -40,6 +40,8 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 
 ### Düzeltilen Hatalar (Bug Fixes)
 * **Işık/Isı Yayılımı Bellek Patlaması:** Işık ve ısı yayılım algoritmaları (BFS) yüklü olmayan chunk'lara doğru sınırsız yayılabiliyor, render mesafesi kenarında ışık kaynağı yakılınca oyun kilitlenip belleği tüketebiliyordu. Yayılım artık yalnızca yüklü chunk'larda ilerliyor (fırın testleri bu gizli hatayı yakaladı).
+* **Atılan Eşyalar Duvar/Kapı İçinde Kaybolmuyor:** Q ile atılan eşyaların yatay çarpışması yoktu — duvarın ya da kapalı kapının içine uçup görünmez şekilde kayboluyordu. Eşyalar artık katı bloklara çarpınca önüne düşüyor (açık kapıdan geçmeye devam eder).
+* **Varlık Birikmesi:** Öldürülmeyen Echo ve Taint'ler dünyada vakit geçtikçe birikip kalabalıklaşıyordu. Varlıklara doğal ömür eklendi (Taint 2.5 dk, Echo 4 dk, Snare 10 dk): ömrü dolan varlık, bir oyuncunun dibinde değilse sessizce doğaya karışıyor — nüfus artık birikmek yerine döngüde kalıyor.
 
 ### Sistem İyileştirmeleri
 * **Eşya Verisi (data) Altyapısı:** Her eşya yığını artık ek veri taşıyor — aletlerde/zırhta kalan dayanıklılık, işlenmiş metallerde fırın kalitesi. Kayıt formatı (envanter/sandık/düşen eşya/co-op) geriye uyumlu genişletildi: eski dünyalar sorunsuz açılır.

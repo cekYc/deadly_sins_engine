@@ -58,6 +58,19 @@ pub struct Entity {
     pub dash_side: f32, // Chase zig-zag: her dash'te işaret değiştirir (+1/-1)
     pub wants_corrupt: bool, // Cursed Taint: bu tick app.rs çevreyi kirletsin mi?
     pub move_phase: f32, // yürüyüş animasyon fazı (yatay hıza göre ilerler)
+    /// Doğumdan beri geçen süre (sn) — öldürülmeyen varlıklar sonsuza dek
+    /// birikmesin diye ömür dolunca (oyuncunun dibinde değillerse) doğaya karışır.
+    pub age: f32,
+}
+
+/// Varlığın doğal ömrü (sn). Taint dünyayı kirlettiği için en kısa;
+/// Snare hareketsiz bir pusu olduğu için en uzun yaşar.
+pub fn lifetime(entity_type: EntityType) -> f32 {
+    match entity_type {
+        EntityType::CursedTaint => 150.0,
+        EntityType::Echo => 240.0,
+        EntityType::AbyssalSnare => 600.0,
+    }
 }
 
 impl Entity {
@@ -83,6 +96,7 @@ impl Entity {
             dash_side: 1.0,
             wants_corrupt: false,
             move_phase: 0.0,
+            age: 0.0,
         }
     }
 
