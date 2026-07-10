@@ -18,6 +18,8 @@ layout(binding = 0) uniform UniformBufferObject {
     vec4 player_stats; // x: health, y: oxygen, z: hunger, w: is_flashing
     vec4 player_stats_2; // y: is_chest_open, z: game_state, w: is_inventory_open
     vec4 chest_inventory[24]; // 3x8 chest slots
+    vec4 armor_slots[4]; // v0.2.2: kask/zırh/tozluk/kolluk (x=id, w=dayanıklılık)
+    vec4 furnace[4]; // v0.2.2: [0] girdi, [1] yakıt, [2] çıktı, [3] (sıcaklık, pişme, ateş, açık)
 } ubo;
 
 float get_tex_id(float block_id, int face) {
@@ -117,6 +119,29 @@ float get_tex_id(float block_id, int face) {
     if (b == 48) return 69.0;
     if (b == 49) return 84.0; // Keskin Çakmak Taşı (ayrı doku)
     if (b >= 50 && b <= 52) return 71.0;
+    // --- v0.2.2: ham malzemeler / işlenmiş metaller ---
+    if (b == 55) return 86.0;                 // Kömür (item)
+    if (b == 56 || b == 59) return 87.0;      // Ham / İşlenmiş Bakır
+    if (b == 57 || b == 60) return 88.0;      // Ham / İşlenmiş Demir
+    if (b == 58) return 89.0;                 // Obsidyen Parçası
+    if (b == 61) return 102.0;                // Keskinleştirilmiş Obsidyen
+    if (b == 62) return 114.0;                // Çakmak
+    if (b == 63) return 115.0;                // Bakır Kova
+    if (b == 64) return 116.0;                // Demir Kova
+    if (b == 65) return 117.0;                // Makas
+    // Kapılar (66-71 → 90-95, sıralı)
+    if (b >= 66 && b <= 71) return float(90 + (b - 66));
+    // Aletler: bakır 72-74 → 96-98, demir 75-77 → 99-101, obsidyen 78-80 → 103-105
+    if (b >= 72 && b <= 77) return float(96 + (b - 72));
+    if (b >= 78 && b <= 80) return float(103 + (b - 78));
+    // Zırh: 81-88 → 106-113 (sıralı)
+    if (b >= 81 && b <= 88) return float(106 + (b - 81));
+    // Örs
+    if (b == 89) {
+        if (face == 0) return 118.0;
+        if (face == 1) return 120.0;
+        return 121.0;
+    }
     if (b == 110) return 24.0;
     if (b == 111) return 25.0;
     if (b == 112) return 26.0;
@@ -133,16 +158,28 @@ float get_tex_id(float block_id, int face) {
 
 bool is_flat(float block_id) {
     int b = int(block_id + 0.1);
-    return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52) || b == 113 || b == 114 || (b >= 115 && b <= 120); 
+    return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52) || b == 113 || b == 114 || (b >= 115 && b <= 120)
+        || (b >= 55 && b <= 88); // v0.2.2 eşyaları, aletler, zırh, kapı ikonları
 }
 
 
-vec4 render_slot(float block_id, bool is_selected, vec2 slot_uv) {
+vec4 render_slot(float block_id, bool is_selected, vec2 slot_uv, float dur) {
     vec4 final_color = vec4(0.0);
     float border = 0.05;
     bool is_border = slot_uv.x < border || slot_uv.x > 1.0 - border ||
                      slot_uv.y < border || slot_uv.y > 1.0 - border;
-                     
+
+    // Dayanıklılık çubuğu (v0.2.2): aşınmış eşyada slotun altında kırmızı→yeşil bar
+    if (dur >= 0.0 && dur < 0.995 && !is_border && block_id > 0.0) {
+        if (slot_uv.y > 0.84 && slot_uv.y < 0.93 && slot_uv.x > 0.08 && slot_uv.x < 0.92) {
+            if (slot_uv.x < 0.08 + 0.84 * dur) {
+                vec3 c = mix(vec3(0.9, 0.15, 0.1), vec3(0.2, 0.9, 0.25), dur);
+                return vec4(c, 1.0);
+            }
+            return vec4(0.05, 0.05, 0.05, 1.0);
+        }
+    }
+
     if (is_border) {
         if (is_selected) {
             final_color = vec4(1.0, 1.0, 1.0, 1.0); // Selected
@@ -291,11 +328,91 @@ void main() {
                 fract((pixel_pos.y - start_y) / slot_size)
             );
             
-            final_color = render_slot(block_id, is_selected, slot_uv);
+            final_color = render_slot(block_id, is_selected, slot_uv, ubo.inventory_slots[slot_index].w);
         }
     }
-    
+
     if (is_inv_open) {
+        // Zırh slotları (v0.2.2): sol sütun — kask / zırh / tozluk / kolluk
+        float armor_x = center.x - 10.0 * slot_size;
+        float armor_y0 = center.y - 2.0 * slot_size;
+        if (pixel_pos.x > armor_x && pixel_pos.x < armor_x + slot_size &&
+            pixel_pos.y > armor_y0 && pixel_pos.y < armor_y0 + 4.0 * slot_size) {
+            int row = int(floor((pixel_pos.y - armor_y0) / slot_size));
+            vec2 slot_uv = vec2(
+                fract((pixel_pos.x - armor_x) / slot_size),
+                fract((pixel_pos.y - armor_y0) / slot_size)
+            );
+            final_color = render_slot(ubo.armor_slots[row].x, false, slot_uv, ubo.armor_slots[row].w);
+        }
+
+        // Fırın paneli (v0.2.2): girdi + yakıt + ateş + sıcaklık göstergesi + çıktı
+        bool is_furnace_open = ubo.furnace[3].w > 0.5;
+        if (is_furnace_open) {
+            float fx = center.x - 2.5 * slot_size;
+            float fin_y = center.y - 4.75 * slot_size;
+            float fuel_y = center.y - 2.75 * slot_size;
+            if (pixel_pos.x > fx && pixel_pos.x < fx + slot_size) {
+                if (pixel_pos.y > fin_y && pixel_pos.y < fin_y + slot_size) {
+                    vec2 uv = vec2(fract((pixel_pos.x - fx) / slot_size), fract((pixel_pos.y - fin_y) / slot_size));
+                    final_color = render_slot(ubo.furnace[0].x, false, uv, ubo.furnace[0].w);
+                }
+                if (pixel_pos.y > fuel_y && pixel_pos.y < fuel_y + slot_size) {
+                    vec2 uv = vec2(fract((pixel_pos.x - fx) / slot_size), fract((pixel_pos.y - fuel_y) / slot_size));
+                    final_color = render_slot(ubo.furnace[1].x, false, uv, ubo.furnace[1].w);
+                }
+                // Ateş göstergesi: tutuşma ilerledikçe / yanarken alev yükselir
+                float fl_y0 = fin_y + 1.15 * slot_size;
+                float fl_y1 = fuel_y - 0.15 * slot_size;
+                if (pixel_pos.y > fl_y0 && pixel_pos.y < fl_y1) {
+                    float lit = ubo.furnace[3].z;
+                    float fr = (pixel_pos.y - fl_y0) / max(fl_y1 - fl_y0, 1.0);
+                    if (lit > 0.01 && (1.0 - fr) < lit) {
+                        final_color = vec4(mix(vec3(1.0, 0.85, 0.2), vec3(0.9, 0.25, 0.05), fr), 1.0);
+                    } else {
+                        final_color = vec4(0.12, 0.12, 0.12, 0.9);
+                    }
+                }
+            }
+            // Dikey sıcaklık göstergesi: dolum = iç sıcaklık, yeşil bant = ideal aralık
+            float g_x = center.x - 0.6 * slot_size;
+            float g_w = 0.45 * slot_size;
+            float g_y0 = center.y - 4.75 * slot_size;
+            float g_h = 3.0 * slot_size;
+            if (pixel_pos.x > g_x && pixel_pos.x < g_x + g_w &&
+                pixel_pos.y > g_y0 && pixel_pos.y < g_y0 + g_h) {
+                float frg = 1.0 - (pixel_pos.y - g_y0) / g_h; // 0 = alt (soğuk), 1 = üst
+                float t = ubo.furnace[3].x;
+                float lo = ubo.furnace[0].z;
+                float hi = ubo.furnace[1].z;
+                vec3 c = vec3(0.15, 0.15, 0.15);
+                if (frg < t) {
+                    c = mix(vec3(0.25, 0.3, 0.9), vec3(1.0, 0.2, 0.05), frg);
+                }
+                if (hi > 0.0 && frg >= lo && frg <= hi) {
+                    c = mix(c, vec3(0.1, 0.9, 0.2), 0.45);
+                }
+                final_color = vec4(c, 0.95);
+            }
+            // Çıktı slotu + pişme ilerleme çubuğu
+            float out_x = center.x + 1.0 * slot_size;
+            float out_y = center.y - 3.75 * slot_size;
+            if (pixel_pos.x > out_x && pixel_pos.x < out_x + slot_size &&
+                pixel_pos.y > out_y && pixel_pos.y < out_y + slot_size) {
+                vec2 uv = vec2(fract((pixel_pos.x - out_x) / slot_size), fract((pixel_pos.y - out_y) / slot_size));
+                final_color = render_slot(ubo.furnace[2].x, false, uv, ubo.furnace[2].w);
+            }
+            float p_x0 = center.x + 0.05 * slot_size;
+            float p_x1 = center.x + 0.9 * slot_size;
+            float p_y0 = center.y - 3.4 * slot_size;
+            float p_y1 = center.y - 3.2 * slot_size;
+            if (pixel_pos.x > p_x0 && pixel_pos.x < p_x1 &&
+                pixel_pos.y > p_y0 && pixel_pos.y < p_y1) {
+                float frp = (pixel_pos.x - p_x0) / (p_x1 - p_x0);
+                final_color = frp < ubo.furnace[3].y ? vec4(0.95, 0.8, 0.2, 1.0) : vec4(0.1, 0.1, 0.1, 0.9);
+            }
+        }
+
         // Chest UI (3x8)
         bool is_chest_open = ubo.player_stats_2.y > 0.5;
         if (is_chest_open) {
@@ -314,7 +431,7 @@ void main() {
                     fract((pixel_pos.x - chest_start_x) / slot_size),
                     fract((pixel_pos.y - chest_start_y) / slot_size)
                 );
-                final_color = render_slot(block_id, false, slot_uv);
+                final_color = render_slot(block_id, false, slot_uv, ubo.chest_inventory[idx].w);
             }
         }
 
@@ -334,7 +451,7 @@ void main() {
                 fract((pixel_pos.x - left_start_x) / slot_size),
                 fract((pixel_pos.y - main_start_y) / slot_size)
             );
-            final_color = render_slot(block_id, false, slot_uv);
+            final_color = render_slot(block_id, false, slot_uv, ubo.main_inventory[idx].w);
         }
         
         // Right Main (3x5)
@@ -351,7 +468,7 @@ void main() {
                 fract((pixel_pos.x - right_start_x) / slot_size),
                 fract((pixel_pos.y - main_start_y) / slot_size)
             );
-            final_color = render_slot(block_id, false, slot_uv);
+            final_color = render_slot(block_id, false, slot_uv, ubo.main_inventory[idx].w);
         }
         
         // Crafting Mat (1x5)
@@ -366,7 +483,7 @@ void main() {
                 fract((pixel_pos.x - mat_start_x) / slot_size),
                 fract((pixel_pos.y - mat_y) / slot_size)
             );
-            final_color = render_slot(block_id, false, slot_uv);
+            final_color = render_slot(block_id, false, slot_uv, ubo.crafting_area[col].w);
         }
         
         // Dynamic Craft Results (1x5 max)
@@ -382,7 +499,7 @@ void main() {
                             fract((pixel_pos.x - slot_x) / slot_size),
                             fract((pixel_pos.y - result_y) / slot_size)
                         );
-                        final_color = render_slot(block_id, false, slot_uv);
+                        final_color = render_slot(block_id, false, slot_uv, -1.0);
                     }
                 }
             }

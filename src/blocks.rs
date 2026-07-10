@@ -62,6 +62,10 @@ const fn tbs(name: &'static str, top: u16, bottom: u16, side: u16, hardness: f32
 const fn cross(name: &'static str, tex: u16, hardness: f32, height: f32, inset: f32) -> BlockDef {
     BlockDef { name, faces: [tex, tex, tex, tex, tex, tex], render: RenderType::Cross { height, inset }, hardness, transparent: true }
 }
+// Salt eşya (dünyaya yerleştirilemez; envanterde/yerde düz ikon)
+const fn item(name: &'static str, tex: u16) -> BlockDef {
+    BlockDef { name, faces: [tex, tex, tex, tex, tex, tex], render: RenderType::Cube, hardness: 0.2, transparent: true }
+}
 
 // ============================================================================
 //  BLOK TABLOSU — tek gerçek kaynak
@@ -143,6 +147,58 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     // --- Varlık (v0.2.0): Cursed Taint'in kirlettiği karanlık blok ---
     b[54] = uniform("Lanetli Toprak", 20, 1.0, false);
 
+    // ========================================================================
+    //  v0.2.2 — Yeni eşyalar, kapılar, aletler, zırh, örs
+    // ========================================================================
+
+    // --- Ham malzemeler (cevher blokları bunları düşürür) ---
+    b[55] = item("Kömür", 86);
+    b[56] = item("Ham Bakır Cevheri", 87);
+    b[57] = item("Ham Demir Cevheri", 88);
+    b[58] = item("Obsidyen Parçası", 89);
+    // Fırında işlenmiş metaller — kalite (data alanı) taşır, alet dayanıklılığını belirler
+    b[59] = item("İşlenmiş Bakır", 87);
+    b[60] = item("İşlenmiş Demir", 88);
+    b[61] = item("Keskinleştirilmiş Obsidyen", 102);
+
+    // --- Kullanım eşyaları ---
+    b[62] = item("Çakmak", 114);      // fırın tutuşturma
+    b[63] = item("Bakır Kova", 115);
+    b[64] = item("Demir Kova", 116);
+    b[65] = item("Makas", 117);       // yaprak/bitki hızlı kırma (kılıçtan devraldı)
+
+    // --- İki bloklu kapılar (alt yerleştirilir, üst otomatik) ---
+    b[66] = uniform("Meşe Kapı", 90, 1.2, true);
+    b[67] = uniform("Meşe Kapı (Üst)", 91, 1.2, true);
+    b[68] = uniform("Çam Kapı", 92, 1.2, true);
+    b[69] = uniform("Çam Kapı (Üst)", 93, 1.2, true);
+    b[70] = uniform("Huş Kapı", 94, 1.2, true);
+    b[71] = uniform("Huş Kapı (Üst)", 95, 1.2, true);
+
+    // --- Alet hiyerarşisi: çakmak taşı (47/113/114) → bakır → demir → obsidyen ---
+    b[72] = item("Bakır Kılıç", 96);
+    b[73] = item("Bakır Balta", 97);
+    b[74] = item("Bakır Kazma", 98);
+    b[75] = item("Demir Kılıç", 99);
+    b[76] = item("Demir Balta", 100);
+    b[77] = item("Demir Kazma", 101);
+    b[78] = item("Obsidyen Kılıç", 103);
+    b[79] = item("Obsidyen Balta", 104);
+    b[80] = item("Obsidyen Kazma", 105);
+
+    // --- Zırh (kask / zırh / tozluk / kolluk) ---
+    b[81] = item("Bakır Kask", 106);
+    b[82] = item("Bakır Zırh", 107);
+    b[83] = item("Bakır Tozluk", 108);
+    b[84] = item("Bakır Kolluk", 109);
+    b[85] = item("Demir Kask", 110);
+    b[86] = item("Demir Zırh", 111);
+    b[87] = item("Demir Tozluk", 112);
+    b[88] = item("Demir Kolluk", 113);
+
+    // --- Örs (tamir istasyonu; ön yüzü oyuncuya döner) ---
+    b[89] = cube("Örs", [118, 119, 120, 120, 121, 121], 2.5, false);
+
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
     while wl <= 106 {
@@ -194,7 +250,7 @@ pub enum OrientKind {
     None,
     /// Eksenli (kütük/balya): 0 = dikey (Z), 1 = X ekseni, 2 = Y ekseni.
     Axis,
-    /// Yüzü dönük (fırın/askı/sandık): ön yüzün baktığı yön
+    /// Yüzü dönük (fırın/askı/sandık/örs): ön yüzün baktığı yön
     /// 0 = +Y, 1 = -Y, 2 = +X, 3 = -X.
     Facing,
     /// Yatay yarım basamak: 0 = alt yarım, 1 = üst yarım.
@@ -202,16 +258,167 @@ pub enum OrientKind {
     /// Dikey yarım kalas (hücrenin hangi yarısı dolu):
     /// 0 = -Y, 1 = +Y, 2 = -X, 3 = +X yarısı.
     SlabSide,
+    /// Kapı: bit 0-1 = kapalı panelin yaslandığı kenar (0:-Y, 1:+Y, 2:-X, 3:+X),
+    /// bit 2 = açık mı, bit 3 = menteşe (0 = sol, 1 = sağ).
+    Door,
 }
 
 pub fn orient_kind(id: u32) -> OrientKind {
     match id {
         4 | 33 | 34 | 35 => OrientKind::Axis,      // kütükler + saman balyası
-        37 | 38 | 39 => OrientKind::Facing,        // fırın, kurutma askısı, sandık
+        37 | 38 | 39 | 89 => OrientKind::Facing,   // fırın, kurutma askısı, sandık, örs
         115..=117 => OrientKind::SlabZ,            // yarım basamaklar
         118..=120 => OrientKind::SlabSide,         // dikey kalaslar
+        66..=71 => OrientKind::Door,               // iki bloklu kapılar
         _ => OrientKind::None,
     }
+}
+
+// ============================================================================
+//  KAPI YARDIMCILARI (v0.2.2)
+// ============================================================================
+
+#[inline]
+pub fn is_door(id: u32) -> bool { matches!(id, 66..=71) }
+
+#[inline]
+pub fn door_is_top(id: u32) -> bool { matches!(id, 67 | 69 | 71) }
+
+/// Kapının diğer yarısının id'si (alt ↔ üst).
+#[inline]
+pub fn door_counterpart(id: u32) -> u32 {
+    if door_is_top(id) { id - 1 } else { id + 1 }
+}
+
+/// Kapı paneli kalınlığı (hücre biriminde).
+pub const DOOR_THICKNESS: f32 = 0.14;
+
+/// Kapı panelinin hücre içindeki sınırları (x0, y0, x1, y1; 0..1).
+/// Yön nibble'ı: bit 0-1 = kapalı panelin yaslandığı kenar (0:-Y, 1:+Y, 2:-X, 3:+X),
+/// bit 2 = açık, bit 3 = menteşe sağda. Açık panel, menteşe tarafındaki dik kenara döner.
+pub fn door_panel_bounds(orient: u32) -> (f32, f32, f32, f32) {
+    let facing = orient & 3;
+    let open = (orient >> 2) & 1 == 1;
+    let hinge_right = (orient >> 3) & 1 == 1;
+    let t = DOOR_THICKNESS;
+    let edge = if !open {
+        facing
+    } else {
+        match facing {
+            0 | 1 => if hinge_right { 3 } else { 2 },
+            _ => if hinge_right { 1 } else { 0 },
+        }
+    };
+    match edge {
+        0 => (0.0, 0.0, 1.0, t),       // -Y kenarı
+        1 => (0.0, 1.0 - t, 1.0, 1.0), // +Y kenarı
+        2 => (0.0, 0.0, t, 1.0),       // -X kenarı
+        _ => (1.0 - t, 0.0, 1.0, 1.0), // +X kenarı
+    }
+}
+
+/// Kapı animasyonu için menteşe noktası ve panel doğrultuları:
+/// (pivot_x, pivot_y, kapalı_yön, açık_yön) — hücre biriminde; panel pivottan
+/// 1 birim uzanır, animasyonda kapalı yönden açık yöne döner.
+pub fn door_hinge(orient: u32) -> ((f32, f32), (f32, f32), (f32, f32)) {
+    let facing = orient & 3;
+    let hinge_right = (orient >> 3) & 1 == 1;
+    match (facing, hinge_right) {
+        (0, false) => ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)),
+        (0, true)  => ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0)),
+        (1, false) => ((0.0, 1.0), (1.0, 0.0), (0.0, -1.0)),
+        (1, true)  => ((1.0, 1.0), (-1.0, 0.0), (0.0, -1.0)),
+        (2, false) => ((0.0, 0.0), (0.0, 1.0), (1.0, 0.0)),
+        (2, true)  => ((0.0, 1.0), (0.0, -1.0), (1.0, 0.0)),
+        (3, false) => ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)),
+        _          => ((1.0, 1.0), (0.0, -1.0), (-1.0, 0.0)),
+    }
+}
+
+/// Örs onarımı için gereken malzeme (alet/zırh id'sine göre).
+pub fn repair_material(id: u32) -> Option<u32> {
+    match id {
+        47 | 113 | 114 => Some(49),           // çakmak taşı seti ← keskin çakmak taşı
+        72..=74 | 81..=84 => Some(59),        // bakır alet/zırh ← işlenmiş bakır
+        75..=77 | 85..=88 | 62 | 65 => Some(60), // demir alet/zırh + çakmak/makas ← işlenmiş demir
+        78..=80 => Some(61),                  // obsidyen ← keskinleştirilmiş obsidyen
+        _ => None,
+    }
+}
+
+// ============================================================================
+//  EŞYA / ALET / ZIRH TABLOLARI (v0.2.2)
+// ============================================================================
+
+/// Genel "blok koy" akışıyla dünyaya YERLEŞTİRİLEMEZ id'ler.
+/// (Kapı altları 66/68/70 özel yerleştirme akışıyla konur, burada yok.)
+pub fn is_pure_item(id: u32) -> bool {
+    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 113 | 114)
+}
+
+/// Aletin/zırhın tam dayanıklılığı (0 = aşınmaz).
+pub fn max_durability(id: u32) -> u32 {
+    match id {
+        47 | 113 | 114 => 80,   // çakmak taşı seti
+        72..=74 => 180,         // bakır aletler
+        75..=77 => 360,         // demir aletler
+        78..=80 => 720,         // obsidyen aletler
+        81..=84 => 200,         // bakır zırh
+        85..=88 => 400,         // demir zırh
+        62 => 64,               // çakmak
+        65 => 160,              // makas
+        _ => 0,
+    }
+}
+
+/// Varlıklara/oyunculara vuruş hasarı — kılıç hiyerarşisi:
+/// çakmak taşı → bakır → demir → obsidyen. Çıplak el zayıftır.
+pub fn attack_damage(id: u32) -> f32 {
+    match id {
+        47 => 3.0,        // çakmak taşı kılıcı
+        72 => 5.0,        // bakır kılıç
+        75 => 7.0,        // demir kılıç
+        78 => 10.0,       // obsidyen kılıç
+        113 | 114 => 2.0, // çakmak taşı balta/kazma
+        73 | 74 => 3.0,   // bakır balta/kazma
+        76 | 77 => 4.5,   // demir balta/kazma
+        79 | 80 => 6.0,   // obsidyen balta/kazma
+        _ => 0.75,        // çıplak el / diğer eşyalar
+    }
+}
+
+/// Zırh parçasının slotu: 0 kask, 1 zırh (göğüs), 2 tozluk, 3 kolluk.
+pub fn armor_slot(id: u32) -> Option<usize> {
+    match id {
+        81 | 85 => Some(0),
+        82 | 86 => Some(1),
+        83 | 87 => Some(2),
+        84 | 88 => Some(3),
+        _ => None,
+    }
+}
+
+/// Parçanın hasar azaltma payı (tam takım: bakır %30, demir %50).
+pub fn armor_reduction(id: u32) -> f32 {
+    match id {
+        81 => 0.05, 82 => 0.12, 83 => 0.08, 84 => 0.05, // bakır
+        85 => 0.08, 86 => 0.20, 87 => 0.14, 88 => 0.08, // demir
+        _ => 0.0,
+    }
+}
+
+/// Kazma tier'ı: 0 kazma değil, 1 çakmak taşı, 2 bakır, 3 demir, 4 obsidyen.
+pub fn pickaxe_tier(tool_id: u32) -> u32 {
+    match tool_id { 114 => 1, 74 => 2, 77 => 3, 80 => 4, _ => 0 }
+}
+
+/// UI dayanıklılık çubuğu için kalan oran (0..1). Aşınmayan eşyalarda -1
+/// (çubuk çizilmez). data 0 = hiç aşınmamış (tam dolu).
+pub fn durability_fraction(id: u32, data: u32) -> f32 {
+    let max = max_durability(id);
+    if max == 0 { return -1.0; }
+    let left = if data == 0 { max } else { data.min(max) };
+    left as f32 / max as f32
 }
 
 /// Yön dikkate alınarak bir yüzün doku no'su.
@@ -248,51 +455,56 @@ pub fn get_block_hardness(block_type: u32) -> f32 {
     def(block_type).hardness
 }
 
+/// Taş/maden blokları uygun tier'da kazma ister: demir cevheri en az bakır
+/// kazma, obsidyen en az demir kazma ile hasat edilir.
 pub fn can_harvest_block(tool_id: u32, block_type: u32) -> bool {
-    match block_type {
-        2 | 13 | 16 | 17 | 18 | 19 => {
-            if tool_id == 114 {
-                if block_type == 18 || block_type == 19 {
-                    false
-                } else {
-                    true
-                }
-            } else {
-                false
-            }
-        }
-        _ => true,
-    }
+    let need = match block_type {
+        2 | 13 | 16 | 17 => 1, // taş, kireçtaşı, kömür, bakır → herhangi bir kazma
+        18 => 2,               // demir cevheri → en az bakır kazma
+        19 => 3,               // obsidyen → en az demir kazma
+        _ => 0,
+    };
+    need == 0 || pickaxe_tier(tool_id) >= need
 }
 
 pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
-    let base = match tool_id {
-        113 => { // Balta
-            match block_type {
-                4 | 33 | 34 => 3.0, // Kütükler
-                110..=112 | 115..=120 | 23..=25 => 3.0, // Kalaslar ve türevleri
-                _ => 1.0,
-            }
-        }
-        114 => { // Kazma
-            match block_type {
-                2 | 13 | 16 | 17 | 19 | 20 | 21 | 22 => 3.0, // Taş ve madenler
-                _ => 1.0,
-            }
-        }
-        47 => { // Kılıç
-            match block_type {
-                7 | 40 | 41 => 5.0, // Yapraklar
-                26..=32 => 2.0, // Çalı vb.
-                1 | 3 | 5 => 1.5,
-                _ => 1.2,
-            }
-        }
-        _ => 1.0, // Çıplak el
+    let is_axe = matches!(tool_id, 113 | 73 | 76 | 79);
+    let is_pick = matches!(tool_id, 114 | 74 | 77 | 80);
+    // Tier hızları: çakmak taşı 3x, bakır 4x, demir 5.5x, obsidyen 7.5x
+    let tier_speed = match tool_id {
+        113 | 114 => 3.0,
+        73 | 74 => 4.0,
+        76 | 77 => 5.5,
+        79 | 80 => 7.5,
+        _ => 1.0,
     };
 
-    // Eğer taş, kireçtaşı veya madense ve kazma değilse (veya çıplak else) 10 kat daha yavaş kır!
-    if matches!(block_type, 2 | 13 | 16 | 17 | 18 | 19) && tool_id != 114 {
+    let base = if is_axe {
+        match block_type {
+            4 | 33 | 34 | 35 => tier_speed,                              // kütükler + balya
+            110..=112 | 115..=120 | 23..=25 | 36 | 38 | 39 | 66..=71 => tier_speed, // ahşap türevleri
+            _ => 1.0,
+        }
+    } else if is_pick {
+        match block_type {
+            2 | 13 | 16..=22 | 89 => tier_speed, // taş, madenler, işlenmiş taşlar, örs
+            _ => 1.0,
+        }
+    } else if tool_id == 65 {
+        // Makas: yaprak/bitki kırpma aracı (bu görevi kılıçtan devraldı)
+        match block_type {
+            7 | 40 | 41 => 6.0,
+            26..=32 => 4.0,
+            _ => 1.0,
+        }
+    } else {
+        // Kılıçlar dahil: blok kırma hızına etkisi yok — kılıç yalnızca
+        // saldırı hasabı içindir (attack_damage).
+        1.0
+    };
+
+    // Taş/maden ve uygun kazma yoksa 10 kat yavaş kır
+    if matches!(block_type, 2 | 13 | 16 | 17 | 18 | 19) && pickaxe_tier(tool_id) == 0 {
         return 0.1;
     }
 
@@ -348,5 +560,41 @@ mod tests {
         assert!(light_transparent(118)); // dikey kalas
         assert!(!light_transparent(2));  // taş opak
         assert!(!light_transparent(4));  // kütük opak
+    }
+
+    /// Kapı paneli: kapalıyken yaslandığı kenarda, açılınca menteşe
+    /// tarafındaki dik kenara döner (sağ/sol menteşe farklı kenarlara).
+    #[test]
+    fn door_panel_bounds_follow_hinge() {
+        // Kapalı, -Y kenarına yaslı
+        assert_eq!(door_panel_bounds(0), (0.0, 0.0, 1.0, DOOR_THICKNESS));
+        // Açık + menteşe solda → -X kenarına döner
+        let b = door_panel_bounds(0b0100);
+        assert!(b.2 <= DOOR_THICKNESS + 1e-6 && (b.3 - 1.0).abs() < 1e-6);
+        // Açık + menteşe sağda → +X kenarına döner
+        let b2 = door_panel_bounds(0b1100);
+        assert!(b2.0 >= 1.0 - DOOR_THICKNESS - 1e-6);
+        // Açık bit maskesi toggle'ı: aynı yöne geri döner
+        let o = 0b1001u32; // +Y kenarı, menteşe sağda, kapalı
+        assert_eq!(door_panel_bounds(o ^ 0b0100 ^ 0b0100), door_panel_bounds(o));
+    }
+
+    /// Kılıç hiyerarşisi: hasar ve dayanıklılık kademeli artmalı; çıplak el zayıf.
+    #[test]
+    fn weapon_hierarchy_increases() {
+        let swords = [47u32, 72, 75, 78];
+        for w in swords.windows(2) {
+            assert!(attack_damage(w[1]) > attack_damage(w[0]), "hasar artmalı: {} → {}", w[0], w[1]);
+            assert!(max_durability(w[1]) > max_durability(w[0]), "dayanıklılık artmalı");
+        }
+        assert!(attack_damage(0) < 1.0, "çıplak el zayıf olmalı");
+        // Kılıç artık yaprak kırmayı hızlandırmaz; makas hızlandırır
+        assert_eq!(get_tool_speed_multiplier(47, 7), 1.0);
+        assert!(get_tool_speed_multiplier(65, 7) > 1.0);
+        // Kazma tier'ları: demir cevheri çakmak taşı kazmayla hasat edilemez
+        assert!(!can_harvest_block(114, 18));
+        assert!(can_harvest_block(74, 18));
+        assert!(!can_harvest_block(74, 19));
+        assert!(can_harvest_block(77, 19));
     }
 }

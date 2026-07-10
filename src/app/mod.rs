@@ -34,6 +34,7 @@ mod world;
 mod vulkan;
 mod render;
 mod coop;
+pub(crate) mod furnace;
 
 /// Kamera/oyuncu görünüm modu (F5 ile döner) — v0.3.0.
 #[derive(Clone, Copy, PartialEq)]
@@ -234,10 +235,19 @@ pub struct VoxelEngineApp {
     pub chest_inventories: HashMap<(i32, i32, i32), Vec<Option<ItemStack>>>,
     pub open_chest_pos: Option<(i32, i32, i32)>,
 
+    // Isı tabanlı fırınlar (v0.2.2)
+    pub furnaces: HashMap<(i32, i32, i32), furnace::FurnaceState>,
+    pub open_furnace_pos: Option<(i32, i32, i32)>,
+
     // Sandık açma/kapama animasyonu (arkaya menteşeli kapak)
     chest_anim_pos: Option<(i32, i32, i32)>,
     chest_anim_t: f32,        // 0.0 kapalı .. 1.0 tam açık
     chest_anim_opening: bool, // true = açılıyor, false = kapanıyor
+
+    // Kapı aç/kapa animasyonu (v0.2.2): menteşe etrafında dönen panel
+    door_anim_pos: Option<(i32, i32, i32)>, // kapının ALT hücresi
+    door_anim_t: f32,        // 0.0 kapalı .. 1.0 tam açık
+    door_anim_opening: bool,
 
     // Yere düşen toplanabilir eşyalar
     dropped_items: Vec<DroppedItem>,
@@ -422,9 +432,16 @@ impl Default for VoxelEngineApp {
             chest_inventories: HashMap::new(),
             open_chest_pos: None,
 
+            furnaces: HashMap::new(),
+            open_furnace_pos: None,
+
             chest_anim_pos: None,
             chest_anim_t: 0.0,
             chest_anim_opening: false,
+
+            door_anim_pos: None,
+            door_anim_t: 0.0,
+            door_anim_opening: false,
 
             dropped_items: Vec::new(),
 

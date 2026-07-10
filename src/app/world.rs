@@ -91,10 +91,16 @@ impl VoxelEngineApp {
     }
     // impl VoxelEngineApp içindeki fonksiyonlar:
     pub(crate) fn spawn_drop(&mut self, bx: i32, by: i32, bz: i32, block_id: u32, count: u32) {
+        self.spawn_drop_data(bx, by, bz, block_id, count, 0);
+    }
+
+    /// data (dayanıklılık/kalite) taşıyan düşürme — sandık içeriği gibi
+    /// aşınmış eşyalar dökülürken veri kaybolmasın.
+    pub(crate) fn spawn_drop_data(&mut self, bx: i32, by: i32, bz: i32, block_id: u32, count: u32, data: u32) {
         if block_id == 0 || count == 0 { return; }
         // Creative'de fiziksel düşme yok, direkt envantere (eski davranış)
         if self.game_mode == GameMode::Creative {
-            self.inventory.add_item(block_id, count);
+            self.inventory.add_item_data(block_id, count, data);
             return;
         }
         let n = self.dropped_items.len() as u32;
@@ -112,6 +118,7 @@ impl VoxelEngineApp {
             vz: 1.5, // küçük zıplama
             block_id,
             count,
+            data,
             age: 0.0,
         });
     }
@@ -138,6 +145,7 @@ impl VoxelEngineApp {
             vz: 1.5,
             block_id,
             count,
+            data: 0,
             age: 0.0,
         });
     }
@@ -169,7 +177,7 @@ impl VoxelEngineApp {
                     if let Some(chest) = self.chest_inventories.remove(&(map_x, map_y, map_z)) {
                         for item_opt in chest {
                             if let Some(item) = item_opt {
-                                self.spawn_drop(map_x, map_y, map_z, item.block_id, item.count);
+                                self.spawn_drop_data(map_x, map_y, map_z, item.block_id, item.count, item.data);
                             }
                         }
                     }
@@ -210,6 +218,16 @@ impl VoxelEngineApp {
                         self.spawn_drop(map_x, map_y, map_z, 43, 1);
                     }
                 }
+                // Cevherler artık blok değil ITEM düşürür (v0.2.2)
+                16 => { self.spawn_drop(map_x, map_y, map_z, 55, 1); } // Kömür
+                17 => { self.spawn_drop(map_x, map_y, map_z, 56, 1); } // Ham Bakır
+                18 => { self.spawn_drop(map_x, map_y, map_z, 57, 1); } // Ham Demir
+                19 => { self.spawn_drop(map_x, map_y, map_z, 58, 1); } // Obsidyen Parçası
+                // Kapılar: hangi yarısı kırılırsa kırılsın tek kapı eşyası düşer
+                66..=71 => {
+                    let alt = if crate::blocks::door_is_top(block_type) { block_type - 1 } else { block_type };
+                    self.spawn_drop(map_x, map_y, map_z, alt, 1);
+                }
                 // Crafting aşamaları
                 48 => {
                     self.spawn_drop(map_x, map_y, map_z, 43, 1);
@@ -236,9 +254,32 @@ impl VoxelEngineApp {
             println!("Blok kırıldı ama uygun alet kullanılmadığı için hiçbir şey düşmedi!");
         }
 
+        // Alet blok kırınca aşınır (creative hariç; alet olmayan eşyalar etkilenmez)
+        if self.game_mode != GameMode::Creative {
+            if self.inventory.wear_selected() {
+                println!("💔 Aletin kırıldı!");
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/break.ogg");
+                }
+            }
+        }
+
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
+        }
+
+        // Kapının diğer yarısı da eş zamanlı yok olur (v0.2.2)
+        if crate::blocks::is_door(block_type) {
+            let oz = if crate::blocks::door_is_top(block_type) { map_z - 1 } else { map_z + 1 };
+            if crate::blocks::is_door(self.get_block_at(map_x, map_y, oz)) {
+                self.set_block_at(map_x, map_y, oz, 0);
+                self.queue_surrounding_blocks(map_x, map_y, oz);
+                self.player_block_edit(map_x, map_y, oz, 0);
+            }
+            if self.door_anim_pos == Some((map_x, map_y, map_z.min(oz))) {
+                self.door_anim_pos = None;
+            }
         }
 
         // Üstteki desteksiz bitkileri (cross-quad) ve düz dekorları (çakıl taşı 44)
@@ -621,6 +662,81 @@ impl VoxelEngineApp {
             velocity_z: 0.0,
             blocks: local_blocks,
         });
+    }
+
+    /// Kapıyı aç/kapa (iki yarısı birden, v0.2.2). Çarpışma anında değişir;
+    /// görsel panel kısa bir menteşe animasyonuyla döner (build_door_anim_mesh).
+    pub(crate) fn toggle_door(&mut self, x: i32, y: i32, z: i32) {
+        let id = self.get_block_at(x, y, z);
+        if !crate::blocks::is_door(id) { return; }
+        let bz = if crate::blocks::door_is_top(id) { z - 1 } else { z };
+        let alt_id = if crate::blocks::door_is_top(id) { id - 1 } else { id };
+        let o = self.get_orient(x, y, bz);
+        let no = o ^ 0b0100; // açık bitini çevir
+        let opening = (no >> 2) & 1 == 1;
+        self.set_orient(x, y, bz, no);
+        self.set_orient(x, y, bz + 1, no);
+
+        // Animasyonu başlat: statik mesh'te kapı gizlenir, panel dinamik döner
+        self.door_anim_pos = Some((x, y, bz));
+        self.door_anim_t = if opening { 0.0 } else { 1.0 };
+        self.door_anim_opening = opening;
+        for zz in bz..=bz + 1 {
+            self.invalidate_mesh_cache_for_block(
+                x.div_euclid(16), y.div_euclid(16), zz.div_euclid(16),
+                x.rem_euclid(16), y.rem_euclid(16), zz.rem_euclid(16),
+            );
+        }
+        self.mesh_dirty = true;
+        if let Some(audio) = &self.audio_engine {
+            audio.play_sound("sounds/place.ogg");
+        }
+        // Co-op: yeni yönü yay (yön, id'nin üst 4 bitinde taşınır)
+        self.player_block_edit(x, y, bz, alt_id | (no << 28));
+        self.player_block_edit(x, y, bz + 1, (alt_id + 1) | (no << 28));
+    }
+
+    /// Animasyondaki kapının panellerini (alt + üst) menteşe etrafında dönmüş
+    /// halde her kare dinamik mesh'e çevirir (çift taraflı ince panel).
+    pub(crate) fn build_door_anim_mesh(&self) -> (Vec<Vertex>, Vec<u32>) {
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut inds: Vec<u32> = Vec::new();
+        let (x, y, bz) = match self.door_anim_pos { Some(p) => p, None => return (verts, inds) };
+        let alt = self.get_block_at(x, y, bz);
+        if !crate::blocks::is_door(alt) { return (verts, inds); }
+
+        let orient = self.get_orient(x, y, bz);
+        let ((px, py), (cdx, cdy), (odx, ody)) = crate::blocks::door_hinge(orient);
+        let ang = self.door_anim_t * std::f32::consts::FRAC_PI_2;
+        let (s, c) = ang.sin_cos();
+        // Panel doğrultusu kapalı yönden açık yöne döner
+        let dx = cdx * c + odx * s;
+        let dy = cdy * c + ody * s;
+        let x0 = x as f32 + px;
+        let y0 = y as f32 + py;
+        let x1 = x0 + dx;
+        let y1 = y0 + dy;
+
+        let sun = (self.get_sunlight(x, y, bz) as f32).max(3.0);
+        let torch = self.get_torchlight(x, y, bz) as f32;
+        let light = sun * 0.85 + torch * 16.0;
+
+        for half in 0..2u32 {
+            let id = alt + half;
+            let tex = crate::blocks::def(id).faces[0] as f32;
+            let base_u = tex * 100.0;
+            let z0 = (bz + half as i32) as f32;
+            let z1 = z0 + 1.0;
+            let sidx = verts.len() as u32;
+            verts.push(Vertex { pos: [x0, y0, z1], tex_coord: [base_u, 0.0], light });
+            verts.push(Vertex { pos: [x1, y1, z1], tex_coord: [base_u + 1.0, 0.0], light });
+            verts.push(Vertex { pos: [x1, y1, z0], tex_coord: [base_u + 1.0, 1.0], light });
+            verts.push(Vertex { pos: [x0, y0, z0], tex_coord: [base_u, 1.0], light });
+            // Çift taraflı (kapı her yönden görünür)
+            inds.extend_from_slice(&[sidx, sidx + 1, sidx + 2, sidx + 2, sidx + 3, sidx]);
+            inds.extend_from_slice(&[sidx, sidx + 3, sidx + 2, sidx + 2, sidx + 1, sidx]);
+        }
+        (verts, inds)
     }
 
     /// Düşmekte olan blokları (self.collapses) her kare için CPU-side bir mesh'e çevirir.
@@ -1015,7 +1131,13 @@ impl VoxelEngineApp {
                 let nx = x + dx;
                 let ny = y + dy;
                 let nz = z + dz;
-                
+
+                // YÜKLÜ OLMAYAN chunk'a yayılma: set_* kalıcı olmadığı için BFS
+                // orada sonlanmaz ve kuyruk katlanarak büyür (bellek patlaması).
+                if !self.chunk_cache.contains_key(&(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16))) {
+                    continue;
+                }
+
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
                 let is_transparent = crate::blocks::light_transparent(block_id);
 
@@ -1087,12 +1209,17 @@ impl VoxelEngineApp {
         
         while let Some((x, y, z, current_heat)) = queue.pop_front() {
             if current_heat == 128 { continue; } // Nötr ısı yayılmaz
-            
+
             for &(dx, dy, dz) in &dirs {
                 let nx = x + dx;
                 let ny = y + dy;
                 let nz = z + dz;
-                
+
+                // Yüklü olmayan chunk'a yayılma (BFS orada sonlanamaz — bellek patlar)
+                if !self.chunk_cache.contains_key(&(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16))) {
+                    continue;
+                }
+
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
 
                 let is_transparent = crate::blocks::light_transparent(block_id);
@@ -1137,7 +1264,12 @@ impl VoxelEngineApp {
                 let nx = x + dx;
                 let ny = y + dy;
                 let nz = z + dz;
-                
+
+                // Yüklü olmayan chunk'a yayılma (BFS orada sonlanamaz — bellek patlar)
+                if !self.chunk_cache.contains_key(&(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16))) {
+                    continue;
+                }
+
                 let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
                 let is_transparent = crate::blocks::light_transparent(block_id);
 
@@ -1390,5 +1522,23 @@ mod tests {
         assert_eq!(app.settle_spawn_z(3, 4, 100.0), 11.0);
         // Yüklü olmayan sütun → fallback
         assert_eq!(app.settle_spawn_z(100, 100, 42.0), 42.0);
+    }
+
+    /// Tam demir takım fiziksel hasarı %50 azaltmalı ve her darbede aşınmalı.
+    #[test]
+    fn armor_reduces_damage_and_wears() {
+        use crate::inventory::ItemStack;
+        let mut app = VoxelEngineApp::default();
+        for (i, id) in [85u32, 86, 87, 88].into_iter().enumerate() {
+            app.inventory.armor[i] = Some(ItemStack { block_id: id, count: 1, data: 0 });
+        }
+        let reduced = app.absorb_damage_with_armor(10.0);
+        assert!((reduced - 5.0).abs() < 1e-4, "tam demir takım %50 azaltmalı (çıkan: {reduced})");
+        // Aşınma: her parça 1 puan yedi (data 0 = tam → max-1)
+        let kask = app.inventory.armor[0].unwrap();
+        assert_eq!(kask.data, crate::blocks::max_durability(85) - 1);
+        // Zırhsız: hasar aynen geçer
+        let mut naked = VoxelEngineApp::default();
+        assert_eq!(naked.absorb_damage_with_armor(10.0), 10.0);
     }
 }

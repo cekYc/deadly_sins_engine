@@ -147,11 +147,38 @@ impl VoxelEngineApp {
         }
     }
 
+    /// Fiziksel hasarı giyili zırha göre azaltır ve zırhı aşındırır (v0.2.2).
+    /// Kırılan zırh parçası yok olur. Azaltılmış hasarı döndürür.
+    pub(crate) fn absorb_damage_with_armor(&mut self, damage: f32) -> f32 {
+        if damage <= 0.0 { return damage; }
+        let creative = self.game_mode == GameMode::Creative;
+        let mut reduction = 0.0f32;
+        for slot in self.inventory.armor.iter_mut() {
+            if let Some(item) = slot.as_mut() {
+                reduction += crate::blocks::armor_reduction(item.block_id);
+                if !creative {
+                    // her darbe zırhı 1 puan aşındırır
+                    let max = crate::blocks::max_durability(item.block_id);
+                    if max > 0 {
+                        let left = if item.data == 0 { max } else { item.data };
+                        if left <= 1 {
+                            *slot = None; // parça paramparça oldu
+                        } else {
+                            item.data = left - 1;
+                        }
+                    }
+                }
+            }
+        }
+        damage * (1.0 - reduction.min(0.8)) // en fazla %80 azaltma
+    }
+
     /// Bir yaratığın bu tick'teki vuruşunu YEREL oyuncuya uygular (host kendi vuruşu için,
     /// client de host'tan gelen EntityHitPlayer için aynı yolu kullanır).
     pub(crate) fn apply_local_entity_hit(&mut self, damage: f32, knockback: [f32; 3]) {
         if damage > 0.0 && self.game_mode != GameMode::Creative {
-            self.player_state.take_damage(damage);
+            let reduced = self.absorb_damage_with_armor(damage);
+            self.player_state.take_damage(reduced);
         }
         // Yatay itme input tarafından ezilmesin diye knockback_velocity'ye gider.
         self.knockback_velocity.x += knockback[0];
@@ -356,11 +383,9 @@ impl VoxelEngineApp {
             .sqrt()
             .max(1e-6);
 
-        let dmg = match self.inventory.get_selected_block_id() {
-            47 => 6.0,        // Çakmak Taşı Kılıcı
-            113 | 114 => 3.0, // Balta / Kazma
-            _ => 2.0,         // Çıplak el
-        };
+        // Hiyerarşik hasar: çakmak taşı → bakır → demir → obsidyen (blocks.rs tablosu).
+        // Çıplak el zayıftır — yaratık öldürmek için silah gerekir.
+        let dmg = crate::blocks::attack_damage(self.inventory.get_selected_block_id());
 
         let reach = 4.5;
         let mut best: Option<(usize, f32)> = None;
@@ -404,6 +429,10 @@ impl VoxelEngineApp {
                 if let Some(audio) = &self.audio_engine {
                     audio.play_sound("sounds/break.ogg");
                 }
+                // Silah vuruşta aşınır (creative hariç)
+                if self.game_mode != GameMode::Creative {
+                    self.inventory.wear_selected();
+                }
                 return;
             }
         }
@@ -423,6 +452,10 @@ impl VoxelEngineApp {
             }
             if let Some(audio) = &self.audio_engine {
                 audio.play_sound("sounds/break.ogg");
+            }
+            // Silah vuruşta aşınır (creative hariç)
+            if self.game_mode != GameMode::Creative {
+                self.inventory.wear_selected();
             }
         }
     }

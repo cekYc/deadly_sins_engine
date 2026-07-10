@@ -164,6 +164,7 @@ impl VoxelEngineApp {
                                 self.inventory.is_open = false;
                                 self.inventory.return_crafting_to_inventory(); // mat depolama olmasın
                                 self.open_chest_pos = None;
+                                self.open_furnace_pos = None;
                                 self.chest_anim_opening = false; // kapak kapanma animasyonu
                                 if let Some(window) = &self.window {
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
@@ -205,7 +206,7 @@ impl VoxelEngineApp {
                             if let Some(item) = self.inventory.slots[sel] {
                                 let block_id = item.block_id;
                                 if item.count > 1 {
-                                    self.inventory.slots[sel] = Some(ItemStack { block_id, count: item.count - 1 });
+                                    self.inventory.slots[sel] = Some(ItemStack { block_id, count: item.count - 1, data: item.data });
                                 } else {
                                     self.inventory.slots[sel] = None;
                                 }
@@ -222,6 +223,7 @@ impl VoxelEngineApp {
                                         vz: 2.0,
                                         block_id,
                                         count: 1,
+                                        data: item.data, // dayanıklılık atılan eşyada korunur
                                         age: -0.7, // atılan eşya ~0.7sn boyunca toplanamaz (uzağa uçsun)
                                     });
                                 }
@@ -238,6 +240,7 @@ impl VoxelEngineApp {
                                     window.set_cursor_visible(true);
                                 } else {
                                     self.open_chest_pos = None;
+                                    self.open_furnace_pos = None;
                                     self.chest_anim_opening = false; // kapak kapanma animasyonu
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                     window.set_cursor_visible(false);
@@ -485,11 +488,16 @@ impl VoxelEngineApp {
                         } else {
                             None
                         };
-                        
+                        let furnace_ref = if let Some(pos) = self.open_furnace_pos {
+                            self.furnaces.get_mut(&pos)
+                        } else {
+                            None
+                        };
+
                         if button == winit::event::MouseButton::Left {
-                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy, chest_ref);
+                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref);
                         } else if button == winit::event::MouseButton::Right {
-                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy, chest_ref);
+                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref);
                         }
                     }
                     return; // Envanter açıkken oyun dünyasına tıklamayı engelle
@@ -594,6 +602,71 @@ impl VoxelEngineApp {
                                         let chunk_z = (map_z as f32 / 16.0).floor() as i32;
                                         let target_block = self.get_block_from_cache(chunk_x, chunk_y, chunk_z, map_x.rem_euclid(16), map_y.rem_euclid(16), map_z.rem_euclid(16));
 
+                                        // KAPI KONTROLÜ (v0.2.2): sağ tık aç/kapa (iki yarısı birden)
+                                        if crate::blocks::is_door(target_block) {
+                                            self.toggle_door(map_x, map_y, map_z);
+                                            break;
+                                        }
+
+                                        // ÖRS KONTROLÜ (v0.2.2): seçili hasarlı alet/zırhı malzeme karşılığı onar
+                                        if target_block == 89 {
+                                            let sel = self.inventory.selected_slot;
+                                            if let Some(item) = self.inventory.slots[sel] {
+                                                let max = crate::blocks::max_durability(item.block_id);
+                                                let left = if item.data == 0 { max } else { item.data };
+                                                if max > 0 && left < max {
+                                                    if let Some(mat) = crate::blocks::repair_material(item.block_id) {
+                                                        if self.inventory.consume_item(mat, 1) {
+                                                            // Malzeme başına %40 onarım
+                                                            let healed = (left + max * 2 / 5).min(max);
+                                                            self.inventory.slots[sel] = Some(crate::inventory::ItemStack {
+                                                                block_id: item.block_id,
+                                                                count: item.count,
+                                                                data: healed,
+                                                            });
+                                                            if let Some(audio) = &self.audio_engine {
+                                                                audio.play_sound("sounds/place.ogg");
+                                                            }
+                                                            println!("🔨 {} onarıldı ({}/{}).", crate::blocks::def(item.block_id).name, healed, max);
+                                                        } else {
+                                                            println!("Onarım için envanterde {} gerekli.", crate::blocks::def(mat).name);
+                                                        }
+                                                    }
+                                                } else if max > 0 {
+                                                    println!("{} zaten sağlam.", crate::blocks::def(item.block_id).name);
+                                                }
+                                            }
+                                            break;
+                                        }
+
+                                        // FIRIN KONTROLÜ (v0.2.2): çakmakla tutuştur, değilse paneli aç
+                                        if target_block == 37 && !self.keys_down.contains(&KeyCode::ShiftLeft) {
+                                            let pos = (map_x, map_y, map_z);
+                                            if selected_block == 62 {
+                                                // Çakmak: bekleyen yakıtı anında tutuşturur
+                                                if self.ignite_furnace(pos) {
+                                                    if self.game_mode != GameMode::Creative {
+                                                        self.inventory.wear_selected();
+                                                    }
+                                                    if let Some(audio) = &self.audio_engine {
+                                                        audio.play_sound("sounds/place.ogg");
+                                                    }
+                                                    println!("🔥 Fırın tutuşturuldu!");
+                                                } else {
+                                                    println!("Fırında tutuşturulacak yakıt yok (yakıt slotuna kalas/kütük/kömür koy).");
+                                                }
+                                            } else {
+                                                self.furnaces.entry(pos).or_default();
+                                                self.open_furnace_pos = Some(pos);
+                                                self.inventory.is_open = true;
+                                                if let Some(window) = &self.window {
+                                                    let _ = window.set_cursor_grab(CursorGrabMode::None);
+                                                    window.set_cursor_visible(true);
+                                                }
+                                            }
+                                            break;
+                                        }
+
                                         // SANDIK KONTROLÜ
                                         if target_block == 39 && !self.keys_down.contains(&KeyCode::ShiftLeft) {
                                             let pos = (map_x, map_y, map_z);
@@ -636,7 +709,65 @@ impl VoxelEngineApp {
                                             } else {
                                                 println!("Miden tamamen dolu, daha fazla yiyemezsin!");
                                             }
-                                        } 
+                                        }
+                                        // KAPI YERLEŞTİRME (v0.2.2): alt + üst hücre birden, yön + menteşe hesaplı
+                                        else if crate::blocks::is_door(selected_block) && !crate::blocks::door_is_top(selected_block)
+                                            && prev_map_z >= -128 && prev_map_z + 1 < 384
+                                        {
+                                            let bx = prev_map_x;
+                                            let by = prev_map_y;
+                                            let bz = prev_map_z;
+                                            let cell0 = self.get_block_at(bx, by, bz);
+                                            let cell1 = self.get_block_at(bx, by, bz + 1);
+                                            let is_free = |b: u32| b == 0 || b == 6 || (b >= 100 && b <= 106);
+                                            let below = self.get_block_at(bx, by, bz - 1);
+                                            let solid_floor = below != 0 && below != 6
+                                                && !matches!(crate::blocks::def(below).render, crate::blocks::RenderType::Cross { .. });
+                                            if is_free(cell0) && is_free(cell1) && solid_floor {
+                                                // Kapalı panel oyuncuya yakın kenara yaslanır (bakışın geldiği taraf)
+                                                let facing: u32 = if cam_front.x.abs() > cam_front.y.abs() {
+                                                    if cam_front.x > 0.0 { 2 } else { 3 }
+                                                } else if cam_front.y > 0.0 { 0 } else { 1 };
+                                                // Menteşe: tıklanan noktanın panel eksenindeki yarısı
+                                                let hit_px = cam_pos.x + cam_front.x * hit_t;
+                                                let hit_py = cam_pos.y + cam_front.y * hit_t;
+                                                let mut hinge: u32 = match facing {
+                                                    0 | 1 => if (hit_px - bx as f32) >= 0.5 { 1 } else { 0 },
+                                                    _ => if (hit_py - by as f32) >= 0.5 { 1 } else { 0 },
+                                                };
+                                                // Çift kapı: panel ekseninde komşuda kapı varsa menteşeyi karşıt yap
+                                                let (axx, axy) = match facing { 0 | 1 => (1, 0), _ => (0, 1) };
+                                                if crate::blocks::is_door(self.get_block_at(bx - axx, by - axy, bz)) {
+                                                    hinge = 1;
+                                                } else if crate::blocks::is_door(self.get_block_at(bx + axx, by + axy, bz)) {
+                                                    hinge = 0;
+                                                }
+                                                let orient = facing | (hinge << 3);
+
+                                                let placed_ok = if self.game_mode == GameMode::Creative {
+                                                    self.inventory.slots[self.inventory.selected_slot].is_some()
+                                                } else {
+                                                    self.inventory.consume_selected()
+                                                };
+                                                if placed_ok {
+                                                    self.set_block_at(bx, by, bz, selected_block);
+                                                    self.set_orient(bx, by, bz, orient);
+                                                    self.set_block_at(bx, by, bz + 1, selected_block + 1);
+                                                    self.set_orient(bx, by, bz + 1, orient);
+                                                    // Kapılar destek sisteminde çökme yaşamasın
+                                                    self.set_support(bx, by, bz, 15);
+                                                    self.set_support(bx, by, bz + 1, 15);
+                                                    if let Some(audio) = &self.audio_engine {
+                                                        audio.play_sound("sounds/place.ogg");
+                                                    }
+                                                    // Co-op: iki hücreyi de yönüyle yay
+                                                    self.player_block_edit(bx, by, bz, (selected_block & 0xFF) | (orient << 28));
+                                                    self.player_block_edit(bx, by, bz + 1, ((selected_block + 1) & 0xFF) | (orient << 28));
+                                                }
+                                            } else {
+                                                println!("Kapı için üst üste iki boş hücre ve katı zemin gerekli.");
+                                            }
+                                        }
                                         // CRAFTING VE BLOK KOYMA
                                         else if selected_block != 0 && prev_map_z >= -128 && prev_map_z < 384 {
                                             
@@ -647,11 +778,11 @@ impl VoxelEngineApp {
                                             let replace_target = false;
                                             let mut should_place = true;
 
-                                            if (selected_block >= 47 && selected_block <= 52) || selected_block == 113 || selected_block == 114 { // Crafting eşyaları yere konulamaz
-                                                should_place = false;
-                                            }
-                                            // Halat (46) ve su (6 / akan su 100-106) yere konulamaz
-                                            if selected_block == 46 || selected_block == 6 || (selected_block >= 100 && selected_block <= 106) {
+                                            // Salt eşyalar (alet/zırh/malzeme/halat) ve su yere konulamaz
+                                            if crate::blocks::is_pure_item(selected_block)
+                                                || selected_block == 6
+                                                || (selected_block >= 100 && selected_block <= 106)
+                                            {
                                                 should_place = false;
                                             }
                                             // Bitkiler (cross-quad): altında katı destek yoksa konulamaz (havada/üst üste olmasın)
@@ -723,6 +854,8 @@ impl VoxelEngineApp {
                                                         if cam_front.x > 0.0 { 2 } else { 3 }
                                                     } else if cam_front.y > 0.0 { 0 } else { 1 }
                                                 }
+                                                // Kapılar özel yerleştirme akışında ele alınır (aşağıda değil)
+                                                crate::blocks::OrientKind::Door => 0,
                                                 crate::blocks::OrientKind::None => 0,
                                             };
 
@@ -1305,12 +1438,26 @@ impl VoxelEngineApp {
                                                     }
                                                 });
 
+                                                // Animasyondaki kapının alt hücresi bu chunk'ta mı?
+                                                // (statik mesh'te gizlenir, panel dinamik döner)
+                                                let door_anim_local = self.door_anim_pos.and_then(|(dax, day, daz)| {
+                                                    if dax.div_euclid(16) == target_x
+                                                        && day.div_euclid(16) == target_y
+                                                        && daz.div_euclid(16) == target_z
+                                                    {
+                                                        Some((dax.rem_euclid(16), day.rem_euclid(16), daz.rem_euclid(16)))
+                                                    } else {
+                                                        None
+                                                    }
+                                                });
+
                                                 // Rayon ile tüm CPU çekirdeklerini kullan!
                                                 rayon::spawn(move || {
                                                     let mesh = worker_build_chunk_mesh(
                                                         target_x, target_y, target_z, center, nx,
                                                         px, ny, py, nz, pz,
                                                         open_chest_local,
+                                                        door_anim_local,
                                                     );
                                                     let _ = tx.send((coords, mesh));
                                                 });
@@ -1578,6 +1725,9 @@ impl VoxelEngineApp {
                         self.breaking_timer = 0.0;
                     }
 
+                    // === FIRIN SİMÜLASYONU (v0.2.2): sıcaklık/tutuşma/pişme ===
+                    self.update_furnaces(delta_time);
+
                     // === GÜNDÜZ/GECE DÖNGÜSÜ ===
                     self.day_time += delta_time * (1.0 / 1800.0); // 30 Dakikada bir tam tur (1800 saniye)
                     if self.day_time > 1.0 {
@@ -1689,31 +1839,31 @@ impl VoxelEngineApp {
                             0.0, 0.0
                         ),
                         inventory_slots: {
-                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 10];
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 10];
                             for (i, slot) in self.inventory.slots.iter().enumerate() {
                                 let is_selected = if i == self.inventory.selected_slot { 1.0 } else { 0.0 };
                                 if let Some(item) = slot {
-                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, is_selected, 0.0);
+                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, is_selected, crate::blocks::durability_fraction(item.block_id, item.data));
                                 } else {
-                                    arr[i] = cgmath::Vector4::new(0.0, 0.0, is_selected, 0.0);
+                                    arr[i] = cgmath::Vector4::new(0.0, 0.0, is_selected, -1.0);
                                 }
                             }
                             arr
                         },
                         main_inventory: {
-                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 30];
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 30];
                             for (i, slot) in self.inventory.main.iter().enumerate() {
                                 if let Some(item) = slot {
-                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, 0.0);
+                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
                                 }
                             }
                             arr
                         },
                         crafting_area: {
-                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 5];
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 5];
                             for (i, slot) in self.inventory.crafting_mat.iter().enumerate() {
                                 if let Some(item) = slot {
-                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, 0.0);
+                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
                                 }
                             }
                             let options = self.inventory.get_craftable_options();
@@ -1724,9 +1874,9 @@ impl VoxelEngineApp {
                         },
                         mouse_item: {
                             if let Some(item) = self.inventory.dragged_item {
-                                cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, 0.0)
+                                cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data))
                             } else {
-                                cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0)
+                                cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0)
                             }
                         },
                         player_stats: cgmath::Vector4::new(
@@ -1742,13 +1892,13 @@ impl VoxelEngineApp {
                             if self.inventory.is_open { 1.0 } else { 0.0 }, // is_inventory_open flag
                         ),
                         chest_inventory: {
-                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0); 24];
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 24];
                             if let Some(pos) = self.open_chest_pos {
                                 if let Some(chest) = self.chest_inventories.get(&pos) {
                                     for (i, slot) in chest.iter().enumerate() {
                                         if i < 24 {
                                             if let Some(item) = slot {
-                                                arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, 0.0);
+                                                arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
                                             }
                                         }
                                     }
@@ -1756,6 +1906,16 @@ impl VoxelEngineApp {
                             }
                             arr
                         },
+                        armor_slots: {
+                            let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 4];
+                            for (i, slot) in self.inventory.armor.iter().enumerate() {
+                                if let Some(item) = slot {
+                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
+                                }
+                            }
+                            arr
+                        },
+                        furnace: self.furnace_ubo(),
                     };
 
                     // === METİN MOTORU (TEXT ENGINE) VERTEX OLUŞTURMA ===
@@ -1977,7 +2137,7 @@ impl VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.2.1";
+                        let title = "PROJECT M - Alpha v0.2.2";
                         let title_size = size * 1.15; // ekrana sığsın
                         let title_w = title.chars().count() as f32 * title_size * 0.55;
                         push_string(&mut text_vertices, title, cx - title_w / 2.0, cy - 100.0 * ui_scale, title_size, [1.0, 0.2, 0.2, 1.0]);
@@ -2200,6 +2360,13 @@ impl VoxelEngineApp {
                             let base = c_verts.len() as u32;
                             c_verts.extend_from_slice(&ch_verts);
                             for idx in &ch_indices { c_indices.push(base + idx); }
+                        }
+                        // Dönen kapı panelini de ekle (v0.2.2)
+                        let (dr_verts2, dr_indices2) = self.build_door_anim_mesh();
+                        if !dr_verts2.is_empty() {
+                            let base = c_verts.len() as u32;
+                            c_verts.extend_from_slice(&dr_verts2);
+                            for idx in &dr_indices2 { c_indices.push(base + idx); }
                         }
                         // Yere düşen eşyaları (billboard) da ekle
                         let (dr_verts, dr_indices) = self.build_dropped_items_mesh(cam_right, cam_up_actual);

@@ -4,6 +4,51 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 
 ---
 
+## [v0.2.2] - 2026-07-10 — "Ustalık Çağı: Fırın, Zırh & Kapılar"
+
+Şimdiye kadarki en büyük **içerik** güncellemesi: 36 yeni eşya, ısıyla gerçek metalürji yapan kullanılabilir fırın, savaş döngüsünü kapatan zırh + dayanıklılık + onarım sistemi ve menteşeli iki bloklu kapılar. Tüm tarifler için yeni **Tarif Kitabı**na (`TARIF_KITABI.md`) bakın.
+
+### Yeni Eklenen Özellikler (New Features)
+
+#### Isı Tabanlı Fırın Sistemi (Kil Fırın artık çalışıyor!)
+* **Süreç Odaklı İşleme:** Basit "yakıt koy → piş" yerine ustalık isteyen bir süreç: yakıt önce **tutuşmalı** (soğuk fırında çok yavaş; **Çakmak** ile anında), yanan yakıt iç sıcaklığı kendi karakteristik sıcaklığına çeker, işlenen eşya **ideal sıcaklık bandında ideal süre** kalmalı. Bandın üstüne çıkarsan metalin **yanar, kalitesi düşer**.
+* **Yakıt Karakterleri:** Çubuk (~400°, 8sn), Kalas (~700°, 20sn), Kütük (~800°, 35sn), Kömür (~1100°, 60sn). Bakır kütük ateşinde ideal pişer; demir ancak kömürle işlenir; bakırı kömürle pişirirsen kalite yanar — doğru yakıt seçimi öğrenilen bir mekanik.
+* **Kalite → Dayanıklılık:** İşlenmiş metalin fırın kalitesi (0-100), ondan üretilen aletin/zırhın başlangıç dayanıklılığına aktarılır. Özenli fırıncılık = uzun ömürlü alet.
+* **Yeni İşlemeler:** Ham Bakır → İşlenmiş Bakır, Ham Demir → İşlenmiş Demir, **Kum → Cam** (cam artık üretilebilir!), Çamur → Kerpiç Tuğla.
+* **Fırın Paneli:** Girdi/yakıt/çıktı slotları, tutuşma alevi göstergesi, ideal bandı yeşille işaretleyen dikey sıcaklık göstergesi ve pişme çubuğu. Fırın yanarken çevresine gerçek ısı yayar (ısı sistemi), içeriği dünya kaydında saklanır, kırılınca içindekiler dökülür. Sistem, ileride eklenecek Tuğla ve Demir Fırın'a hazır.
+
+#### İki Bloklu Kapılar (Meşe / Çam / Huş)
+* **Akıllı Yerleştirme:** Kapı alt+üst iki hücre olarak yerleşir; kapalı panel koyan oyuncuya yakın kenara yaslanır, **menteşe** tıklanan noktaya göre sağ/sol seçilir. Yan yana koyunca menteşeler otomatik karşıt olur (**çift kanat**).
+* **Bütünlük:** Alt veya üst hangisi kırılırsa kırılsın **iki parça eş zamanlı yok olur**, tek kapı eşyası düşer.
+* **Menteşe Animasyonu:** Sağ tıkla panel menteşe etrafında dönerek açılır/kapanır; açık kapının boşluğundan sorunsuz geçilir, kapalı kapı ince panel çarpışmasına sahiptir (kapı eşiğinde durulabilir). Co-op'ta yerleştirme ve aç/kapa senkronizedir.
+
+#### Zırh, Dayanıklılık & Onarım
+* **Zırh Sistemi:** Envantere 4 zırh slotu eklendi (kask/zırh/tozluk/kolluk — yalnızca doğru tür takılır). Varlık saldırıları, PvP ve **yüksekten düşme** hasarı giyilen zırha göre azalır: tam bakır takım %30, tam demir takım %50 (üst sınır %80). Echo, Snare ve Lanet'e karşı hazırlanmak için artık bir sebep var.
+* **Dayanıklılık:** Aletler blok kırdıkça ve vurdukça, zırh darbe aldıkça aşınır; slotların altında kırmızı→yeşil dayanıklılık çubuğu görünür. Dayanıklılığı biten eşya kırılıp yok olur. Aşınan eşyalar yığılmaz; dayanıklılık atılan/düşen eşyada ve kayıtta korunur.
+* **Örs ile Onarım:** 6 İşlenmiş Demir + 2 Taş ile üretilen Örs'e, hasarlı alet/zırh elindeyken sağ tıkla → uygun malzeme (işlenmiş bakır/demir, keskin çakmak taşı, keskinleştirilmiş obsidyen) karşılığında %40 onarım.
+
+#### Yeni Eşyalar (36 yeni doku)
+* **Ham maddeler:** Kömür, Ham Bakır Cevheri, Ham Demir Cevheri, Obsidyen Parçası — cevher blokları artık blok değil bunları düşürür.
+* **Alet hiyerarşisi:** Bakır / Demir / Obsidyen kılıç, balta ve kazmalar (9 yeni alet) + Keskinleştirilmiş Obsidyen ara malzemesi.
+* **Zırhlar:** Bakır ve Demir setler (kask, zırh, tozluk, kolluk — 8 parça).
+* **Kullanım eşyaları:** Çakmak (fırın tutuşturucu), Makas (yaprak/bitki kırpma), Bakır & Demir Kova (sıvı taşıma altyapısı hazır).
+
+### Denge Değişiklikleri (Balancing)
+* **Kılıç Artık Sadece Silah:** Yaprakları hızlı kırma özelliği kılıçtan alındı (o iş Makas'ın) — kılıç yalnızca saldırı hasarı verir.
+* **Hiyerarşik Savaş:** Çıplak el 0.75 hasara düşürüldü (yaratık öldürmek elle çok zor). Kılıç hasarı kademeli: çakmak taşı 3 → bakır 5 → demir 7 → obsidyen 10; dayanıklılık 80 → 180 → 360 → 720.
+* **Kazma Kademeleri:** Demir cevheri en az Bakır Kazma, obsidyen en az Demir Kazma ister; üst kademe kazmalar daha hızlı kazar (3x → 7.5x).
+
+### Düzeltilen Hatalar (Bug Fixes)
+* **Işık/Isı Yayılımı Bellek Patlaması:** Işık ve ısı yayılım algoritmaları (BFS) yüklü olmayan chunk'lara doğru sınırsız yayılabiliyor, render mesafesi kenarında ışık kaynağı yakılınca oyun kilitlenip belleği tüketebiliyordu. Yayılım artık yalnızca yüklü chunk'larda ilerliyor (fırın testleri bu gizli hatayı yakaladı).
+
+### Sistem İyileştirmeleri
+* **Eşya Verisi (data) Altyapısı:** Her eşya yığını artık ek veri taşıyor — aletlerde/zırhta kalan dayanıklılık, işlenmiş metallerde fırın kalitesi. Kayıt formatı (envanter/sandık/düşen eşya/co-op) geriye uyumlu genişletildi: eski dünyalar sorunsuz açılır.
+* **Merkezî Eşya Tabloları:** Dayanıklılık, saldırı hasarı, zırh koruması, kazma kademesi, onarım malzemesi ve yerleştirilemezlik tek dosyada (`blocks.rs`) — yeni eşya eklemek tablo satırı işi.
+* **Tarif Kitabı:** Tüm üretim/fırın/onarım tarifleri `TARIF_KITABI.md` dosyasında belgelendi.
+* **Birim Testleri:** Fırın kalite simülasyonu (bakır-kömür yanması, demir-kömür tam kalite), zırh hasar emilimi, craft kalite aktarımı, aşınma/kırılma, kapı menteşe geometrisi ve silah hiyerarşisi için 11 yeni test (toplam 21).
+
+---
+
 ## [v0.2.1] - 2026-07-08 — "Co-op (LAN) & Büyük Bakım"
 
 İlk **çok oyunculu** sürüm: aynı ağdaki arkadaşınızla sunucusuz, sıfır kurulumla oynayın. Yanında, yayın öncesi eski sistemlere köklü bir bakım yapıldı — ışık/gölge hataları, seed mekaniği, blok yerleştirme yönü ve dünya oluşumunun doğallığı elden geçirildi.

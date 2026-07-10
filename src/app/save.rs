@@ -166,33 +166,57 @@ impl VoxelEngineApp {
             writeln!(file, "time={}", self.day_time).unwrap();
             for (i, slot) in self.inventory.slots.iter().enumerate() {
                 if let Some(item) = slot {
-                    writeln!(file, "inv_{}={},{}", i, item.block_id, item.count).unwrap();
+                    writeln!(file, "inv_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
                 } else {
-                    writeln!(file, "inv_{}=0,0", i).unwrap();
+                    writeln!(file, "inv_{}=0,0,0", i).unwrap();
                 }
             }
             // Ana envanter (30 slot)
             for (i, slot) in self.inventory.main.iter().enumerate() {
                 if let Some(item) = slot {
-                    writeln!(file, "main_{}={},{}", i, item.block_id, item.count).unwrap();
+                    writeln!(file, "main_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
                 } else {
-                    writeln!(file, "main_{}=0,0", i).unwrap();
+                    writeln!(file, "main_{}=0,0,0", i).unwrap();
                 }
             }
-            // Sandıklar: chest=x,y,z, ardından 24 slot için id,count çiftleri
+            // Giyili zırh (4 slot)
+            for (i, slot) in self.inventory.armor.iter().enumerate() {
+                if let Some(item) = slot {
+                    writeln!(file, "armor_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
+                } else {
+                    writeln!(file, "armor_{}=0,0,0", i).unwrap();
+                }
+            }
+            // Sandıklar: chest=x,y,z, ardından 24 slot için id,count,data üçlüleri
             for (&(cx, cy, cz), items) in self.chest_inventories.iter() {
                 let mut line = format!("chest={},{},{}", cx, cy, cz);
                 for slot in items.iter() {
                     match slot {
-                        Some(item) => line.push_str(&format!(",{},{}", item.block_id, item.count)),
-                        None => line.push_str(",0,0"),
+                        Some(item) => line.push_str(&format!(",{},{},{}", item.block_id, item.count, item.data)),
+                        None => line.push_str(",0,0,0"),
                     }
                 }
                 writeln!(file, "{}", line).unwrap();
             }
-            // Yere düşmüş eşyalar: drop=x,y,z,block_id,count
+            // Yere düşmüş eşyalar: drop=x,y,z,block_id,count,data
             for it in self.dropped_items.iter() {
-                writeln!(file, "drop={},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count).unwrap();
+                writeln!(file, "drop={},{},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count, it.data).unwrap();
+            }
+            // Fırınlar: konum + 3 slot (id,cnt,data) + sıcaklık/tutuşma/yanma/pişme durumu
+            for (&(x, y, z), st) in self.furnaces.iter() {
+                let p = |it: Option<ItemStack>| match it {
+                    Some(i) => (i.block_id, i.count, i.data),
+                    None => (0, 0, 0),
+                };
+                let (i0, i1, i2) = p(st.input);
+                let (f0, f1, f2) = p(st.fuel);
+                let (o0, o1, o2) = p(st.output);
+                writeln!(
+                    file,
+                    "furnace={},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    x, y, z, i0, i1, i2, f0, f1, f2, o0, o1, o2,
+                    st.temp, st.ignition, st.burn_left, st.burn_temp, st.cook, st.overheat
+                ).unwrap();
             }
         }
     }
@@ -251,14 +275,14 @@ impl VoxelEngineApp {
         let hotbar: [u32; 10] = [1, 3, 2, 21, 23, 4, 5, 8, 9, 39];
         let main: [u32; 30] = [
             33, 34, 24, 25, 7, 40, 41, 10, 11, 12,
-            13, 14, 15, 16, 17, 18, 19, 20, 22, 35,
-            26, 27, 28, 29, 30, 31, 32, 115, 116, 117,
+            13, 14, 15, 16, 17, 18, 19, 85, 86, 87,
+            88, 66, 68, 70, 89, 62, 65, 115, 116, 117,
         ];
         for (i, &id) in hotbar.iter().enumerate() {
-            self.inventory.slots[i] = Some(ItemStack { block_id: id, count: 1 });
+            self.inventory.slots[i] = Some(ItemStack { block_id: id, count: 1, data: 0 });
         }
         for (i, &id) in main.iter().enumerate() {
-            self.inventory.main[i] = Some(ItemStack { block_id: id, count: 1 });
+            self.inventory.main[i] = Some(ItemStack { block_id: id, count: 1, data: 0 });
         }
     }
 
@@ -282,8 +306,11 @@ impl VoxelEngineApp {
         self.inventory.slots = [None; 10];
         self.inventory.main = [None; 30];
         self.inventory.crafting_mat = [None; 5];
+        self.inventory.armor = [None; 4];
         self.inventory.dragged_item = None;
         self.chest_inventories.clear();
+        self.furnaces.clear();
+        self.open_furnace_pos = None;
 
         if let Ok(content) = std::fs::read_to_string(&file_path) {
             self.is_new_world = false;
@@ -323,10 +350,11 @@ impl VoxelEngineApp {
                     if parts.len() == 2 {
                         if let Ok(idx) = parts[0].parse::<usize>() {
                             let item_parts: Vec<&str> = parts[1].split(',').collect();
-                            if item_parts.len() == 2 && idx < 10 {
+                            if item_parts.len() >= 2 && idx < 10 {
                                 if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    let data = if item_parts.len() >= 3 { item_parts[2].parse::<u32>().unwrap_or(0) } else { 0 };
                                     if id > 0 && count > 0 {
-                                        self.inventory.slots[idx] = Some(ItemStack { block_id: id, count });
+                                        self.inventory.slots[idx] = Some(ItemStack { block_id: id, count, data });
                                     }
                                 }
                             }
@@ -337,10 +365,26 @@ impl VoxelEngineApp {
                     if parts.len() == 2 {
                         if let Ok(idx) = parts[0].parse::<usize>() {
                             let item_parts: Vec<&str> = parts[1].split(',').collect();
-                            if item_parts.len() == 2 && idx < 30 {
+                            if item_parts.len() >= 2 && idx < 30 {
                                 if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    let data = if item_parts.len() >= 3 { item_parts[2].parse::<u32>().unwrap_or(0) } else { 0 };
                                     if id > 0 && count > 0 {
-                                        self.inventory.main[idx] = Some(ItemStack { block_id: id, count });
+                                        self.inventory.main[idx] = Some(ItemStack { block_id: id, count, data });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if line.starts_with("armor_") {
+                    let parts: Vec<&str> = line[6..].split('=').collect();
+                    if parts.len() == 2 {
+                        if let Ok(idx) = parts[0].parse::<usize>() {
+                            let item_parts: Vec<&str> = parts[1].split(',').collect();
+                            if item_parts.len() >= 2 && idx < 4 {
+                                if let (Ok(id), Ok(count)) = (item_parts[0].parse::<u32>(), item_parts[1].parse::<u32>()) {
+                                    let data = if item_parts.len() >= 3 { item_parts[2].parse::<u32>().unwrap_or(0) } else { 0 };
+                                    if id > 0 && count > 0 {
+                                        self.inventory.armor[idx] = Some(ItemStack { block_id: id, count, data });
                                     }
                                 }
                             }
@@ -351,28 +395,56 @@ impl VoxelEngineApp {
                     if nums.len() >= 3 {
                         if let (Ok(cx), Ok(cy), Ok(cz)) = (nums[0].parse::<i32>(), nums[1].parse::<i32>(), nums[2].parse::<i32>()) {
                             let mut items: Vec<Option<ItemStack>> = vec![None; 24];
+                            // Yeni format: 24 üçlü (72 sayı); eski: 24 çift (48 sayı)
+                            let stride = if nums.len() - 3 >= 72 { 3 } else { 2 };
                             let mut si = 0usize;
                             let mut k = 3usize;
-                            while k + 1 < nums.len() && si < 24 {
+                            while k + stride - 1 < nums.len() && si < 24 {
                                 let id = nums[k].parse::<u32>().unwrap_or(0);
                                 let cnt = nums[k + 1].parse::<u32>().unwrap_or(0);
+                                let data = if stride == 3 { nums[k + 2].parse::<u32>().unwrap_or(0) } else { 0 };
                                 if id > 0 && cnt > 0 {
-                                    items[si] = Some(ItemStack { block_id: id, count: cnt });
+                                    items[si] = Some(ItemStack { block_id: id, count: cnt, data });
                                 }
                                 si += 1;
-                                k += 2;
+                                k += stride;
                             }
                             self.chest_inventories.insert((cx, cy, cz), items);
                         }
                     }
+                } else if let Some(rest) = line.strip_prefix("furnace=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() >= 18 {
+                        if let (Ok(x), Ok(y), Ok(z)) = (n[0].parse::<i32>(), n[1].parse::<i32>(), n[2].parse::<i32>()) {
+                            let slot = |a: &str, b: &str, c: &str| -> Option<ItemStack> {
+                                let id = a.parse::<u32>().unwrap_or(0);
+                                let cnt = b.parse::<u32>().unwrap_or(0);
+                                let data = c.parse::<u32>().unwrap_or(0);
+                                if id > 0 && cnt > 0 { Some(ItemStack { block_id: id, count: cnt, data }) } else { None }
+                            };
+                            let st = crate::app::furnace::FurnaceState {
+                                input: slot(n[3], n[4], n[5]),
+                                fuel: slot(n[6], n[7], n[8]),
+                                output: slot(n[9], n[10], n[11]),
+                                temp: n[12].parse().unwrap_or(20.0),
+                                ignition: n[13].parse().unwrap_or(0.0),
+                                burn_left: n[14].parse().unwrap_or(0.0),
+                                burn_temp: n[15].parse().unwrap_or(0.0),
+                                cook: n[16].parse().unwrap_or(0.0),
+                                overheat: n[17].parse().unwrap_or(0.0),
+                            };
+                            self.furnaces.insert((x, y, z), st);
+                        }
+                    }
                 } else if let Some(rest) = line.strip_prefix("drop=") {
                     let n: Vec<&str> = rest.split(',').collect();
-                    if n.len() == 5 {
+                    if n.len() >= 5 {
                         if let (Ok(x), Ok(y), Ok(z), Ok(id), Ok(c)) =
                             (n[0].parse::<f32>(), n[1].parse::<f32>(), n[2].parse::<f32>(), n[3].parse::<u32>(), n[4].parse::<u32>())
                         {
+                            let data = if n.len() >= 6 { n[5].parse::<u32>().unwrap_or(0) } else { 0 };
                             if id > 0 && c > 0 {
-                                self.dropped_items.push(DroppedItem { id: 0, x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id: id, count: c, age: 0.0 });
+                                self.dropped_items.push(DroppedItem { id: 0, x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id: id, count: c, data, age: 0.0 });
                             }
                         }
                     }

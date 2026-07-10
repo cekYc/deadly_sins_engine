@@ -19,5 +19,7 @@ pub struct DroppedItem {
     pub vz: f32,
     pub block_id: u32,
     pub count: u32,
+    /// Eşya verisi (dayanıklılık/kalite) — düşen alet toplandığında korunur
+    pub data: u32,
     pub age: f32, // saniye — toplama gecikmesi, salınım ve despawn için
 }

@@ -59,7 +59,8 @@ pub enum NetMessage {
     DroppedItemStates { items: Vec<(u32, u32, f32, f32, f32)> },
     /// host → client: bir oyuncuya eşya ver (yere düşen eşyayı uzak oyuncu topladı).
     /// Yalnızca target_id == kendi id'si olan client envanterine ekler.
-    GiveItem { target_id: u32, block_id: u32, count: u32 },
+    /// data: eşyanın dayanıklılık/kalite verisi (v0.2.2).
+    GiveItem { target_id: u32, block_id: u32, count: u32, data: u32 },
     /// oyuncudan oyuncuya vuruş (PvP). Saldıran yollar; host herkese relay'ler;
     /// yalnızca target_id == kendi id'si olan oyuncu hasarı+geri itmeyi uygular.
     PlayerHit { target_id: u32, damage: f32, knockback: [f32; 3] },

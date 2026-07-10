@@ -133,8 +133,11 @@ impl VoxelEngineApp {
         self.inventory.slots = [None; 10];
         self.inventory.main = [None; 30];
         self.inventory.crafting_mat = [None; 5];
+        self.inventory.armor = [None; 4];
         self.inventory.dragged_item = None;
         self.chest_inventories.clear();
+        self.furnaces.clear();
+        self.open_furnace_pos = None;
         // Joiner'ın önceki oturumdan kalan eşyalarını geri yükle (rejoin'de silinmesin)
         self.load_coop_player();
         self.player_state.health = 20.0;
@@ -271,9 +274,9 @@ impl VoxelEngineApp {
     pub(crate) fn save_coop_player(&self) {
         use std::io::Write;
         if let Ok(mut f) = std::fs::File::create(self.coop_player_path()) {
-            for slot in self.inventory.slots.iter().chain(self.inventory.main.iter()) {
+            for slot in self.inventory.slots.iter().chain(self.inventory.main.iter()).chain(self.inventory.armor.iter()) {
                 if let Some(it) = slot {
-                    let _ = writeln!(f, "{},{}", it.block_id, it.count);
+                    let _ = writeln!(f, "{},{},{}", it.block_id, it.count, it.data);
                 }
             }
         }
@@ -281,14 +284,16 @@ impl VoxelEngineApp {
 
     /// Joiner: co-op dosyasındaki eşyaları envantere geri yükler (rejoin'de kaybolmasın).
     /// Önce envanter boşaltılmış olmalı (coop_enter_host_world yapıyor); add_item ile doldurur.
+    /// Eski format (id,count) da okunur — data 0 kabul edilir.
     pub(crate) fn load_coop_player(&mut self) {
         let Ok(content) = std::fs::read_to_string(self.coop_player_path()) else { return; };
         for line in content.lines() {
             let p: Vec<&str> = line.split(',').collect();
-            if p.len() == 2 {
+            if p.len() >= 2 {
                 if let (Ok(b), Ok(c)) = (p[0].parse::<u32>(), p[1].parse::<u32>()) {
+                    let data = if p.len() >= 3 { p[2].parse::<u32>().unwrap_or(0) } else { 0 };
                     if b > 0 && c > 0 {
-                        self.inventory.add_item(b, c);
+                        self.inventory.add_item_data(b, c, data);
                     }
                 }
             }
@@ -551,7 +556,7 @@ impl VoxelEngineApp {
                                 it.x = x; it.y = y; it.z = z; it.block_id = block_id;
                             } else {
                                 self.dropped_items.push(crate::physics::DroppedItem {
-                                    id, x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id, count: 1, age: 1.0,
+                                    id, x, y, z, vx: 0.0, vy: 0.0, vz: 0.0, block_id, count: 1, data: 0, age: 1.0,
                                 });
                             }
                         }
@@ -559,10 +564,10 @@ impl VoxelEngineApp {
                         self.dropped_items.retain(|d| d.id == 0 || seen.contains(&d.id));
                     }
                 }
-                NetMessage::GiveItem { target_id, block_id, count } => {
+                NetMessage::GiveItem { target_id, block_id, count, data } => {
                     // Uzak oyuncu yere düşen eşyayı topladı → hedefse envantere ekle
                     if target_id == self.my_net_id {
-                        self.inventory.add_item(block_id, count);
+                        self.inventory.add_item_data(block_id, count, data);
                     }
                 }
                 NetMessage::PlayerHit { target_id, damage, knockback } => {
@@ -681,7 +686,7 @@ impl VoxelEngineApp {
                     .iter()
                     .map(|(id, rp)| (*id, rp.x, rp.y, rp.z - 0.9))
                     .collect();
-                let mut picks: Vec<(u32, u32, u32)> = Vec::new(); // (target_id, block_id, count)
+                let mut picks: Vec<(u32, u32, u32, u32)> = Vec::new(); // (target_id, block_id, count, data)
                 self.dropped_items.retain(|d| {
                     if d.id == 0 || d.age < 0.4 {
                         return true; // yerel eşya ya da daha toplama gecikmesinde
@@ -691,15 +696,15 @@ impl VoxelEngineApp {
                         let dy = py - d.y;
                         let dz = pz - d.z;
                         if dx * dx + dy * dy + dz * dz < 2.25 {
-                            picks.push((*pid, d.block_id, d.count));
+                            picks.push((*pid, d.block_id, d.count, d.data));
                             return false; // toplandı → sil
                         }
                     }
                     true
                 });
-                for (pid, block_id, count) in picks {
+                for (pid, block_id, count, data) in picks {
                     if let Some(net) = &self.net {
-                        net.send_all(&NetMessage::GiveItem { target_id: pid, block_id, count });
+                        net.send_all(&NetMessage::GiveItem { target_id: pid, block_id, count, data });
                     }
                 }
 

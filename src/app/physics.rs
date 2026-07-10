@@ -41,7 +41,18 @@ impl VoxelEngineApp {
                         let mut b_min_z = z as f32;
                         let mut b_max_z = (z as f32) + 1.0;
 
-                        if block_type >= 115 && block_type <= 117 {
+                        if crate::blocks::is_door(block_type) {
+                            // Kapı: açıksa tamamen geçilebilir, kapalıysa ince panel
+                            let o = self.get_orient(x, y, z);
+                            if (o >> 2) & 1 == 1 {
+                                continue; // açık kapı — boş kısımdan sorunsuz geç
+                            }
+                            let (px0, py0, px1, py1) = crate::blocks::door_panel_bounds(o);
+                            b_min_x = x as f32 + px0;
+                            b_max_x = x as f32 + px1;
+                            b_min_y = y as f32 + py0;
+                            b_max_y = y as f32 + py1;
+                        } else if block_type >= 115 && block_type <= 117 {
                             // Yarım basamak: yöne göre alt (varsayılan) / üst yarım
                             if self.get_orient(x, y, z) == 1 { b_min_z += 0.5; } else { b_max_z -= 0.5; }
                         } else if block_type >= 118 && block_type <= 120 {
@@ -85,13 +96,19 @@ impl VoxelEngineApp {
             println!("💀 Oyuncu öldü! Yeniden doğuluyor...");
             // Eşyaları öldüğün yere düşür, sonra envanteri boşalt
             if let Some(death_pos) = self.camera_pos {
-                let mut to_drop: Vec<(u32, u32)> = Vec::new();
+                let mut to_drop: Vec<(u32, u32, u32)> = Vec::new();
                 for slot in self.inventory.slots.iter().chain(self.inventory.main.iter()) {
                     if let Some(item) = slot {
-                        to_drop.push((item.block_id, item.count));
+                        to_drop.push((item.block_id, item.count, item.data));
                     }
                 }
-                for (i, (bid, cnt)) in to_drop.into_iter().enumerate() {
+                // Giyili zırh da düşer
+                for slot in self.inventory.armor.iter() {
+                    if let Some(item) = slot {
+                        to_drop.push((item.block_id, item.count, item.data));
+                    }
+                }
+                for (i, (bid, cnt, data)) in to_drop.into_iter().enumerate() {
                     let ang = i as f32 * 1.3;
                     self.dropped_items.push(DroppedItem {
                         id: 0,
@@ -103,11 +120,13 @@ impl VoxelEngineApp {
                         vz: 2.0,
                         block_id: bid,
                         count: cnt,
+                        data,
                         age: 0.0,
                     });
                 }
                 self.inventory.slots = [None; 10];
                 self.inventory.main = [None; 30];
+                self.inventory.armor = [None; 4];
             }
             self.player_state.health = 20.0;
             self.player_state.hunger = 100.0;
@@ -439,10 +458,11 @@ impl VoxelEngineApp {
                 if self.player_velocity.z < 0.0 {
                     // Eğer aşağı düşerken çarptıysak, yere ayak basmışız demektir!
                     self.is_grounded = true;
-                    // Düşme Hasarı (Fall Damage)
+                    // Düşme Hasarı (Fall Damage) — giyili zırh darbeyi emer
                     if self.player_velocity.z < -22.0 {
                         let damage = ((self.player_velocity.z.abs() - 22.0) * 0.8) as f32;
-                        self.player_state.take_damage(damage);
+                        let reduced = self.absorb_damage_with_armor(damage);
+                        self.player_state.take_damage(reduced);
                     }
                 }
                 self.player_velocity.z = 0.0; // Düşmeyi durdur
@@ -511,6 +531,30 @@ impl VoxelEngineApp {
             self.player_state.hunger -= 1.0 * delta_time; // Can yenilemek fazladan enerji harcar
             if self.player_state.health > self.player_state.max_health {
                 self.player_state.health = self.player_state.max_health;
+            }
+        }
+
+        // KAPI ANİMASYONU İLERLET (v0.2.2): panel menteşe etrafında döner;
+        // bitince statik mesh son hâliyle yeniden örülür.
+        if let Some((dx_, dy_, dz_)) = self.door_anim_pos {
+            let anim_speed = 1.0 / 0.25; // 0.25 saniyede tam aç/kapa
+            let mut done = false;
+            if self.door_anim_opening {
+                self.door_anim_t += anim_speed * delta_time;
+                if self.door_anim_t >= 1.0 { self.door_anim_t = 1.0; done = true; }
+            } else {
+                self.door_anim_t -= anim_speed * delta_time;
+                if self.door_anim_t <= 0.0 { self.door_anim_t = 0.0; done = true; }
+            }
+            if done {
+                self.door_anim_pos = None;
+                for zz in dz_..=dz_ + 1 {
+                    self.invalidate_mesh_cache_for_block(
+                        dx_.div_euclid(16), dy_.div_euclid(16), zz.div_euclid(16),
+                        dx_.rem_euclid(16), dy_.rem_euclid(16), zz.rem_euclid(16),
+                    );
+                }
+                self.mesh_dirty = true;
             }
         }
 
@@ -593,7 +637,8 @@ impl VoxelEngineApp {
                     if dx * dx + dy * dy + dz * dz < 2.25 {
                         let bid = it.block_id;
                         let cnt = it.count;
-                        self.inventory.add_item(bid, cnt);
+                        let data = it.data;
+                        self.inventory.add_item_data(bid, cnt, data);
                         self.dropped_items.remove(di);
                         continue;
                     }

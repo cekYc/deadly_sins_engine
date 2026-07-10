@@ -315,6 +315,70 @@ fn is_cross_quad(b: u32) -> bool {
     matches!(def(b).render, RenderType::Cross { .. })
 }
 
+// Normal küp döngülerinin DIŞINDA, özel geometriyle çizilen hücreler
+// (bitki billboard'ları + ince panel kapılar).
+#[inline]
+fn is_custom_draw(b: u32) -> bool {
+    is_cross_quad(b) || crate::blocks::is_door(b)
+}
+
+/// Kapı: yön nibble'ına göre (kenar + açık + menteşe) ince panel kutu çizer.
+/// Büyük yüzler tam kapı dokusunu, kenarlar ince dilim gösterir. Panelin iki
+/// yüzü de çizilir (çift taraflı) — kapı her yönden görünür.
+pub fn worker_add_door(
+    vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>,
+    block_type: u32, orient: u32,
+    fx: f32, fy: f32, fz: f32,
+    world_x: f32, world_y: f32, world_z: f32,
+    face_light: (f32, f32),
+) {
+    let tex = def(block_type).faces[0] as f32;
+    let base_u = tex * 100.0;
+    let (sl, tl) = face_light;
+    let gx = fx + world_x;
+    let gy = fy + world_y;
+    let gz = fz + world_z;
+    let (x0, y0, x1, y1) = crate::blocks::door_panel_bounds(orient);
+    let ax0 = gx + x0;
+    let ax1 = gx + x1;
+    let ay0 = gy + y0;
+    let ay1 = gy + y1;
+    let z0 = gz;
+    let z1 = gz + 1.0;
+
+    // Çift taraflı quad (arka yüz elenmesin diye ters sarım da eklenir)
+    let quad = |vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, p: [[f32; 3]; 4], u0: f32, u1: f32, v0: f32, v1: f32, shade: f32| {
+        let light = (sl * shade) + tl * 16.0;
+        let s = vertices.len() as u32;
+        vertices.push(Vertex { pos: p[0], tex_coord: [base_u + u0, v0], light });
+        vertices.push(Vertex { pos: p[1], tex_coord: [base_u + u1, v0], light });
+        vertices.push(Vertex { pos: p[2], tex_coord: [base_u + u1, v1], light });
+        vertices.push(Vertex { pos: p[3], tex_coord: [base_u + u0, v1], light });
+        indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
+        indices.extend_from_slice(&[s, s + 3, s + 2, s + 2, s + 1, s]);
+    };
+
+    let t = crate::blocks::DOOR_THICKNESS;
+    let thin_y = (y1 - y0) < (x1 - x0);
+    if thin_y {
+        // Panel X boyunca uzanır: ±Y yüzleri tam doku, ±X kenarları dilim
+        quad(vertices, indices, [[ax0, ay1, z1], [ax1, ay1, z1], [ax1, ay1, z0], [ax0, ay1, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
+        quad(vertices, indices, [[ax1, ay0, z1], [ax0, ay0, z1], [ax0, ay0, z0], [ax1, ay0, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
+        quad(vertices, indices, [[ax1, ay1, z1], [ax1, ay0, z1], [ax1, ay0, z0], [ax1, ay1, z0]], 0.0, t, 0.0, 1.0, 0.6);
+        quad(vertices, indices, [[ax0, ay0, z1], [ax0, ay1, z1], [ax0, ay1, z0], [ax0, ay0, z0]], 0.0, t, 0.0, 1.0, 0.6);
+        quad(vertices, indices, [[ax0, ay0, z1], [ax1, ay0, z1], [ax1, ay1, z1], [ax0, ay1, z1]], 0.0, 1.0, 0.0, t, 1.0);
+        quad(vertices, indices, [[ax0, ay1, z0], [ax1, ay1, z0], [ax1, ay0, z0], [ax0, ay0, z0]], 0.0, 1.0, 0.0, t, 0.4);
+    } else {
+        // Panel Y boyunca uzanır: ±X yüzleri tam doku, ±Y kenarları dilim
+        quad(vertices, indices, [[ax1, ay1, z1], [ax1, ay0, z1], [ax1, ay0, z0], [ax1, ay1, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
+        quad(vertices, indices, [[ax0, ay0, z1], [ax0, ay1, z1], [ax0, ay1, z0], [ax0, ay0, z0]], 0.0, 1.0, 0.0, 1.0, 0.85);
+        quad(vertices, indices, [[ax0, ay1, z1], [ax1, ay1, z1], [ax1, ay1, z0], [ax0, ay1, z0]], 0.0, t, 0.0, 1.0, 0.6);
+        quad(vertices, indices, [[ax1, ay0, z1], [ax0, ay0, z1], [ax0, ay0, z0], [ax1, ay0, z0]], 0.0, t, 0.0, 1.0, 0.6);
+        quad(vertices, indices, [[ax0, ay0, z1], [ax1, ay0, z1], [ax1, ay1, z1], [ax0, ay1, z1]], 0.0, t, 0.0, 1.0, 1.0);
+        quad(vertices, indices, [[ax0, ay1, z0], [ax1, ay1, z0], [ax1, ay0, z0], [ax0, ay0, z0]], 0.0, t, 0.0, 1.0, 0.4);
+    }
+}
+
 // Açık sandık modeli: som küp yerine üstü açık oyuk kutu çizer.
 // Dış duvarlar (ön=56, yan=57, alt=58) + iç taban ve iç duvarlar (iç yüz tex 85), ÜST YOK.
 // Dönen kapak ayrıca dinamik mesh'te (app.rs build_chest_anim_mesh) çizilir.
@@ -374,6 +438,7 @@ pub fn worker_build_chunk_mesh(
     ny: Option<[u32; 4096]>, py: Option<[u32; 4096]>,
     nz: Option<[u32; 4096]>, pz: Option<[u32; 4096]>,
     open_chest_local: Option<(i32, i32, i32)>,
+    door_anim_local: Option<(i32, i32, i32)>, // animasyondaki kapının ALT hücresi (üstüyle birlikte gizlenir)
 ) -> ChunkMesh {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -413,7 +478,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y, z + 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 115 && b <= 117) || (b >= 44 && b <= 52) || b == 113 || b == 114) {
+                if b != 0 && !is_custom_draw(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y, z + 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 115 && b <= 117) || (b >= 44 && b <= 52) || b == 113 || b == 114) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y, z + 1);
@@ -428,7 +493,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&is_transparent_to(b, worker_get_block_type(x, y, z - 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) {
+                if b != 0 && !is_custom_draw(b) && !is_open_chest(x, y, z) &&is_transparent_to(b, worker_get_block_type(x, y, z - 1, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y, z - 1);
@@ -443,7 +508,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y + 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_custom_draw(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y + 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y + 1, z);
@@ -458,7 +523,7 @@ pub fn worker_build_chunk_mesh(
             let mut x = 0;
             while x < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y - 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_custom_draw(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x, y - 1, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 118 && b <= 120) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x, y - 1, z);
@@ -477,7 +542,7 @@ pub fn worker_build_chunk_mesh(
             let mut y = 0;
             while y < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x + 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_custom_draw(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x + 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x + 1, y, z);
@@ -492,7 +557,7 @@ pub fn worker_build_chunk_mesh(
             let mut y = 0;
             while y < 16 {
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
-                if b != 0 && !is_cross_quad(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x - 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
+                if b != 0 && !is_custom_draw(b) && !is_open_chest(x, y, z) &&(is_transparent_to(b, worker_get_block_type(x - 1, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref)) || (b >= 28 && b <= 32)) {
                     let mut w = 1;
                     let wa = is_water_fn(b) && water_above_fn(x, y, z);
                     let face_light = get_light_level(x - 1, y, z);
@@ -513,6 +578,16 @@ pub fn worker_build_chunk_mesh(
                 if is_cross_quad(b) {
                     let face_light = get_light_level(x, y, z);
                     worker_add_cross_quad(&mut vertices, &mut indices, b as u32, x as f32, y as f32, z as f32, world_x, world_y, world_z, face_light);
+                } else if crate::blocks::is_door(b) {
+                    // Animasyondaki kapı statik mesh'te gizlenir (dinamik panelde döner)
+                    let hidden = match door_anim_local {
+                        Some((dx, dy, dz)) => x == dx && y == dy && (z == dz || z == dz + 1),
+                        None => false,
+                    };
+                    if !hidden {
+                        let face_light = get_light_level(x, y, z);
+                        worker_add_door(&mut vertices, &mut indices, b, get_orient(x, y, z), x as f32, y as f32, z as f32, world_x, world_y, world_z, face_light);
+                    }
                 }
             }
         }

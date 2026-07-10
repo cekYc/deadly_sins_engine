@@ -1,55 +1,50 @@
-@everyone 🌐🎮 **Project M - Alpha v0.2.1 Yayında! — "Co-op (LAN) & Büyük Bakım"** 🎮🌐
+@everyone ⚒️🔥 **Project M - Alpha v0.2.2 Yayında! — "Ustalık Çağı: Fırın, Zırh & Kapılar"** 🔥⚒️
 
-Herkese selam! 🔥 Beklenen an geldi: Project M artık **ÇOK OYUNCULU**! Aynı ağdaki arkadaşınla sunucusuz, sıfır kurulumla aynı dünyada oyna. Üstüne, motorun en eski sistemleri baştan aşağı elden geçirildi — daha doğal dünyalar, akıllı blok yerleştirme ve düzelen ışıklar! 💪
+Herkese selam! 🔥 Şimdiye kadarki en büyük **İÇERİK** güncellemesi geldi: **36 yeni eşya**, ısıyla gerçek metalürji yapan **çalışan fırın**, seni yaratıklara karşı ayakta tutacak **zırh sistemi** ve evine yakışacak **menteşeli kapılar**! Artık toplayıcı değil, USTA olacaksın. 💪
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
+📖 **Tüm tarifler:** Oyun dosyalarındaki TARIF_KITABI.md'de!
 
 ---
 
-🌐 **Co-op — Arkadaşınla Aynı Dünyada! (LAN)**
+🔥 **Fırın Artık Çalışıyor — Ama Kolay Değil!**
 
-🏠 **Sunucu Yok, Kurulum Yok:** Oyunu duraklat, **"Dünyayı Paylaş"** de — ekranda çıkan adresi arkadaşına gönder. O da ana menüden **"Çok Oyuncu (Katıl)"** ile adresi yazsın, senin dünyanda belirsin! (Aynı Wi-Fi/ağda olmanız yeterli.)
+Bu bir "koy ve bekle" fırını değil; gerçek bir zanaat:
 
-🔄 **Her Şey Senkronize:** Blok kır/koy, yaratıklarla savaş, ganimet topla — herkes aynı şeyi görür. Yaratıkların beyni host'ta çalışır, hile yok! 😎
+🧨 **Önce Tutuştur:** Yakıt kendiliğinden yanmaz! Soğuk fırında tutuşma çok yavaştır — yeni **Çakmak** ile anında ateşle.
 
-💬 **Sohbet & İsimler:** **T** ile yaz, konuş; ana menüden takma adını belirle — herkesin üstünde ismi yazar.
+🌡️ **Sıcaklığı Yönet:** Her yakıtın karakteri farklı: çubuk ılık, kalas orta, kütük sıcak, **kömür kızgın (1100°)**. İşlenen her şeyin **ideal sıcaklık bandı** var — göstergedeki yeşil bölgede tut!
 
-🎒 **Envanterin Kaybolmaz:** Arkadaşının dünyasından çıkıp sonra tekrar katıldığında eşyaların seni bekliyor olur.
+💎 **Kalite Senin Elinde:** Bandın üstüne çıkarsan metalin YANAR, kalitesi düşer. Kaliteli işlenmiş metal = **daha dayanıklı alet**. Bakırı kütük ateşinde pişir; demir için kömür şart. Kömürle bakır pişirmeye kalkanı fırın affetmez! 😈
 
-⚔️ **PvP:** Arkadaşına vurabilirsin. Vurmalı mısın? Orası size kalmış. 😈
-
----
-
-🧭 **Bloklar Artık Yön Biliyor!**
-
-🪵 **Kütükler:** Duvara koyunca yatay, yere koyunca dikey — tıkladığın yüzün eksenine uzanır. Artık gerçek ahşap yapılar mümkün!
-
-📦 **Sandık & Fırın:** Ön yüzü artık hep SANA döner; sandığın kapağı da doğru yönden açılır.
-
-🪜 **Yarım Basamaklar:** Tavana koyunca üst yarıma, yere koyunca alt yarıma oturur — yan yüzde tıkladığın noktaya göre seçilir.
-
-🧱 **Dikey Kalaslar:** Ortada asılı durma devri bitti — duvara bakarak koyunca duvara yapışır, yere koyunca sana yakın yarıma gelir.
+🪟 **Cam Üretimi:** Kum artık eritilip CAM oluyor — evine pencere zamanı!
 
 ---
 
-🌿 **Dünya Artık Çok Daha Doğal**
+🛡️ **Zırh & Savaş Devrimi**
 
-🌳 **Ormanlar:** Ağaçlar tek sıra dizilmiyor; doğal aralıklarla, düzensiz serpiliyor.
+⚔️ **Kılıç Hiyerarşisi:** Çakmak Taşı → Bakır → Demir → **Obsidyen**. Hasar ve dayanıklılık kademeli artıyor. Çıplak elle yaratık öldürmek? Artık delilik. 💀
 
-🌾 **Bitki Öbekleri:** Uzun çimenler ve mantarlar artık kümeler halinde — çayırlar, mantar köşeleri ve araları boş açıklıklar.
+🛡️ **Zırh Kuşan:** Kask, zırh, tozluk, kolluk — bakır takım hasarın %30'unu, **demir takım %50'sini** emer. Echo'nun sıçrayışı, Snare'in çekişi, yüksekten düşüş... hepsi artık zırhına çarpar!
 
-🎲 **Gerçek Eşsiz Seed'ler:** "Bu dünya öncekine benziyor" hissi tarih oldu — her yeni dünya artık gerçekten bambaşka.
+🔧 **Aşınma & Onarım:** Aletler ve zırh kullandıkça aşınır (slot altındaki çubuğa göz at!). Dayanıklılığı bitense KIRILIR. Çözüm: **Örs**! Hasarlı aletinle örse sağ tıkla, malzeme karşılığı onar.
 
----
+⛏️ **Kazma Kademeleri:** Demir cevheri için bakır kazma, obsidyen için demir kazma şart — ilerleme zinciri gerçek oldu.
 
-🔧 **Önemli Düzeltmeler**
-
-🌗 **Gece/Gündüz Kaydediliyor:** Güneş artık her dünyanın kendi saatinde — çıkıp girince kaldığın vakitten devam.
-
-🌑 **Gölge Hatası Düzeltildi:** Çakıl taşı ve basamakların yerde bıraktığı chunk boyu ince karanlık şeritler tamamen giderildi.
-
-🖥️ **AMD/Intel Çökmesi:** Oyunun bazı AMD ve Intel ekran kartlarında açılışta çökmesi düzeltildi.
+✂️ **Makas:** Yaprak kırpma görevi kılıçtan makasa geçti — kılıç artık sadece savaş için!
 
 ---
 
-Keyifli oyunlar! 🎮❤️ Arkadaşını da indir, LAN'da buluşun — co-op deneyimlerinizi ve geri bildirimlerinizi bekliyoruz!
+🚪 **Kapılar Geldi!**
+
+🏠 **İki Bloklu Gerçek Kapılar:** Meşe, çam ve huş kapılar (6 kalas ile). Menteşesiyle dönerek açılır, açıkken içinden rahatça geçersin.
+
+🎯 **Akıllı Menteşe:** Kapı, tıkladığın noktaya göre sağdan ya da soldan menteşelenir. Yan yana iki kapı koy → menteşeler otomatik karşıt olur, **çift kanatlı kapı**! Malikane vakti. 👑
+
+💥 **Tek Parça Gibi:** Alt ya da üst, hangisini kırarsan kır ikisi birden düşer — yarım kapı garipliği yok.
+
+---
+
+⚙️ **Ayrıca:** Cevherler artık item düşürüyor (kömür, ham bakır, ham demir, obsidyen parçası) • Kovalar hazır (sıvılar yakında!) • Işık/ısı yayılımındaki gizli bir bellek hatası düzeltildi • Eski dünyalarınız sorunsuz açılır.
+
+Keyifli oyunlar! 🎮❤️ İlk obsidyen kılıcını döven, ekran görüntüsüyle övünsün — fırında bakırı yakmadan işleyebilen gerçek ustaları bekliyoruz! ⚒️
