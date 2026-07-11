@@ -9,6 +9,12 @@ use crate::game_state::GameMode;
 use crate::physics::DroppedItem;
 
 impl VoxelEngineApp {
+    /// Yere düşen eşyalar için hücre geçilebilirliği (merkezi kural blocks.rs'te).
+    pub(crate) fn item_cell_passable(&self, x: i32, y: i32, z: i32) -> bool {
+        let b = self.get_block_at(x, y, z);
+        crate::blocks::item_passable(b, self.get_orient(x, y, z))
+    }
+
     pub(crate) fn check_collision(&self, pos: Point3<f32>, width: f32, height: f32) -> bool {
         let min_x = (pos.x - width / 2.0).floor() as i32;
         let max_x = (pos.x + width / 2.0).floor() as i32;
@@ -614,23 +620,11 @@ impl VoxelEngineApp {
                 let mut nx = ix + ivx * delta_time;
                 let mut ny = iy + ivy * delta_time;
                 // Yatay çarpışma: eşya katı bloğun ya da KAPALI kapının içine
-                // uçamaz (duvar/kapı arkasında görünmez kaybolma hatası).
-                // Açık kapı, su, bitki ve düz eşyalar geçilebilir.
+                // giremez (duvar arkasında kaybolma / çatıya merdivenleme hatası).
+                // Açık kapı, su, bitki ve düz eşyalar geçilebilir (blocks::item_passable).
                 {
                     let tz = (iz + 0.1).floor() as i32;
-                    let cell_blocked = |wx: i32, wy: i32| -> bool {
-                        let tb = self.get_block_at(wx, wy, tz);
-                        let water = tb == 6 || (tb >= 100 && tb <= 106);
-                        let plant = matches!(crate::blocks::def(tb).render, crate::blocks::RenderType::Cross { .. });
-                        let flat = (tb >= 42 && tb <= 52) || tb == 113 || tb == 114;
-                        let open_door = crate::blocks::is_door(tb)
-                            && (self.get_orient(wx, wy, tz) >> 2) & 1 == 1;
-                        tb != 0 && !water && !plant && !flat && !open_door
-                    };
-                    // Mevcut hücre de katıysa (kapıya yapışık atış) çıkışa izin ver
-                    if cell_blocked(nx.floor() as i32, ny.floor() as i32)
-                        && !cell_blocked(ix.floor() as i32, iy.floor() as i32)
-                    {
+                    if !self.item_cell_passable(nx.floor() as i32, ny.floor() as i32, tz) {
                         // hedef hücre katı: olduğu yerde dur (önüne düşer)
                         nx = ix;
                         ny = iy;
@@ -642,16 +636,49 @@ impl VoxelEngineApp {
                 self.dropped_items[di].y = ny;
                 self.dropped_items[di].vx *= 0.96; // daha az sürtünme → daha uzağa süzülür
                 self.dropped_items[di].vy *= 0.96;
-                // Yerçekimi + zemine oturma
-                let cell_z = (iz - 0.15).floor() as i32;
-                let below = self.get_block_at(nx.floor() as i32, ny.floor() as i32, cell_z);
-                if below != 0 && below != 6 && ivz <= 0.0 {
-                    self.dropped_items[di].z = cell_z as f32 + 1.15;
+
+                let ix_c = nx.floor() as i32;
+                let iy_c = ny.floor() as i32;
+                let occ_z = (iz + 0.1).floor() as i32;
+                if !self.item_cell_passable(ix_c, iy_c, occ_z) {
+                    // Bloğun İÇİNE gömülmüş (yakın mesafe atışı vb.). Eskiden burada
+                    // "altım katı" sanılıp her karede 1 blok yukarı zıplatılıyordu —
+                    // eşya duvarı merdivenleyip ÇATIYA ışınlanıyordu. Doğrusu:
+                    // önce boş bir YAN hücreye it; yoksa tek adım yukarı dene
+                    // (normal iniş gömülmesi); o da doluysa olduğu yerde donsun.
+                    let mut freed = false;
+                    for (ddx, ddy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        if self.item_cell_passable(ix_c + ddx, iy_c + ddy, occ_z) {
+                            self.dropped_items[di].x = (ix_c + ddx) as f32 + 0.5;
+                            self.dropped_items[di].y = (iy_c + ddy) as f32 + 0.5;
+                            freed = true;
+                            break;
+                        }
+                    }
+                    if !freed && self.item_cell_passable(ix_c, iy_c, occ_z + 1) {
+                        self.dropped_items[di].z = occ_z as f32 + 1.15;
+                    }
+                    self.dropped_items[di].vx = 0.0;
+                    self.dropped_items[di].vy = 0.0;
                     self.dropped_items[di].vz = 0.0;
                 } else {
-                    let nvz = ivz - 18.0 * delta_time;
-                    self.dropped_items[di].vz = nvz;
-                    self.dropped_items[di].z = iz + nvz * delta_time;
+                    // Yerçekimi + zemine oturma
+                    let cell_z = (iz - 0.15).floor() as i32;
+                    let below = self.get_block_at(ix_c, iy_c, cell_z);
+                    if below != 0 && below != 6 && ivz <= 0.0 {
+                        self.dropped_items[di].z = cell_z as f32 + 1.15;
+                        self.dropped_items[di].vz = 0.0;
+                    } else {
+                        let nvz = ivz - 18.0 * delta_time;
+                        let nz_ = iz + nvz * delta_time;
+                        // Yukarı uçarken katı tavana girme (oradan da çatıya taşınmasın)
+                        if nvz > 0.0 && !self.item_cell_passable(ix_c, iy_c, (nz_ + 0.1).floor() as i32) {
+                            self.dropped_items[di].vz = 0.0;
+                        } else {
+                            self.dropped_items[di].vz = nvz;
+                            self.dropped_items[di].z = nz_;
+                        }
+                    }
                 }
                 // Toplama (0.4 sn gecikme sonrası, yaklaşınca)
                 if self.dropped_items[di].age > 0.4 {

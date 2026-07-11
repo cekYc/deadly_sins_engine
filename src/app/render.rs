@@ -213,11 +213,20 @@ impl VoxelEngineApp {
                                 if let (Some(cam), Some(front)) = (self.camera_pos, self.camera_front) {
                                     let len = (front.x * front.x + front.y * front.y).sqrt();
                                     let (fx, fy) = if len > 0.001 { (front.x / len, front.y / len) } else { (1.0, 0.0) };
+                                    // Doğma noktası katı bir hücreye (kapı/duvar) denk gelirse
+                                    // eşyayı oyuncunun bulunduğu hücrede doğur (içine gömülmesin)
+                                    let mut sx = cam.x + fx * 0.6;
+                                    let mut sy = cam.y + fy * 0.6;
+                                    let sz = cam.z - 0.3;
+                                    if !self.item_cell_passable(sx.floor() as i32, sy.floor() as i32, (sz + 0.1).floor() as i32) {
+                                        sx = cam.x;
+                                        sy = cam.y;
+                                    }
                                     self.dropped_items.push(DroppedItem {
                                         id: 0,
-                                        x: cam.x + fx * 0.6,
-                                        y: cam.y + fy * 0.6,
-                                        z: cam.z - 0.3,
+                                        x: sx,
+                                        y: sy,
+                                        z: sz,
                                         vx: fx * 7.0,
                                         vy: fy * 7.0,
                                         vz: 2.0,

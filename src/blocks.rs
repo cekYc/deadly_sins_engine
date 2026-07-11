@@ -335,6 +335,17 @@ pub fn door_hinge(orient: u32) -> ((f32, f32), (f32, f32), (f32, f32)) {
     }
 }
 
+/// Yere düşen eşyalar bu hücreden geçebilir mi?
+/// Hava, su, bitkiler, yerdeki düz eşyalar ve AÇIK kapı geçilebilir;
+/// katı bloklar ve kapalı kapı engeller.
+pub fn item_passable(id: u32, orient: u32) -> bool {
+    if id == 0 || id == 6 || (100..=106).contains(&id) { return true; }
+    if matches!(def(id).render, RenderType::Cross { .. }) { return true; }
+    if (42..=52).contains(&id) || id == 113 || id == 114 { return true; }
+    if is_door(id) { return (orient >> 2) & 1 == 1; }
+    false
+}
+
 /// Örs onarımı için gereken malzeme (alet/zırh id'sine göre).
 pub fn repair_material(id: u32) -> Option<u32> {
     match id {
