@@ -35,6 +35,7 @@ mod vulkan;
 mod render;
 mod coop;
 pub(crate) mod furnace;
+pub(crate) mod farming;
 
 /// Kamera/oyuncu görünüm modu (F5 ile döner) — v0.3.0.
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +67,13 @@ pub struct VoxelEngineApp {
 
     // Güneş ve Zaman Sistemi
     day_time: f32,
+    /// Dünyanın kaçıncı günü (v0.2.3): gün devrildikçe artar, mevsimi belirler,
+    /// dünya kaydında saklanır.
+    day_count: u32,
+    /// Ekin/meyve büyüme tick zamanlayıcısı (v0.2.3)
+    growth_timer: f32,
+    /// Büyüme tick'i için basit xorshift rastgelelik durumu
+    growth_rng: u32,
     sun_vertex_buffer: Option<vk::Buffer>,
     sun_vertex_buffer_memory: Option<vk::DeviceMemory>,
 
@@ -282,6 +290,9 @@ impl Default for VoxelEngineApp {
             text_pipeline: None,
 
             day_time: 0.25, // Öğlen vakti başla
+            day_count: 0,
+            growth_timer: 0.0,
+            growth_rng: 0x1234_5678,
             sun_vertex_buffer: None,
             sun_vertex_buffer_memory: None,
 

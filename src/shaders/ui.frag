@@ -142,6 +142,26 @@ float get_tex_id(float block_id, int face) {
         if (face == 1) return 120.0;
         return 121.0;
     }
+    // --- v0.2.3: tarım & hayvancılık ---
+    if (b == 90) { // Sürülmüş toprak (ikonu: kuru üst + toprak yanlar)
+        if (face == 0) return 122.0;
+        return 2.0;
+    }
+    if (b == 91) return 127.0;                // Buğday ekini (olgun ikon)
+    if (b == 92) return 131.0;                // Patates ekini
+    if (b == 93) return 135.0;                // Domates ekini
+    if (b == 94) return 141.0;                // Yün bloğu
+    if (b == 95) return 136.0;                // Buğday
+    if (b == 96) return 137.0;                // Buğday tohumu
+    if (b == 97) return 138.0;                // Patates
+    if (b == 98) return 139.0;                // Domates
+    if (b == 99) return 140.0;                // Ekmek
+    if (b == 107) return 142.0;               // Deri
+    if (b == 108) return 143.0;               // Su dolu bakır kova
+    if (b == 109) return 144.0;               // Su dolu demir kova
+    if (b >= 121 && b <= 124) return float(145 + (b - 121)); // Kürekler
+    if (b >= 125 && b <= 128) return float(149 + (b - 125)); // Çapalar
+    if (b >= 129 && b <= 136) return float(153 + (b - 129)); // Çiğ/pişmiş etler
     if (b == 110) return 24.0;
     if (b == 111) return 25.0;
     if (b == 112) return 26.0;
@@ -159,7 +179,9 @@ float get_tex_id(float block_id, int face) {
 bool is_flat(float block_id) {
     int b = int(block_id + 0.1);
     return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52) || b == 113 || b == 114 || (b >= 115 && b <= 120)
-        || (b >= 55 && b <= 88); // v0.2.2 eşyaları, aletler, zırh, kapı ikonları
+        || (b >= 55 && b <= 88) // v0.2.2 eşyaları, aletler, zırh, kapı ikonları
+        || (b >= 91 && b <= 93) || (b >= 95 && b <= 99) || (b >= 107 && b <= 109)
+        || (b >= 121 && b <= 136); // v0.2.3 ekin/yiyecek/kova/kürek/çapa/etler
 }
 
 

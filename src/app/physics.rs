@@ -35,9 +35,9 @@ impl VoxelEngineApp {
 
                     let block_type =
                         self.get_block_type(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
-                    // 0: Hava, Su ve Bitkiler is passable
+                    // 0: Hava, Su ve Bitkiler is passable (ekinler dahil — Cross render)
                     let is_water = block_type == 6 || (block_type >= 100 && block_type <= 106);
-                    let is_plant = block_type >= 26 && block_type <= 32;
+                    let is_plant = matches!(crate::blocks::def(block_type).render, crate::blocks::RenderType::Cross { .. });
                     let is_item = (block_type >= 42 && block_type <= 52) || block_type == 113 || block_type == 114;
                     if block_type != 0 && !is_water && !is_plant && !is_item {
                         let mut b_min_x = x as f32;

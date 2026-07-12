@@ -531,7 +531,11 @@ impl VoxelEngineApp {
                 
                 if state.is_pressed() && button == winit::event::MouseButton::Right && self.game_state == GameState::Playing {
                     self.arm_swing = 1.0; // kol vuruş animasyonu (blok koyma/kullanma)
-                    if let (Some(cam_pos), Some(cam_front)) = (self.camera_pos, self.camera_front) {
+                    // Önce bakılan hayvanla etkileşim dene (kırkma/besleme, v0.2.3);
+                    // olduysa blok akışı çalışmaz
+                    if self.try_interact_entity() {
+                        // hayvanla etkileşildi
+                    } else if let (Some(cam_pos), Some(cam_front)) = (self.camera_pos, self.camera_front) {
                         let mut map_x = cam_pos.x.floor() as i32;
                         let mut map_y = cam_pos.y.floor() as i32;
                         let mut map_z = cam_pos.z.floor() as i32;
@@ -567,6 +571,8 @@ impl VoxelEngineApp {
                         let max_ray_steps = 50;
                         let mut hit = false;
                         let mut hit_t = 0.0f32; // ışının yüz sınırını geçtiği mesafe (tıklanan nokta için)
+                        // Işının geçtiği İLK su kaynağı (kova doldurma için — ışın sudan geçer)
+                        let mut first_water: Option<(i32, i32, i32)> = None;
 
                         for _ in 0..max_ray_steps {
                             if side_dist_x < side_dist_y && side_dist_x < side_dist_z {
@@ -597,6 +603,10 @@ impl VoxelEngineApp {
                                     let block_index = (local_z * 256) + (local_y * 16) + local_x;
                                     let existing_block = chunk_data[block_index as usize] & 0xFF;
                                     let is_water = existing_block == 6 || (existing_block >= 100 && existing_block <= 106);
+                                    // Kova doldurma için ışının kestiği ilk SU KAYNAĞI'nı kaydet
+                                    if existing_block == 6 && first_water.is_none() {
+                                        first_water = Some((map_x, map_y, map_z));
+                                    }
                                     if existing_block != 0 && !is_water {
                                         hit_detected = true;
                                     }
@@ -610,6 +620,46 @@ impl VoxelEngineApp {
                                         let chunk_y = (map_y as f32 / 16.0).floor() as i32;
                                         let chunk_z = (map_z as f32 / 16.0).floor() as i32;
                                         let target_block = self.get_block_from_cache(chunk_x, chunk_y, chunk_z, map_x.rem_euclid(16), map_y.rem_euclid(16), map_z.rem_euclid(16));
+
+                                        // === TARIM ETKİLEŞİMLERİ (v0.2.3) ===
+                                        // Çapa: çim/toprağı sürülmüş toprağa çevir
+                                        if crate::blocks::is_hoe(selected_block) {
+                                            if self.use_hoe(map_x, map_y, map_z) && self.game_mode != GameMode::Creative {
+                                                self.inventory.wear_selected();
+                                            }
+                                            break;
+                                        }
+                                        // Boş kova: ışının kestiği ilk su kaynağını al
+                                        if (selected_block == 63 || selected_block == 64) {
+                                            if let Some((wx, wy, wz)) = first_water {
+                                                self.fill_bucket(wx, wy, wz);
+                                            } else {
+                                                println!("Kova için su kaynağı görmen gerekiyor.");
+                                            }
+                                            break;
+                                        }
+                                        // Dolu kova: vurulan yüzün önündeki hücreye su dök
+                                        if selected_block == 108 || selected_block == 109 {
+                                            self.pour_bucket(prev_map_x, prev_map_y, prev_map_z);
+                                            break;
+                                        }
+                                        // Meyve ağacı: meşe yaprağından kırmadan elma topla
+                                        // (meyvesi yoksa akış devam eder — yaprağa blok koymak mümkün kalır)
+                                        if target_block == 7 && self.harvest_fruit(map_x, map_y, map_z) {
+                                            break;
+                                        }
+                                        // Ekin ekme: sürülmüş toprağa tohum/patates/domates
+                                        if let Some(crop_block) = crate::blocks::crop_of_item(selected_block) {
+                                            if target_block == 90 {
+                                                if self.plant_crop(map_x, map_y, map_z, crop_block) {
+                                                    if self.game_mode != GameMode::Creative {
+                                                        self.inventory.consume_selected();
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                            // sürülmüş toprak değilse: patates/domates YENEBİLİR (aşağıda)
+                                        }
 
                                         // KAPI KONTROLÜ (v0.2.2): sağ tık aç/kapa (iki yarısı birden)
                                         if crate::blocks::is_door(target_block) {
@@ -702,18 +752,27 @@ impl VoxelEngineApp {
                                             break;
                                         }
                                         
-                                        // YEMEK YEME KONTROLÜ
-                                        if selected_block == 42 { // Elma
+                                        // YEMEK YEME KONTROLÜ (v0.2.3: tüm yiyecekler — merkezi tablo)
+                                        if crate::blocks::food_value(selected_block) > 0.0 {
+                                            let fval = crate::blocks::food_value(selected_block);
                                             if self.player_state.hunger < self.player_state.max_hunger {
+                                                // Pişmiş etin fırın KALİTESİ besleyiciliği ölçekler (%70-%100)
+                                                let q_data = self.inventory.slots[self.inventory.selected_slot]
+                                                    .map(|i| i.data)
+                                                    .unwrap_or(0);
                                                 if self.inventory.consume_selected() {
-                                                    self.player_state.hunger += 30.0;
-                                                    if self.player_state.hunger > self.player_state.max_hunger {
-                                                        self.player_state.hunger = self.player_state.max_hunger;
-                                                    }
+                                                    let mult = if q_data > 0 && matches!(selected_block, 130 | 132 | 134 | 136) {
+                                                        0.7 + 0.3 * (q_data.min(100) as f32) / 100.0
+                                                    } else {
+                                                        1.0
+                                                    };
+                                                    let gained = fval * mult;
+                                                    self.player_state.hunger =
+                                                        (self.player_state.hunger + gained).min(self.player_state.max_hunger);
                                                     if let Some(audio) = &self.audio_engine {
                                                         audio.play_sound("sounds/eat.ogg");
                                                     }
-                                                    println!("🍎 Elma yedin! +30 Tokluk");
+                                                    println!("🍽️ {} yedin! +{:.0} Tokluk", crate::blocks::def(selected_block).name, gained);
                                                 }
                                             } else {
                                                 println!("Miden tamamen dolu, daha fazla yiyemezsin!");
@@ -865,6 +924,8 @@ impl VoxelEngineApp {
                                                 }
                                                 // Kapılar özel yerleştirme akışında ele alınır (aşağıda değil)
                                                 crate::blocks::OrientKind::Door => 0,
+                                                // Durum blokları (sürülmüş toprak vb.) sıfır durumla başlar
+                                                crate::blocks::OrientKind::State => 0,
                                                 crate::blocks::OrientKind::None => 0,
                                             };
 
@@ -975,7 +1036,14 @@ impl VoxelEngineApp {
                             prev_map_z = map_z;
                         }
                         if !hit {
-                            println!("Işın boşluğa gitti.");
+                            // Katı blok vurulmasa da açık suya kova daldırılabilir (v0.2.3)
+                            let sel = self.inventory.get_selected_block_id();
+                            if (sel == 63 || sel == 64) && first_water.is_some() {
+                                let (wx, wy, wz) = first_water.unwrap();
+                                self.fill_bucket(wx, wy, wz);
+                            } else {
+                                println!("Işın boşluğa gitti.");
+                            }
                         }
                     }
                 }
@@ -1741,7 +1809,13 @@ impl VoxelEngineApp {
                     self.day_time += delta_time * (1.0 / 1800.0); // 30 Dakikada bir tam tur (1800 saniye)
                     if self.day_time > 1.0 {
                         self.day_time -= 1.0;
+                        self.day_count += 1; // yeni gün → mevsim ilerler (v0.2.3)
+                        let s = crate::game_state::Season::from_day(self.day_count);
+                        println!("🌅 Gün {} — {} ({}. gün)", self.day_count + 1, s.name(), crate::game_state::Season::day_in_season(self.day_count));
                     }
+
+                    // === BÜYÜME TICK'İ (v0.2.3): ekinler, meyve, toprak ıslaklığı ===
+                    self.update_growth(delta_time);
 
                     let pi2 = std::f32::consts::PI * 2.0;
                     let angle = self.day_time * pi2;

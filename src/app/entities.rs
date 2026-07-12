@@ -57,6 +57,14 @@ impl VoxelEngineApp {
         let mut corrupt_at: Vec<(i32, i32, i32)> = Vec::new();
 
         for e in ents.iter_mut() {
+            // Chunk'ı yüklü değilse varlığı DONDUR (v0.2.3): fizik işlemez,
+            // yaşlanmaz — uzaktaki çiftlik hayvanları boşluğa düşüp kaybolmaz.
+            let ecx = (e.x / 16.0).floor() as i32;
+            let ecy = (e.y / 16.0).floor() as i32;
+            let ecz = (e.z / 16.0).floor() as i32;
+            if !self.chunk_cache.contains_key(&(ecx, ecy, ecz)) {
+                continue;
+            }
             e.age += dt; // doğal ömür sayacı (aşağıdaki retain'de kullanılır)
             // EN YAKIN oyuncuyu hedef seç
             let mut best_i = 0usize;
@@ -79,7 +87,7 @@ impl VoxelEngineApp {
             let is_solid = |bx: i32, by: i32, bz: i32| -> bool {
                 let b = self.get_block_global(bx, by, bz);
                 let water = b == 6 || (b >= 100 && b <= 106);
-                let plant = b >= 26 && b <= 32;
+                let plant = matches!(crate::blocks::def(b).render, crate::blocks::RenderType::Cross { .. });
                 let item = (b >= 42 && b <= 52) || b == 113 || b == 114;
                 b != 0 && !water && !plant && !item
             };
@@ -100,6 +108,31 @@ impl VoxelEngineApp {
             }
         }
 
+        // Ölen çiftlik hayvanlarının et/materyal dropları (v0.2.3) — yavrular düşürmez
+        let mut animal_drops: Vec<(i32, i32, i32, u32, u32)> = Vec::new();
+        for e in ents.iter() {
+            if !e.is_dead() || !crate::entities::is_passive(e.entity_type) || e.is_baby {
+                continue;
+            }
+            let (x, y, z) = (e.x.floor() as i32, e.y.floor() as i32, e.z.floor() as i32);
+            let extra = e.rng % 2; // 0-1 ekstra
+            match e.entity_type {
+                EntityType::Chicken => animal_drops.push((x, y, z, 129, 1)),
+                EntityType::Pig => animal_drops.push((x, y, z, 131, 1 + extra)),
+                EntityType::Cow => {
+                    animal_drops.push((x, y, z, 133, 1 + extra));
+                    animal_drops.push((x, y, z, 107, 1)); // deri
+                }
+                EntityType::Sheep => {
+                    animal_drops.push((x, y, z, 135, 1));
+                    if !e.sheared {
+                        animal_drops.push((x, y, z, 94, 1)); // yün
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // Ölüleri VE TÜM oyunculardan çok uzaklaşanları çıkar (cap dolup spawn kurumasın;
         // uzakta kaybolan/çukura düşen varlıklar slot işgal etmesin). Co-op: herhangi
         // bir oyuncuya yakınsa kalsın (host'tan uzakta ama bir joiner'ın yanındaki yaratık
@@ -111,6 +144,8 @@ impl VoxelEngineApp {
         let linger_r2 = 20.0_f32 * 20.0;
         ents.retain(|e| {
             if e.is_dead() { return false; }
+            // Çiftlik hayvanları KALICIDIR: uzaklık/ömürle silinmez (v0.2.3)
+            if crate::entities::is_passive(e.entity_type) { return true; }
             let min_d2 = players.iter().map(|(_, pos)| {
                 let dx = e.x - pos[0];
                 let dy = e.y - pos[1];
@@ -124,6 +159,43 @@ impl VoxelEngineApp {
             true
         });
         self.entities = ents;
+
+        // --- ÜREME (v0.2.3): aynı türden, aşık iki YETİŞKİN 8 blok içindeyse yavru ---
+        let mut babies: Vec<(EntityType, f32, f32, f32)> = Vec::new();
+        for i in 0..self.entities.len() {
+            if self.entities[i].love_timer <= 0.0 || self.entities[i].is_baby { continue; }
+            for j in (i + 1)..self.entities.len() {
+                if self.entities[j].entity_type != self.entities[i].entity_type { continue; }
+                if self.entities[j].love_timer <= 0.0 || self.entities[j].is_baby { continue; }
+                let dx = self.entities[i].x - self.entities[j].x;
+                let dy = self.entities[i].y - self.entities[j].y;
+                let dz = self.entities[i].z - self.entities[j].z;
+                if dx * dx + dy * dy + dz * dz <= 64.0 {
+                    let t = self.entities[i].entity_type;
+                    babies.push((
+                        t,
+                        (self.entities[i].x + self.entities[j].x) * 0.5,
+                        (self.entities[i].y + self.entities[j].y) * 0.5,
+                        self.entities[i].z.max(self.entities[j].z),
+                    ));
+                    self.entities[i].love_timer = 0.0;
+                    self.entities[j].love_timer = 0.0;
+                    self.entities[i].breed_cd = 120.0;
+                    self.entities[j].breed_cd = 120.0;
+                    break;
+                }
+            }
+        }
+        for (t, x, y, z) in babies {
+            if self.entities.len() >= 64 { break; } // sert güvenlik tavanı
+            let id = self.next_entity_id;
+            self.next_entity_id += 1;
+            let mut baby = Entity::new(id, t, x, y, z);
+            baby.is_baby = true;
+            baby.baby_timer = crate::entities::BABY_GROW_TIME;
+            println!("🐣 Yavru doğdu! ({:?})", t);
+            self.entities.push(baby);
+        }
 
         // --- Etkileri hedef oyuncuya uygula ---
         // Hedef host'un kendisiyse yerel uygula; uzak bir oyuncuysa ona EntityHitPlayer
@@ -155,6 +227,104 @@ impl VoxelEngineApp {
                 self.spawn_drop(cx, cy, cz, 9, 2);
             }
         }
+
+        // --- Çiftlik hayvanı dropları (v0.2.3): çiğ et + deri/yün ---
+        for (dx_, dy_, dz_, item, count) in animal_drops {
+            if coop {
+                self.spawn_drop_networked(dx_, dy_, dz_, item, count);
+            } else {
+                self.spawn_drop(dx_, dy_, dz_, item, count);
+            }
+        }
+    }
+
+    /// Sağ tıkta bakılan yakın hayvanla etkileşim (v0.2.3): makasla koyun kırkma
+    /// ya da uygun yemle besleme (üreme modu). Etkileşim olduysa true — blok akışı atlanır.
+    pub(crate) fn try_interact_entity(&mut self) -> bool {
+        let (cam_pos, cam_front) = match (self.camera_pos, self.camera_front) {
+            (Some(p), Some(f)) => (p, f),
+            _ => return false,
+        };
+        let sel = self.inventory.get_selected_block_id();
+        // Hızlı eleme: yalnızca makas ya da yem tutarken hayvana bakılır
+        if sel != 65 && !matches!(sel, 95 | 96 | 97) {
+            return false;
+        }
+        let fl = (cam_front.x * cam_front.x + cam_front.y * cam_front.y + cam_front.z * cam_front.z)
+            .sqrt()
+            .max(1e-6);
+        let reach = 4.0;
+        let mut best: Option<(usize, f32)> = None;
+        for (i, e) in self.entities.iter().enumerate() {
+            if !crate::entities::is_passive(e.entity_type) { continue; }
+            let dx = e.x - cam_pos.x;
+            let dy = e.y - cam_pos.y;
+            let dz = (e.z + 0.5) - cam_pos.z;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist > reach || dist < 1e-4 { continue; }
+            let dot = (dx * cam_front.x + dy * cam_front.y + dz * cam_front.z) / (dist * fl);
+            if dot < 0.85 { continue; }
+            if best.map_or(true, |(_, bd)| dist < bd) {
+                best = Some((i, dist));
+            }
+        }
+        let Some((i, _)) = best else { return false };
+        let t = self.entities[i].entity_type;
+
+        // Makasla koyun kırkma: yün düşer, bir süre sonra geri uzar
+        if sel == 65 {
+            if t == EntityType::Sheep && !self.entities[i].sheared && !self.entities[i].is_baby {
+                let (x, y, z) = (
+                    self.entities[i].x.floor() as i32,
+                    self.entities[i].y.floor() as i32,
+                    self.entities[i].z.floor() as i32,
+                );
+                let n = 1 + (self.entities[i].rng % 2);
+                self.entities[i].sheared = true;
+                self.entities[i].wool_timer = crate::entities::WOOL_REGROW_TIME;
+                if self.net.is_some() {
+                    self.spawn_drop_networked(x, y, z, 94, n);
+                } else {
+                    self.spawn_drop(x, y, z, 94, n);
+                }
+                if self.game_mode != GameMode::Creative {
+                    self.inventory.wear_selected();
+                }
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/break.ogg");
+                }
+                println!("✂️ Koyun kırkıldı (+{} yün).", n);
+                return true;
+            }
+            return false; // makasla başka hayvana bakılıyorsa blok akışına düşsün
+        }
+
+        // Besleme: türün istediği yem — üreme moduna sokar, yavruyu hızlı büyütür
+        if crate::entities::breed_food(t) == Some(sel) {
+            let e = &mut self.entities[i];
+            if e.is_baby {
+                e.baby_timer = (e.baby_timer - 20.0).max(0.0);
+                if self.game_mode != GameMode::Creative {
+                    self.inventory.consume_selected();
+                }
+                println!("🍼 Yavru beslendi (daha hızlı büyüyecek).");
+                return true;
+            }
+            if e.love_timer <= 0.0 && e.breed_cd <= 0.0 {
+                e.love_timer = 30.0;
+                if self.game_mode != GameMode::Creative {
+                    self.inventory.consume_selected();
+                }
+                if let Some(audio) = &self.audio_engine {
+                    audio.play_sound("sounds/eat.ogg");
+                }
+                println!("❤️ Hayvan üreme modunda — yakında aynı türden aşık bir eş arıyor.");
+            } else {
+                println!("Hayvan şu an yem istemiyor.");
+            }
+            return true;
+        }
+        false
     }
 
     /// Fiziksel hasarı giyili zırha göre azaltır ve zırhı aşındırır (v0.2.2).
@@ -210,7 +380,14 @@ impl VoxelEngineApp {
     /// Echo (ara sıra Cursed Taint). Yüklü olmayan chunk'larda tüm bloklar 0 döndüğü
     /// için zemin bulunamaz → doğmaz.
     fn try_spawn_entity(&mut self, anchor: [f32; 3]) {
-        if self.entities.len() >= 12 { return; } // küresel üst sınır
+        // Ayrı tavanlar (v0.2.3): düşmanlar 12, yabani çiftlik hayvanları 10
+        let hostile_count = self.entities.iter()
+            .filter(|e| !crate::entities::is_passive(e.entity_type))
+            .count();
+        let passive_count = self.entities.iter()
+            .filter(|e| crate::entities::is_passive(e.entity_type))
+            .count();
+        if hostile_count >= 12 && passive_count >= 10 { return; }
 
         // Taint sayısını sınırla: gezindikleri için fazlası tüm dünyayı kirletir
         let taint_count = self.entities.iter()
@@ -258,6 +435,7 @@ impl VoxelEngineApp {
             let surf_water = sb == 6 || (sb >= 100 && sb <= 106);
 
             if surf_water {
+                if hostile_count >= 12 { continue; }
                 // Derin su mu? Yüzeyden aşağı inip su tabanını ve derinliği bul.
                 let mut depth = 0;
                 let mut floor_z = None;
@@ -289,6 +467,28 @@ impl VoxelEngineApp {
                 let above1 = self.get_block_global(wx, wy, sz + 1);
                 let above2 = self.get_block_global(wx, wy, sz + 2);
                 if above1 == 0 && above2 == 0 {
+                    let ground = self.get_block_global(wx, wy, sz);
+                    // ÇİMENLİ açık alan: yabani çiftlik hayvanı (v0.2.3)
+                    if ground == 1 && passive_count < 10 && rnd() < 0.5 {
+                        let r = rnd();
+                        let t = if r < 0.3 {
+                            EntityType::Chicken
+                        } else if r < 0.55 {
+                            EntityType::Sheep
+                        } else if r < 0.8 {
+                            EntityType::Cow
+                        } else {
+                            EntityType::Pig
+                        };
+                        let id = self.next_entity_id;
+                        self.next_entity_id += 1;
+                        self.entities.push(Entity::new(
+                            id, t,
+                            wx as f32 + 0.5, wy as f32 + 0.5, (sz + 1) as f32,
+                        ));
+                        return;
+                    }
+                    if hostile_count >= 12 { continue; }
                     let id = self.next_entity_id;
                     self.next_entity_id += 1;
                     if rnd() < 0.18 && taint_count < 2 {
@@ -503,6 +703,43 @@ impl VoxelEngineApp {
                         0.0,
                         light,
                         false,
+                        1.0,
+                        &mut verts,
+                        &mut indices,
+                    );
+                }
+                // Çiftlik hayvanları (v0.2.3): gezinme yönüne döner, bacaklar
+                // hıza göre salınır; yavrular yarı boy çizilir.
+                EntityType::Chicken | EntityType::Pig | EntityType::Cow | EntityType::Sheep => {
+                    let speed = (e.vx * e.vx + e.vy * e.vy).sqrt();
+                    let yaw = if speed > 0.1 { e.vy.atan2(e.vx) } else { e.anim.sin() * 0.15 };
+                    let amp = (speed * 0.16).clamp(0.0, 0.55);
+                    let scale = if e.is_baby { 0.55 } else { 1.0 };
+                    let model = match e.entity_type {
+                        EntityType::Chicken => &crate::models::CHICKEN_MODEL,
+                        EntityType::Pig => &crate::models::PIG_MODEL,
+                        EntityType::Cow => &crate::models::COW_MODEL,
+                        _ => &crate::models::SHEEP_MODEL,
+                    };
+                    // Üreme modunda kafa hafif yukarı (kalp yerine sevimli işaret)
+                    let head_pitch = if e.love_timer > 0.0 { -0.35 } else { 0.0 };
+                    let fx = e.x.floor() as i32;
+                    let fy = e.y.floor() as i32;
+                    let fz = (e.z + 0.5).floor() as i32;
+                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
+                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let light = sun + torch * 16.0;
+                    Self::push_model(
+                        model,
+                        [e.x, e.y, e.z],
+                        yaw,
+                        e.move_phase,
+                        amp,
+                        0.0,
+                        head_pitch,
+                        light,
+                        false,
+                        scale,
                         &mut verts,
                         &mut indices,
                     );
@@ -523,7 +760,7 @@ impl VoxelEngineApp {
                     Self::push_model(
                         &crate::models::SNARE_MODEL,
                         [e.x, e.y, e.z],
-                        yaw, 0.0, 0.0, 0.0, 0.0, light, false,
+                        yaw, 0.0, 0.0, 0.0, 0.0, light, false, 1.0,
                         &mut verts, &mut indices,
                     );
                 }
@@ -539,7 +776,7 @@ impl VoxelEngineApp {
                     Self::push_model(
                         &crate::models::TAINT_MODEL,
                         [e.x, e.y, e.z + bob],
-                        yaw, 0.0, 0.0, 0.0, 0.0, light, false,
+                        yaw, 0.0, 0.0, 0.0, 0.0, light, false, 1.0,
                         &mut verts, &mut indices,
                     );
                 }
@@ -560,7 +797,7 @@ impl VoxelEngineApp {
                 &crate::models::PLAYER_MODEL,
                 foot,
                 rp.yaw,
-                rp.move_phase, rp.amp, rp.arm_swing, -rp.pitch.to_radians(), light, false,
+                rp.move_phase, rp.amp, rp.arm_swing, -rp.pitch.to_radians(), light, false, 1.0,
                 &mut verts, &mut indices,
             );
         }
@@ -640,6 +877,7 @@ impl VoxelEngineApp {
             -self.pitch.to_radians(), // 3. şahışta kafa bakış yönüne eğilsin
             light,
             hide_head,
+            1.0,
             verts,
             indices,
         );
@@ -675,6 +913,7 @@ impl VoxelEngineApp {
         head_pitch: f32, // kafa yukarı/aşağı eğimi (radyan; yalnızca Head parçası)
         light: f32,
         skip_head: bool,
+        scale: f32, // model ölçeği (yavru hayvanlar 0.55; ayak hizası sabit kalır)
         verts: &mut Vec<Vertex>,
         indices: &mut Vec<u32>,
     ) {
@@ -727,7 +966,7 @@ impl VoxelEngineApp {
                 // Yaw: Z ekseni
                 let rx = lx * c_yaw - ly * s_yaw;
                 let ry = lx * s_yaw + ly * c_yaw;
-                corners[i] = [pos[0] + rx, pos[1] + ry, pos[2] + lz];
+                corners[i] = [pos[0] + rx * scale, pos[1] + ry * scale, pos[2] + lz * scale];
             }
             for f in 0..6 {
                 let uv = part.faces[f]; // [u0,v0,u1,v1]
@@ -774,5 +1013,63 @@ mod tests {
         assert!(!ids.contains(&1), "ömrü dolan uzak Echo silinmeliydi");
         assert!(ids.contains(&2), "oyuncunun dibindeki varlık göz önünde buharlaşmamalı");
         assert!(ids.contains(&3), "genç varlık yaşamalı");
+    }
+}
+
+#[cfg(test)]
+mod farm_tests {
+    use super::*;
+    use crate::entities::{Entity, EntityType};
+
+    /// Aşık iki yetişkin inek yakınsa yavru doğar; yavru zamanla büyür.
+    #[test]
+    fn breeding_spawns_growing_baby() {
+        let mut app = VoxelEngineApp::default();
+        app.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 3.0));
+        // Zemin: 3×3 chunk taş platform (gezinen hayvanlar sınırdan düşmesin)
+        let mut data = [0u32; 4096];
+        for i in 0..256 { data[i] = 2; }
+        for cy in -1..=1 {
+            for cx in -1..=1 {
+                app.chunk_cache.insert((cx, cy, 0), data);
+            }
+        }
+
+        let mut a = Entity::new(1, EntityType::Cow, 2.0, 2.0, 1.0);
+        let mut b = Entity::new(2, EntityType::Cow, 4.0, 2.0, 1.0);
+        a.love_timer = 30.0;
+        b.love_timer = 30.0;
+        app.entities = vec![a, b];
+        app.update_entities(0.016);
+
+        assert_eq!(app.entities.len(), 3, "yavru doğmalıydı");
+        let baby = app.entities.iter().find(|e| e.is_baby).expect("yavru bulunmalı");
+        assert_eq!(baby.entity_type, EntityType::Cow);
+        assert!(baby.baby_timer > 0.0);
+        // Ebeveynler artık aşık değil, bekleme süresinde
+        assert!(app.entities.iter().filter(|e| !e.is_baby).all(|e| e.love_timer <= 0.0 && e.breed_cd > 0.0));
+
+        // Yavru büyür: kalan süreyi kısalt ve birkaç saniye ilerlet
+        for e in app.entities.iter_mut().filter(|e| e.is_baby) {
+            e.baby_timer = 1.0;
+        }
+        for _ in 0..150 {
+            app.update_entities(0.016);
+        }
+        assert!(app.entities.iter().all(|e| !e.is_baby), "yavru büyümüş olmalı");
+    }
+
+    /// Pasif hayvanlar uzaklık/ömürle silinmez (çiftlik kalıcı).
+    #[test]
+    fn passive_animals_persist_far_away() {
+        let mut app = VoxelEngineApp::default();
+        app.camera_pos = Some(cgmath::Point3::new(0.0, 0.0, 3.0));
+        app.chunk_cache.insert((0, 0, 0), [0u32; 4096]);
+        // 100 blok uzakta (chunk yüklü değil → donuk) yaşlı bir koyun
+        let mut sheep = Entity::new(1, EntityType::Sheep, 100.0, 100.0, 50.0);
+        sheep.age = 10_000.0;
+        app.entities = vec![sheep];
+        app.update_entities(0.016);
+        assert_eq!(app.entities.len(), 1, "çiftlik hayvanı uzakta da kalıcı olmalı");
     }
 }

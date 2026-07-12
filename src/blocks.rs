@@ -199,6 +199,53 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     // --- Örs (tamir istasyonu; ön yüzü oyuncuya döner) ---
     b[89] = cube("Örs", [118, 119, 120, 120, 121, 121], 2.5, false);
 
+    // ========================================================================
+    //  v0.2.3 — Tarım & Hayvancılık Çağı
+    // ========================================================================
+
+    // --- Tarım blokları ---
+    // Sürülmüş toprak: üst doku ıslaklığa göre (face_tex: kuru 122 / ıslak 123)
+    b[90] = cube("Sürülmüş Toprak", [122, 2, 2, 2, 2, 2], 0.5, false);
+    // Ekinler: 4 evreli çapraz bitkiler — evre yön bitlerinde, doku cross_tex ile
+    b[91] = cross("Buğday Ekini", 124, 0.0, 1.0, 0.0);
+    b[92] = cross("Patates Ekini", 128, 0.0, 0.8, 0.05);
+    b[93] = cross("Domates Ekini", 132, 0.0, 1.0, 0.05);
+    b[94] = uniform("Yün Bloğu", 141, 0.6, false);
+
+    // --- Tarım ürünleri / yiyecekler ---
+    b[95] = item("Buğday", 136);
+    b[96] = item("Buğday Tohumu", 137);
+    b[97] = item("Patates", 138);
+    b[98] = item("Domates", 139);
+    b[99] = item("Ekmek", 140);
+    b[107] = item("Deri", 142);
+
+    // --- Su dolu kovalar (63/64 boş hâlleri) ---
+    b[108] = item("Su Dolu Bakır Kova", 143);
+    b[109] = item("Su Dolu Demir Kova", 144);
+
+    // --- Kürekler (toprak/kum kazısı) ---
+    b[121] = item("Çakmak Taşı Kürek", 145);
+    b[122] = item("Bakır Kürek", 146);
+    b[123] = item("Demir Kürek", 147);
+    b[124] = item("Obsidyen Kürek", 148);
+
+    // --- Çapalar (toprağı sürme) ---
+    b[125] = item("Çakmak Taşı Çapa", 149);
+    b[126] = item("Bakır Çapa", 150);
+    b[127] = item("Demir Çapa", 151);
+    b[128] = item("Obsidyen Çapa", 152);
+
+    // --- Etler (çiğ → fırında pişmiş) ---
+    b[129] = item("Çiğ Tavuk Eti", 153);
+    b[130] = item("Pişmiş Tavuk Eti", 154);
+    b[131] = item("Çiğ Domuz Eti", 155);
+    b[132] = item("Pişmiş Domuz Eti", 156);
+    b[133] = item("Çiğ Biftek", 157);
+    b[134] = item("Pişmiş Biftek", 158);
+    b[135] = item("Çiğ Koyun Eti", 159);
+    b[136] = item("Pişmiş Koyun Eti", 160);
+
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
     while wl <= 106 {
@@ -261,6 +308,9 @@ pub enum OrientKind {
     /// Kapı: bit 0-1 = kapalı panelin yaslandığı kenar (0:-Y, 1:+Y, 2:-X, 3:+X),
     /// bit 2 = açık mı, bit 3 = menteşe (0 = sol, 1 = sağ).
     Door,
+    /// Durum bitleri (yön değil): sürülmüş toprakta bit 0 = ıslak,
+    /// ekinlerde bit 0-1 = büyüme evresi. Yerleştirmede 0 başlar.
+    State,
 }
 
 pub fn orient_kind(id: u32) -> OrientKind {
@@ -270,9 +320,68 @@ pub fn orient_kind(id: u32) -> OrientKind {
         115..=117 => OrientKind::SlabZ,            // yarım basamaklar
         118..=120 => OrientKind::SlabSide,         // dikey kalaslar
         66..=71 => OrientKind::Door,               // iki bloklu kapılar
+        90..=93 => OrientKind::State,              // sürülmüş toprak + ekinler
         _ => OrientKind::None,
     }
 }
+
+// ============================================================================
+//  TARIM YARDIMCILARI (v0.2.3)
+// ============================================================================
+
+/// Ekin bloğu mu? (buğday/patates/domates)
+#[inline]
+pub fn is_crop(id: u32) -> bool { matches!(id, 91..=93) }
+
+/// Ekinlerin son büyüme evresi (evre 0-3, yön bitlerinin 0-1'inde).
+pub const CROP_MAX_STAGE: u32 = 3;
+
+/// Ekilebilir eşya → ekin bloğu (sürülmüş toprağa sağ tık).
+pub fn crop_of_item(item: u32) -> Option<u32> {
+    match item {
+        96 => Some(91), // buğday tohumu → buğday ekini
+        97 => Some(92), // patates → patates ekini
+        98 => Some(93), // domates → domates ekini
+        _ => None,
+    }
+}
+
+/// Çapraz (cross) bitkilerin dokusu: ekinlerde evreye göre kayar.
+pub fn cross_tex(id: u32, orient: u32) -> u16 {
+    if is_crop(id) {
+        def(id).faces[0] + (orient & 3).min(CROP_MAX_STAGE) as u16
+    } else {
+        def(id).faces[0]
+    }
+}
+
+/// Yiyecek: doyurduğu açlık puanı (0 = yiyecek değil).
+/// Pişmiş yemeklerde fırın kalitesi (data) besleyiciliği ölçekler (%70-%100).
+pub fn food_value(id: u32) -> f32 {
+    match id {
+        42 => 30.0,   // elma
+        97 => 10.0,   // çiğ patates (ekmek/pişirme daha mantıklı)
+        98 => 22.0,   // domates
+        99 => 40.0,   // ekmek
+        129 => 8.0,   // çiğ tavuk
+        131 => 10.0,  // çiğ domuz
+        133 => 10.0,  // çiğ biftek
+        135 => 9.0,   // çiğ koyun
+        130 => 35.0,  // pişmiş tavuk
+        132 => 45.0,  // pişmiş domuz
+        134 => 50.0,  // pişmiş biftek
+        136 => 40.0,  // pişmiş koyun
+        _ => 0.0,
+    }
+}
+
+/// Kürek mi? (toprak sınıfı blokları hızlı kazar)
+#[inline]
+pub fn is_shovel(id: u32) -> bool { matches!(id, 121..=124) }
+
+/// Çapa mı? (çim/toprağı sürülmüş toprağa çevirir)
+#[inline]
+pub fn is_hoe(id: u32) -> bool { matches!(id, 125..=128) }
 
 // ============================================================================
 //  KAPI YARDIMCILARI (v0.2.2)
@@ -349,10 +458,10 @@ pub fn item_passable(id: u32, orient: u32) -> bool {
 /// Örs onarımı için gereken malzeme (alet/zırh id'sine göre).
 pub fn repair_material(id: u32) -> Option<u32> {
     match id {
-        47 | 113 | 114 => Some(49),           // çakmak taşı seti ← keskin çakmak taşı
-        72..=74 | 81..=84 => Some(59),        // bakır alet/zırh ← işlenmiş bakır
-        75..=77 | 85..=88 | 62 | 65 => Some(60), // demir alet/zırh + çakmak/makas ← işlenmiş demir
-        78..=80 => Some(61),                  // obsidyen ← keskinleştirilmiş obsidyen
+        47 | 113 | 114 | 121 | 125 => Some(49),  // çakmak taşı seti ← keskin çakmak taşı
+        72..=74 | 81..=84 | 122 | 126 | 63 | 108 => Some(59), // bakır ← işlenmiş bakır
+        75..=77 | 85..=88 | 62 | 65 | 123 | 127 | 64 | 109 => Some(60), // demir ← işlenmiş demir
+        78..=80 | 124 | 128 => Some(61),         // obsidyen ← keskinleştirilmiş obsidyen
         _ => None,
     }
 }
@@ -364,20 +473,22 @@ pub fn repair_material(id: u32) -> Option<u32> {
 /// Genel "blok koy" akışıyla dünyaya YERLEŞTİRİLEMEZ id'ler.
 /// (Kapı altları 66/68/70 özel yerleştirme akışıyla konur, burada yok.)
 pub fn is_pure_item(id: u32) -> bool {
-    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 113 | 114)
+    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 95..=99 | 107..=109 | 113 | 114 | 121..=136)
 }
 
 /// Aletin/zırhın tam dayanıklılığı (0 = aşınmaz).
 pub fn max_durability(id: u32) -> u32 {
     match id {
-        47 | 113 | 114 => 80,   // çakmak taşı seti
-        72..=74 => 180,         // bakır aletler
-        75..=77 => 360,         // demir aletler
-        78..=80 => 720,         // obsidyen aletler
-        81..=84 => 200,         // bakır zırh
-        85..=88 => 400,         // demir zırh
-        62 => 64,               // çakmak
-        65 => 160,              // makas
+        47 | 113 | 114 | 121 | 125 => 80,   // çakmak taşı seti (+kürek/çapa)
+        72..=74 | 122 | 126 => 180,         // bakır aletler
+        75..=77 | 123 | 127 => 360,         // demir aletler
+        78..=80 | 124 | 128 => 720,         // obsidyen aletler
+        81..=84 => 200,                     // bakır zırh
+        85..=88 => 400,                     // demir zırh
+        62 => 64,                           // çakmak
+        65 => 160,                          // makas
+        63 | 108 => 32,                     // bakır kova (az kullanım — su döktükçe aşınır)
+        64 | 109 => 128,                    // demir kova
         _ => 0,
     }
 }
@@ -386,15 +497,15 @@ pub fn max_durability(id: u32) -> u32 {
 /// çakmak taşı → bakır → demir → obsidyen. Çıplak el zayıftır.
 pub fn attack_damage(id: u32) -> f32 {
     match id {
-        47 => 3.0,        // çakmak taşı kılıcı
-        72 => 5.0,        // bakır kılıç
-        75 => 7.0,        // demir kılıç
-        78 => 10.0,       // obsidyen kılıç
-        113 | 114 => 2.0, // çakmak taşı balta/kazma
-        73 | 74 => 3.0,   // bakır balta/kazma
-        76 | 77 => 4.5,   // demir balta/kazma
-        79 | 80 => 6.0,   // obsidyen balta/kazma
-        _ => 0.75,        // çıplak el / diğer eşyalar
+        47 => 3.0,              // çakmak taşı kılıcı
+        72 => 5.0,              // bakır kılıç
+        75 => 7.0,              // demir kılıç
+        78 => 10.0,             // obsidyen kılıç
+        113 | 114 | 121 => 2.0, // çakmak taşı balta/kazma/kürek
+        73 | 74 | 122 => 3.0,   // bakır balta/kazma/kürek
+        76 | 77 | 123 => 4.5,   // demir balta/kazma/kürek
+        79 | 80 | 124 => 6.0,   // obsidyen balta/kazma/kürek
+        _ => 0.75,              // çıplak el / diğer eşyalar (çapa dahil)
     }
 }
 
@@ -454,6 +565,14 @@ pub fn face_tex(id: u32, orient: u32, face_id: u8) -> u16 {
             else if face_id == back { d.faces[3] }  // arka doku
             else { d.faces[4] }                     // yan doku
         }
+        OrientKind::State => {
+            // Sürülmüş toprak: üst yüz ıslaklığa göre kuru (122) / ıslak (123)
+            if id == 90 && face_id == 0 {
+                if orient & 1 == 1 { 123 } else { 122 }
+            } else {
+                d.faces[face_id as usize]
+            }
+        }
         _ => d.faces[face_id as usize],
     }
 }
@@ -483,10 +602,10 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     let is_pick = matches!(tool_id, 114 | 74 | 77 | 80);
     // Tier hızları: çakmak taşı 3x, bakır 4x, demir 5.5x, obsidyen 7.5x
     let tier_speed = match tool_id {
-        113 | 114 => 3.0,
-        73 | 74 => 4.0,
-        76 | 77 => 5.5,
-        79 | 80 => 7.5,
+        113 | 114 | 121 | 125 => 3.0,
+        73 | 74 | 122 | 126 => 4.0,
+        76 | 77 | 123 | 127 => 5.5,
+        79 | 80 | 124 | 128 => 7.5,
         _ => 1.0,
     };
 
@@ -499,6 +618,11 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     } else if is_pick {
         match block_type {
             2 | 13 | 16..=22 | 89 => tier_speed, // taş, madenler, işlenmiş taşlar, örs
+            _ => 1.0,
+        }
+    } else if is_shovel(tool_id) {
+        match block_type {
+            1 | 3 | 5 | 10 | 11 | 12 | 14 | 54 | 90 => tier_speed, // toprak sınıfı
             _ => 1.0,
         }
     } else if tool_id == 65 {

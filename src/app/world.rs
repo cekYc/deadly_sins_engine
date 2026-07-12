@@ -205,10 +205,13 @@ impl VoxelEngineApp {
                 1 => {
                     self.spawn_drop(map_x, map_y, map_z, 3, 1); // Toprak (Dirt)
                 }
-                // Uzun Çimen: %50 bitki halatı, yoksa hiçbir şey
+                // Uzun Çimen: %50 bitki halatı + %40 buğday tohumu (tarımın başlangıcı)
                 26 => {
                     if hash % 2 == 0 {
                         self.spawn_drop(map_x, map_y, map_z, 46, 1);
+                    }
+                    if hash % 5 < 2 {
+                        self.spawn_drop(map_x, map_y, map_z, 96, 1);
                     }
                 }
                 // Çakıl: Kendini ve %20 ihtimalle çakmak taşı
@@ -227,6 +230,30 @@ impl VoxelEngineApp {
                 66..=71 => {
                     let alt = if crate::blocks::door_is_top(block_type) { block_type - 1 } else { block_type };
                     self.spawn_drop(map_x, map_y, map_z, alt, 1);
+                }
+                // Sürülmüş toprak: toprak düşürür
+                90 => {
+                    self.spawn_drop(map_x, map_y, map_z, 3, 1);
+                }
+                // Ekinler (v0.2.3): olgunsa ürün + tohum, değilse yalnız tohum/fide
+                91 => { // buğday
+                    let stage = self.get_orient(map_x, map_y, map_z) & 3;
+                    if stage >= crate::blocks::CROP_MAX_STAGE {
+                        self.spawn_drop(map_x, map_y, map_z, 95, 1);          // buğday
+                        self.spawn_drop(map_x, map_y, map_z, 96, 1 + (hash % 2)); // tohum
+                    } else {
+                        self.spawn_drop(map_x, map_y, map_z, 96, 1);
+                    }
+                }
+                92 => { // patates
+                    let stage = self.get_orient(map_x, map_y, map_z) & 3;
+                    let n = if stage >= crate::blocks::CROP_MAX_STAGE { 2 + (hash % 2) } else { 1 };
+                    self.spawn_drop(map_x, map_y, map_z, 97, n);
+                }
+                93 => { // domates
+                    let stage = self.get_orient(map_x, map_y, map_z) & 3;
+                    let n = if stage >= crate::blocks::CROP_MAX_STAGE { 2 + (hash % 2) } else { 1 };
+                    self.spawn_drop(map_x, map_y, map_z, 98, n);
                 }
                 // Crafting aşamaları
                 48 => {
@@ -292,10 +319,13 @@ impl VoxelEngineApp {
             if is_plant || is_flat_decor {
                 self.set_block_at(map_x, map_y, pz, 0);
                 self.queue_surrounding_blocks(map_x, map_y, pz);
-                // Eşyasını düşür (uzun çimen %50 halat, diğerleri kendini)
+                // Eşyasını düşür (uzun çimen %50 halat, ekinler tohum/fide, diğerleri kendini)
                 if above == 26 {
                     let h = (map_x.wrapping_mul(13) ^ map_y.wrapping_mul(7) ^ pz.wrapping_mul(17)) as u32;
                     if h % 2 == 0 { self.spawn_drop(map_x, map_y, pz, 46, 1); }
+                } else if crate::blocks::is_crop(above) {
+                    let seed_item = match above { 91 => 96, 92 => 97, _ => 98 };
+                    self.spawn_drop(map_x, map_y, pz, seed_item, 1);
                 } else {
                     self.spawn_drop(map_x, map_y, pz, above, 1);
                 }

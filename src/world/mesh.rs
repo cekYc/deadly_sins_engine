@@ -202,11 +202,13 @@ pub fn worker_add_cross_quad(
     vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>,
     block_type: u32, fx: f32, fy: f32, fz: f32,
     world_x: f32, world_y: f32, world_z: f32,
-    face_light: (f32, f32)
+    face_light: (f32, f32),
+    orient: u32,
 ) {
     // Bitki dokusu ve boyutları merkezi blok tablosundan (src/blocks.rs) okunur.
+    // Ekinlerde doku, büyüme evresine (orient bitleri) göre kayar.
     let d = def(block_type);
-    let tex_id = d.faces[0] as f32;
+    let tex_id = crate::blocks::cross_tex(block_type, orient) as f32;
 
     let base_u = tex_id * 100.0;
     let u_max = 1.0;
@@ -585,7 +587,7 @@ pub fn worker_build_chunk_mesh(
                 let b = worker_get_block_type(x, y, z, &center, nx_ref, px_ref, ny_ref, py_ref, nz_ref, pz_ref);
                 if is_cross_quad(b) {
                     let face_light = get_light_level(x, y, z);
-                    worker_add_cross_quad(&mut vertices, &mut indices, b as u32, x as f32, y as f32, z as f32, world_x, world_y, world_z, face_light);
+                    worker_add_cross_quad(&mut vertices, &mut indices, b as u32, x as f32, y as f32, z as f32, world_x, world_y, world_z, face_light, get_orient(x, y, z));
                 } else if crate::blocks::is_door(b) {
                     // Animasyondaki kapı statik mesh'te gizlenir (dinamik panelde döner)
                     let hidden = match door_anim_local {

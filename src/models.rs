@@ -5,11 +5,17 @@
 //  bir UV dikdörtgenine bakar (yüz-başı UV). Yerel eksen: Z = yukarı, X = ileri
 //  (varlığın baktığı yön), Y = sol. Kutunun z=0 hizası varlığın ayağıdır.
 //
-//  Atlas düzeni: 96×208, 6 sütun × 13 satır, 16px hücre = 78 yüz hücresi.
-//    satır 0-3   (hücre 0-23)  = Echo (gövde/kafa/2 bacak)
-//    satır 4-5   (hücre 24-35) = Abyssal Snare (gövde/kafa)
-//    satır 6     (hücre 36-41) = Cursed Taint (küp)
-//    satır 7-12  (hücre 42-77) = Oyuncu (gövde/kafa/kolL/kolR/bacakL/bacakR)
+//  Atlas düzeni: 96×400, 6 sütun × 25 satır, 16px hücre = 150 yüz hücresi.
+//    satır 0-3   (hücre 0-23)   = Echo (gövde/kafa/2 bacak)
+//    satır 4-5   (hücre 24-35)  = Abyssal Snare (gövde/kafa)
+//    satır 6     (hücre 36-41)  = Cursed Taint (küp)
+//    satır 7-12  (hücre 42-77)  = Oyuncu (gövde/kafa/kolL/kolR/bacakL/bacakR)
+//    --- v0.2.3 hayvanları (her biri 3 satır: gövde / kafa / bacak) ---
+//    satır 13-15 (hücre 78-95)  = Tavuk  (gövde 78-83, kafa 84-89, bacak 90-95)
+//    satır 16-18 (hücre 96-113) = Domuz  (gövde 96-101, kafa 102-107, bacak 108-113)
+//    satır 19-21 (hücre 114-131)= İnek   (gövde 114-119, kafa 120-125, bacak 126-131)
+//    satır 22-24 (hücre 132-149)= Koyun  (gövde 132-137, kafa 138-143, bacak 144-149)
+//    (Hayvanların tüm bacakları AYNI 6 hücreyi paylaşır — az çizim işi.)
 //  Yüz sırası: [+X, -X, +Y, -Y, +Z(üst), -Z(alt)].
 // ============================================================================
 
@@ -40,9 +46,9 @@ pub struct ModelDef {
     pub parts: Vec<Cuboid>,
 }
 
-// --- Atlas hücre yardımcıları (6 sütun × 4 satır) ---
+// --- Atlas hücre yardımcıları ---
 const ATLAS_COLS: f32 = 6.0;
-const ATLAS_ROWS: f32 = 13.0;
+const ATLAS_ROWS: f32 = 25.0;
 
 /// idx numaralı hücrenin UV dikdörtgeni (0..1).
 fn cell(idx: u32) -> [f32; 4] {
@@ -191,3 +197,120 @@ fn player_model() -> ModelDef {
 }
 
 pub static PLAYER_MODEL: LazyLock<ModelDef> = LazyLock::new(player_model);
+
+// ============================================================================
+//  ÇİFTLİK HAYVANLARI (v0.2.3) — dört ayaklılar: gövde + kafa + 4 bacak.
+//  Bacak fazları çapraz yürüyüş (diagonal gait) verir: ön-sol & arka-sağ aynı,
+//  ön-sağ & arka-sol aynı fazda salınır (ArmR/LegL = +faz, ArmL/LegR = -faz).
+//  Tüm bacaklar aynı doku hücrelerini paylaşır.
+// ============================================================================
+
+/// Dört ayaklı gövde kurucusu. body_c/head_c/leg_c: atlas başlangıç hücreleri.
+fn quadruped(
+    body_c: u32, head_c: u32, leg_c: u32,
+    body_off: [f32; 3], body_size: [f32; 3],
+    head_off: [f32; 3], head_size: [f32; 3],
+    leg_size: f32, leg_h: f32,
+) -> ModelDef {
+    let body = Cuboid {
+        offset: body_off,
+        size: body_size,
+        pivot: [0.0, 0.0, body_off[2]],
+        part: BodyPart::Body,
+        faces: faces_seq(body_c),
+    };
+    let head = Cuboid {
+        offset: head_off,
+        size: head_size,
+        pivot: [head_off[0], 0.0, head_off[2] + head_size[2] * 0.3],
+        part: BodyPart::Head,
+        faces: faces_seq(head_c),
+    };
+    // Bacaklar gövde köşelerinin altında; pivot üstte (kalça)
+    let fx = body_off[0] + body_size[0] - leg_size - 0.02; // ön
+    let bx = body_off[0] + 0.02;                            // arka
+    let ly = body_off[1] + body_size[1] - leg_size - 0.02;  // sol
+    let ry = body_off[1] + 0.02;                            // sağ
+    let mk_leg = |x: f32, y: f32, part: BodyPart| Cuboid {
+        offset: [x, y, 0.0],
+        size: [leg_size, leg_size, leg_h],
+        pivot: [x + leg_size / 2.0, y + leg_size / 2.0, leg_h],
+        part,
+        faces: faces_seq(leg_c),
+    };
+    ModelDef {
+        parts: vec![
+            body,
+            head,
+            mk_leg(fx, ly, BodyPart::ArmL), // ön-sol
+            mk_leg(fx, ry, BodyPart::ArmR), // ön-sağ
+            mk_leg(bx, ly, BodyPart::LegL), // arka-sol
+            mk_leg(bx, ry, BodyPart::LegR), // arka-sağ
+        ],
+    }
+}
+
+/// Tavuk: küçük gövde + kafa + 2 ince bacak (~0.65 boy).
+fn chicken_model() -> ModelDef {
+    let body = Cuboid {
+        offset: [-0.17, -0.14, 0.22],
+        size: [0.34, 0.28, 0.28],
+        pivot: [0.0, 0.0, 0.22],
+        part: BodyPart::Body,
+        faces: faces_seq(78),
+    };
+    let head = Cuboid {
+        offset: [0.08, -0.10, 0.48],
+        size: [0.20, 0.20, 0.26],
+        pivot: [0.12, 0.0, 0.5],
+        part: BodyPart::Head,
+        faces: faces_seq(84),
+    };
+    let leg_l = Cuboid {
+        offset: [-0.04, 0.03, 0.0],
+        size: [0.07, 0.07, 0.22],
+        pivot: [0.0, 0.065, 0.22],
+        part: BodyPart::LegL,
+        faces: faces_seq(90),
+    };
+    let leg_r = Cuboid {
+        offset: [-0.04, -0.10, 0.0],
+        size: [0.07, 0.07, 0.22],
+        pivot: [0.0, -0.065, 0.22],
+        part: BodyPart::LegR,
+        faces: faces_seq(90),
+    };
+    ModelDef { parts: vec![body, head, leg_l, leg_r] }
+}
+
+fn pig_model() -> ModelDef {
+    quadruped(
+        96, 102, 108,
+        [-0.42, -0.26, 0.28], [0.84, 0.52, 0.42],
+        [0.36, -0.16, 0.34], [0.30, 0.32, 0.30],
+        0.15, 0.28,
+    )
+}
+
+fn cow_model() -> ModelDef {
+    quadruped(
+        114, 120, 126,
+        [-0.45, -0.30, 0.45], [0.90, 0.60, 0.46],
+        [0.40, -0.17, 0.62], [0.32, 0.34, 0.34],
+        0.16, 0.45,
+    )
+}
+
+fn sheep_model() -> ModelDef {
+    quadruped(
+        132, 138, 144,
+        [-0.40, -0.28, 0.40], [0.80, 0.56, 0.48],
+        [0.34, -0.15, 0.60], [0.28, 0.30, 0.28],
+        0.13, 0.40,
+    )
+}
+
+pub static CHICKEN_MODEL: LazyLock<ModelDef> = LazyLock::new(chicken_model);
+pub static PIG_MODEL: LazyLock<ModelDef> = LazyLock::new(pig_model);
+pub static COW_MODEL: LazyLock<ModelDef> = LazyLock::new(cow_model);
+pub static SHEEP_MODEL: LazyLock<ModelDef> = LazyLock::new(sheep_model);

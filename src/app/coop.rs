@@ -145,6 +145,7 @@ impl VoxelEngineApp {
         self.player_state.oxygen = 20.0;
         self.player_state.body_temperature = 37.0;
         self.day_time = 0.25; // önceki dünyanın saati host dünyasına taşınmasın
+        self.day_count = 0;
         self.is_new_world = true; // güvenli zemin taraması yapılsın
         self.camera_pos = Some(self.find_spawn());
         self.prev_camera_pos = self.camera_pos;
@@ -487,17 +488,17 @@ impl VoxelEngineApp {
                         let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
                         for (id, kind, x, y, z, vx, vy, mp, anim) in entities {
                             seen.insert(id);
-                            let etype = match kind {
-                                0 => EntityType::Echo,
-                                1 => EntityType::AbyssalSnare,
-                                _ => EntityType::CursedTaint,
-                            };
+                            // Üst bit yavru bayrağı taşır (v0.2.3)
+                            let is_baby = kind & 0x80 != 0;
+                            let etype = crate::entities::kind_from_id(kind & 0x7F);
                             if let Some(e) = self.entities.iter_mut().find(|e| e.id == id) {
                                 e.tx = x; e.ty = y; e.tz = z; // hedef (render konumu lerp ile yaklaşır)
                                 e.vx = vx; e.vy = vy;          // animasyon hız/yön için
+                                e.is_baby = is_baby;
                             } else {
                                 let mut e = Entity::new(id, etype, x, y, z); // yeni → snap
                                 e.vx = vx; e.vy = vy; e.move_phase = mp; e.anim = anim;
+                                e.is_baby = is_baby;
                                 self.entities.push(e);
                             }
                         }
@@ -667,11 +668,9 @@ impl VoxelEngineApp {
                     .entities
                     .iter()
                     .map(|e| {
-                        let kind = match e.entity_type {
-                            EntityType::Echo => 0u8,
-                            EntityType::AbyssalSnare => 1u8,
-                            EntityType::CursedTaint => 2u8,
-                        };
+                        // Üst bit yavru bayrağı (v0.2.3): kind = tür | 0x80
+                        let kind = crate::entities::kind_id(e.entity_type)
+                            | if e.is_baby { 0x80 } else { 0 };
                         (e.id, kind, e.x, e.y, e.z, e.vx, e.vy, e.move_phase, e.anim)
                     })
                     .collect();

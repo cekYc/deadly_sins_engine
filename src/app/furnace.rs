@@ -67,6 +67,11 @@ pub fn smelt_recipe(id: u32) -> Option<(u32, f32, f32, f32)> {
         57 => Some((60, 1000.0, 1200.0, 25.0)),  // ham demir → işlenmiş demir
         12 => Some((20, 500.0, 800.0, 10.0)),    // çamur → kerpiç tuğla
         21 => Some((2, 650.0, 1000.0, 15.0)),    // kırık taş → taş (yeniden kaynaştırma)
+        // v0.2.3 — çiğ etler: kalas/kütük ateşi ideal; kömürle YANAR (kalite düşer)
+        129 => Some((130, 550.0, 800.0, 12.0)),  // tavuk
+        131 => Some((132, 600.0, 850.0, 14.0)),  // domuz
+        133 => Some((134, 600.0, 850.0, 14.0)),  // biftek
+        135 => Some((136, 600.0, 850.0, 13.0)),  // koyun
         _ => None,
     }
 }
@@ -138,8 +143,8 @@ impl VoxelEngineApp {
                         }
                         if st.cook >= need {
                             let q = (100.0 - (st.overheat / need) * 120.0).clamp(5.0, 100.0) as u32;
-                            // kalite yalnızca işlenmiş metallerde anlamlı
-                            let out_data = if matches!(out_id, 59 | 60) { q } else { 0 };
+                            // kalite: işlenmiş metaller + pişmiş yemekler (besleyicilik) taşır
+                            let out_data = if matches!(out_id, 59 | 60 | 130 | 132 | 134 | 136) { q } else { 0 };
                             let fits = match st.output {
                                 None => true,
                                 Some(o) => o.block_id == out_id && o.data == out_data && o.count < 128,

@@ -164,6 +164,7 @@ impl VoxelEngineApp {
             writeln!(file, "rot={},{}", self.yaw, self.pitch).unwrap();
             writeln!(file, "stats={},{},{},{}", self.player_state.health, self.player_state.hunger, self.player_state.oxygen, self.player_state.body_temperature).unwrap();
             writeln!(file, "time={}", self.day_time).unwrap();
+            writeln!(file, "day={}", self.day_count).unwrap();
             for (i, slot) in self.inventory.slots.iter().enumerate() {
                 if let Some(item) = slot {
                     writeln!(file, "inv_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
@@ -201,6 +202,17 @@ impl VoxelEngineApp {
             // Yere düşmüş eşyalar: drop=x,y,z,block_id,count,data
             for it in self.dropped_items.iter() {
                 writeln!(file, "drop={},{},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count, it.data).unwrap();
+            }
+            // Çiftlik hayvanları (v0.2.3): tür,x,y,z,can,yavru,yavru_süresi,kırkık
+            // (düşman varlıklar kaydedilmez — her oturumda yeniden doğarlar)
+            for e in self.entities.iter().filter(|e| crate::entities::is_passive(e.entity_type)) {
+                writeln!(
+                    file,
+                    "animal={},{},{},{},{},{},{},{}",
+                    crate::entities::kind_id(e.entity_type),
+                    e.x, e.y, e.z, e.health,
+                    e.is_baby as u8, e.baby_timer, e.sheared as u8
+                ).unwrap();
             }
             // Fırınlar: konum + 3 slot (id,cnt,data) + sıcaklık/tutuşma/yanma/pişme durumu
             for (&(x, y, z), st) in self.furnaces.iter() {
@@ -276,7 +288,7 @@ impl VoxelEngineApp {
         let main: [u32; 30] = [
             33, 34, 24, 25, 7, 40, 41, 10, 11, 12,
             13, 14, 15, 16, 17, 18, 19, 85, 86, 87,
-            88, 66, 68, 70, 89, 62, 65, 115, 116, 117,
+            88, 66, 68, 70, 89, 62, 65, 127, 123, 64,
         ];
         for (i, &id) in hotbar.iter().enumerate() {
             self.inventory.slots[i] = Some(ItemStack { block_id: id, count: 1, data: 0 });
@@ -299,9 +311,10 @@ impl VoxelEngineApp {
         self.player_state.hunger = 100.0;
         self.player_state.oxygen = 20.0;
         self.player_state.body_temperature = 37.0;
-        // Gün saati dünyaya aittir: kayıttan gelmezse öğlenden başla
-        // (önceki dünyanın saati bu dünyaya taşınmasın)
+        // Gün saati/sayısı dünyaya aittir: kayıttan gelmezse öğlen + 1. gün başla
+        // (önceki dünyanın saati/mevsimi bu dünyaya taşınmasın)
         self.day_time = 0.25;
+        self.day_count = 0;
         // Tüm envanteri ve sandıkları sıfırla (dünyalar arası karışmasın)
         self.inventory.slots = [None; 10];
         self.inventory.main = [None; 30];
@@ -335,6 +348,8 @@ impl VoxelEngineApp {
                     if let Ok(t) = rest.parse::<f32>() {
                         self.day_time = t.rem_euclid(1.0);
                     }
+                } else if let Some(rest) = line.strip_prefix("day=") {
+                    self.day_count = rest.parse().unwrap_or(0);
                 } else if let Some(rest) = line.strip_prefix("stats=") {
                     let parts: Vec<&str> = rest.split(',').collect();
                     if parts.len() == 4 {
@@ -410,6 +425,26 @@ impl VoxelEngineApp {
                                 k += stride;
                             }
                             self.chest_inventories.insert((cx, cy, cz), items);
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("animal=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() >= 8 {
+                        if let (Ok(k), Ok(x), Ok(y), Ok(z)) = (
+                            n[0].parse::<u8>(), n[1].parse::<f32>(),
+                            n[2].parse::<f32>(), n[3].parse::<f32>(),
+                        ) {
+                            let t = crate::entities::kind_from_id(k);
+                            if crate::entities::is_passive(t) {
+                                let id = self.next_entity_id;
+                                self.next_entity_id += 1;
+                                let mut e = crate::entities::Entity::new(id, t, x, y, z);
+                                e.health = n[4].parse().unwrap_or(8.0);
+                                e.is_baby = n[5].parse::<u8>().unwrap_or(0) == 1;
+                                e.baby_timer = n[6].parse().unwrap_or(0.0);
+                                e.sheared = n[7].parse::<u8>().unwrap_or(0) == 1;
+                                self.entities.push(e);
+                            }
                         }
                     }
                 } else if let Some(rest) = line.strip_prefix("furnace=") {

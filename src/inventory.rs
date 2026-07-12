@@ -583,6 +583,20 @@ impl Inventory {
         add_if_exact_types(65, 1, &[(60, 2)]);          // Makas
         add_if_exact_types(89, 1, &[(60, 6), (2, 2)]);  // Örs: 6 işlenmiş demir + 2 taş
 
+        // ==================== v0.2.3 TARİFLERİ ====================
+        // Kürekler: 1 malzeme + çubuk + halat
+        add_if_exact_types(121, 1, &[(49, 1), (45, 1), (46, 1)]); // Çakmak Taşı Kürek
+        add_if_exact_types(122, 1, &[(59, 1), (45, 1), (46, 1)]); // Bakır Kürek
+        add_if_exact_types(123, 1, &[(60, 1), (45, 1), (46, 1)]); // Demir Kürek
+        add_if_exact_types(124, 1, &[(61, 1), (45, 1), (46, 1)]); // Obsidyen Kürek
+        // Çapalar: 2 malzeme + çubuk + halat (kılıçla aynı malzeme — seçenek sunulur)
+        add_if_exact_types(125, 1, &[(49, 2), (45, 1), (46, 1)]); // Çakmak Taşı Çapa
+        add_if_exact_types(126, 1, &[(59, 2), (45, 1), (46, 1)]); // Bakır Çapa
+        add_if_exact_types(127, 1, &[(60, 2), (45, 1), (46, 1)]); // Demir Çapa
+        add_if_exact_types(128, 1, &[(61, 2), (45, 1), (46, 1)]); // Obsidyen Çapa
+        // Ekmek: 3 buğday
+        add_if_exact_types(99, 1, &[(95, 3)]);
+
         // Sandık (39) - Herhangi bir kombinasyonda 10 Kalas + 2 Çubuk
         let mut plank_count = 0;
         let mut planks_in_mat = std::collections::HashMap::new();
