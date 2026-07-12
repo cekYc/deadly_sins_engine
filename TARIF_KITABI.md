@@ -79,6 +79,15 @@ metalin **kalitesi** aletin başlangıç dayanıklılığını belirler!
 | Bakır Kova | 5 İşlenmiş Bakır | Su taşır (32 dökme dayanır) |
 | Demir Kova | 5 İşlenmiş Demir | Su taşır (128 dökme dayanır) |
 | **Örs** | 6 İşlenmiş Demir + 2 Taş | Alet/zırh onarımı |
+| **Dürbün** (v0.2.4) | 2 Cam + 1 İşlenmiş Bakır | Sağ tık basılı: uzağı yakınlaştırır |
+| **Harita** (v0.2.4) | 4 Meşe Kalas + 1 Deri | Elde tutunca keşfedilen bölgelerin kuşbakışı haritası |
+| Kızıl Kalas ×2 (v0.2.4) | 1 Kızıl Kütük | Kızıl orman ahşabı |
+
+> 🗺️ **Keşif (v0.2.4):** Dünyada terk edilmiş evler, kuleler ve tapınaklar;
+> yeraltında destekli maden tünelleri ve mağara şehirleri bulunur. İçlerindeki
+> **ganimet sandıkları** ilk açanı bölgeye göre ödüllendirir (madenlerde cevher,
+> tapınaklarda erzak — nadiren dürbün/harita çıkar). Volkan biyomunda lavdan
+> uzak dur: üstünde durmak yakar ve lav kırılamaz!
 
 ### Tarım Aletleri (v0.2.3)
 | Ürün | Malzemeler | İşe yarar |
@@ -252,7 +261,10 @@ Toplanan yaprak bir süre sonra (kış hariç) yeniden meyve verir.
 | 93 | Domates Ekini | 132-135 (4 evre) | 99 | Ekmek | 140 |
 | 107 | Deri | 142 | 108/109 | Su Dolu B./D. Kova | 143/144 |
 | 121-124 | Kürekler (ÇT/B/D/O) | 145-148 | 125-128 | Çapalar (ÇT/B/D/O) | 149-152 |
-| 129-136 | Çiğ/Pişmiş Etler | 153-160 | | | |
+| 129-136 | Çiğ/Pişmiş Etler | 153-160 | 137/138 | Bazalt / Lav | 161/162 |
+| 139 | Kızıl Kütük | 163 halka / 164 kabuk | 140/141 | Kızıl Yaprak / Kalas | 165/166 |
+| 142 | Mantar Sapı | 167 | 143/144 | Kırmızı/Kahve Şapka | 168/169 |
+| 145 | Dürbün | 170 | 146 | Harita | 171 |
 
 Eşya verisi (`ItemStack.data`): aletlerde/zırhta kalan dayanıklılık
 (0 = hiç aşınmamış), işlenmiş metallerde fırın kalitesi (0-100).

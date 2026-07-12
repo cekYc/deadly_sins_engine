@@ -261,6 +261,19 @@ impl VoxelEngineApp {
         let head_block = self.get_block_type(h_cx, h_cy, h_cz, hl_x, hl_y, hl_z);
         let head_in_water = head_block == 6 || (head_block >= 100 && head_block <= 106);
 
+        // LAV TEMASI (v0.2.4): lavın üstünde/dibinde durmak yakar
+        // (take_damage'in kendi 1 sn'lik bekleme süresi vardır)
+        {
+            let fx = cam_pos.x.floor() as i32;
+            let fy = cam_pos.y.floor() as i32;
+            let feet = (cam_pos.z - 1.75).floor() as i32;
+            if self.get_block_at(fx, fy, feet) == 138 || self.get_block_at(fx, fy, feet + 1) == 138 {
+                if self.game_mode != GameMode::Creative {
+                    self.player_state.take_damage(3.0);
+                }
+            }
+        }
+
         if head_in_water {
             self.player_state.oxygen -= delta_time * 2.0; // ~10 sn'de boğulur
             if self.player_state.oxygen <= 0.0 {

@@ -203,6 +203,10 @@ impl VoxelEngineApp {
             for it in self.dropped_items.iter() {
                 writeln!(file, "drop={},{},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count, it.data).unwrap();
             }
+            // Keşfedilmiş harita chunk'ları (v0.2.4): exp=cx,cy,renk
+            for (&(cx, cy), &color) in self.explored.iter() {
+                writeln!(file, "exp={},{},{}", cx, cy, color).unwrap();
+            }
             // Çiftlik hayvanları (v0.2.3): tür,x,y,z,can,yavru,yavru_süresi,kırkık
             // (düşman varlıklar kaydedilmez — her oturumda yeniden doğarlar)
             for e in self.entities.iter().filter(|e| crate::entities::is_passive(e.entity_type)) {
@@ -324,6 +328,8 @@ impl VoxelEngineApp {
         self.chest_inventories.clear();
         self.furnaces.clear();
         self.open_furnace_pos = None;
+        self.explored.clear();
+        self.explore_timer = 0.0;
 
         if let Ok(content) = std::fs::read_to_string(&file_path) {
             self.is_new_world = false;
@@ -425,6 +431,13 @@ impl VoxelEngineApp {
                                 k += stride;
                             }
                             self.chest_inventories.insert((cx, cy, cz), items);
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("exp=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() >= 3 {
+                        if let (Ok(cx), Ok(cy), Ok(c)) = (n[0].parse::<i32>(), n[1].parse::<i32>(), n[2].parse::<u8>()) {
+                            self.explored.insert((cx, cy), c);
                         }
                     }
                 } else if let Some(rest) = line.strip_prefix("animal=") {

@@ -246,6 +246,20 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[135] = item("Çiğ Koyun Eti", 159);
     b[136] = item("Pişmiş Koyun Eti", 160);
 
+    // ========================================================================
+    //  v0.2.4 — Keşif Çağı: yeni biyom blokları + keşif eşyaları
+    // ========================================================================
+    b[137] = uniform("Bazalt", 161, 2.0, false);            // volkanik koyu taş
+    b[138] = uniform("Lav", 162, 999999.0, false);          // kırılmaz; temas yakar, ışık saçar
+    b[139] = column("Kızıl Kütük", 163, 164, 1.0, false);   // kızıl orman ağacı
+    b[140] = uniform("Kızıl Yaprak", 165, 0.8, true);
+    b[141] = uniform("Kızıl Kalas", 166, 1.0, false);
+    b[142] = column("Mantar Sapı", 167, 167, 0.8, false);   // dev mantar gövdesi
+    b[143] = uniform("Kırmızı Mantar Şapkası", 168, 0.8, false);
+    b[144] = uniform("Kahverengi Mantar Şapkası", 169, 0.8, false);
+    b[145] = item("Dürbün", 170);                           // sağ tık basılı: yakınlaştırma
+    b[146] = item("Harita", 171);                           // elde tutunca kuşbakışı harita
+
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
     while wl <= 106 {
@@ -315,7 +329,7 @@ pub enum OrientKind {
 
 pub fn orient_kind(id: u32) -> OrientKind {
     match id {
-        4 | 33 | 34 | 35 => OrientKind::Axis,      // kütükler + saman balyası
+        4 | 33 | 34 | 35 | 139 => OrientKind::Axis, // kütükler + balya + kızıl kütük
         37 | 38 | 39 | 89 => OrientKind::Facing,   // fırın, kurutma askısı, sandık, örs
         115..=117 => OrientKind::SlabZ,            // yarım basamaklar
         118..=120 => OrientKind::SlabSide,         // dikey kalaslar
@@ -473,7 +487,7 @@ pub fn repair_material(id: u32) -> Option<u32> {
 /// Genel "blok koy" akışıyla dünyaya YERLEŞTİRİLEMEZ id'ler.
 /// (Kapı altları 66/68/70 özel yerleştirme akışıyla konur, burada yok.)
 pub fn is_pure_item(id: u32) -> bool {
-    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 95..=99 | 107..=109 | 113 | 114 | 121..=136)
+    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 95..=99 | 107..=109 | 113 | 114 | 121..=136 | 145 | 146)
 }
 
 /// Aletin/zırhın tam dayanıklılığı (0 = aşınmaz).
@@ -559,7 +573,8 @@ pub fn face_tex(id: u32, orient: u32, face_id: u8) -> u16 {
         }
         OrientKind::Facing => {
             if face_id < 2 { return d.faces[face_id as usize]; } // üst/alt değişmez
-            let front: u8 = match orient { 1 => 3, 2 => 4, 3 => 5, _ => 2 };
+            // bit 3 ganimet bayrağı olabilir (v0.2.4) — yalnızca yön bitlerine bak
+            let front: u8 = match orient & 3 { 1 => 3, 2 => 4, 3 => 5, _ => 2 };
             let back: u8 = match front { 2 => 3, 3 => 2, 4 => 5, _ => 4 };
             if face_id == front { d.faces[2] }      // ön doku
             else if face_id == back { d.faces[3] }  // arka doku
@@ -589,9 +604,9 @@ pub fn get_block_hardness(block_type: u32) -> f32 {
 /// kazma, obsidyen en az demir kazma ile hasat edilir.
 pub fn can_harvest_block(tool_id: u32, block_type: u32) -> bool {
     let need = match block_type {
-        2 | 13 | 16 | 17 => 1, // taş, kireçtaşı, kömür, bakır → herhangi bir kazma
-        18 => 2,               // demir cevheri → en az bakır kazma
-        19 => 3,               // obsidyen → en az demir kazma
+        2 | 13 | 16 | 17 | 137 => 1, // taş, kireçtaşı, kömür, bakır, bazalt → kazma
+        18 => 2,                     // demir cevheri → en az bakır kazma
+        19 => 3,                     // obsidyen → en az demir kazma
         _ => 0,
     };
     need == 0 || pickaxe_tier(tool_id) >= need
@@ -611,13 +626,13 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
 
     let base = if is_axe {
         match block_type {
-            4 | 33 | 34 | 35 => tier_speed,                              // kütükler + balya
-            110..=112 | 115..=120 | 23..=25 | 36 | 38 | 39 | 66..=71 => tier_speed, // ahşap türevleri
+            4 | 33 | 34 | 35 | 139 => tier_speed,                        // kütükler + balya
+            110..=112 | 115..=120 | 23..=25 | 36 | 38 | 39 | 66..=71 | 141..=144 => tier_speed, // ahşap + mantar
             _ => 1.0,
         }
     } else if is_pick {
         match block_type {
-            2 | 13 | 16..=22 | 89 => tier_speed, // taş, madenler, işlenmiş taşlar, örs
+            2 | 13 | 16..=22 | 89 | 137 => tier_speed, // taş, madenler, işlenmiş taşlar, örs, bazalt
             _ => 1.0,
         }
     } else if is_shovel(tool_id) {
@@ -628,7 +643,7 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     } else if tool_id == 65 {
         // Makas: yaprak/bitki kırpma aracı (bu görevi kılıçtan devraldı)
         match block_type {
-            7 | 40 | 41 => 6.0,
+            7 | 40 | 41 | 140 => 6.0,
             26..=32 => 4.0,
             _ => 1.0,
         }

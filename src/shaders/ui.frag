@@ -162,6 +162,20 @@ float get_tex_id(float block_id, int face) {
     if (b >= 121 && b <= 124) return float(145 + (b - 121)); // Kürekler
     if (b >= 125 && b <= 128) return float(149 + (b - 125)); // Çapalar
     if (b >= 129 && b <= 136) return float(153 + (b - 129)); // Çiğ/pişmiş etler
+    // --- v0.2.4: Keşif Çağı ---
+    if (b == 137) return 161.0;               // Bazalt
+    if (b == 138) return 162.0;               // Lav
+    if (b == 139) {                            // Kızıl Kütük
+        if (face == 0) return 163.0;
+        return 164.0;
+    }
+    if (b == 140) return 165.0;               // Kızıl Yaprak
+    if (b == 141) return 166.0;               // Kızıl Kalas
+    if (b == 142) return 167.0;               // Mantar Sapı
+    if (b == 143) return 168.0;               // Kırmızı Mantar Şapkası
+    if (b == 144) return 169.0;               // Kahverengi Mantar Şapkası
+    if (b == 145) return 170.0;               // Dürbün
+    if (b == 146) return 171.0;               // Harita
     if (b == 110) return 24.0;
     if (b == 111) return 25.0;
     if (b == 112) return 26.0;
@@ -181,7 +195,8 @@ bool is_flat(float block_id) {
     return (b >= 26 && b <= 32) || b == 42 || (b >= 43 && b <= 52) || b == 113 || b == 114 || (b >= 115 && b <= 120)
         || (b >= 55 && b <= 88) // v0.2.2 eşyaları, aletler, zırh, kapı ikonları
         || (b >= 91 && b <= 93) || (b >= 95 && b <= 99) || (b >= 107 && b <= 109)
-        || (b >= 121 && b <= 136); // v0.2.3 ekin/yiyecek/kova/kürek/çapa/etler
+        || (b >= 121 && b <= 136) // v0.2.3 ekin/yiyecek/kova/kürek/çapa/etler
+        || b == 145 || b == 146;  // v0.2.4 dürbün + harita
 }
 
 

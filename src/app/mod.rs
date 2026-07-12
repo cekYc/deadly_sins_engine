@@ -74,6 +74,14 @@ pub struct VoxelEngineApp {
     growth_timer: f32,
     /// Büyüme tick'i için basit xorshift rastgelelik durumu
     growth_rng: u32,
+    // Keşif Çağı (v0.2.4)
+    /// Sağ tık basılı mı? (dürbün yakınlaştırması için)
+    is_right_holding: bool,
+    /// Anlık görüş açısı (dürbünle 90 → 30'a yumuşak iner)
+    fov_current: f32,
+    /// Keşfedilmiş chunk sütunları → harita renk kodu
+    explored: HashMap<(i32, i32), u8>,
+    explore_timer: f32,
     sun_vertex_buffer: Option<vk::Buffer>,
     sun_vertex_buffer_memory: Option<vk::DeviceMemory>,
 
@@ -293,6 +301,10 @@ impl Default for VoxelEngineApp {
             day_count: 0,
             growth_timer: 0.0,
             growth_rng: 0x1234_5678,
+            is_right_holding: false,
+            fov_current: 90.0,
+            explored: HashMap::new(),
+            explore_timer: 0.0,
             sun_vertex_buffer: None,
             sun_vertex_buffer_memory: None,
 

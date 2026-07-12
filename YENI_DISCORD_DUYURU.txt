@@ -1,50 +1,56 @@
-@everyone ⚒️🔥 **Project M - Alpha v0.2.2 Yayında! — "Ustalık Çağı: Fırın, Zırh & Kapılar"** 🔥⚒️
+@everyone 🌾🗺️ **Project M - Alpha v0.2.3 Yayında! — "Tarım, Hayvancılık & Keşif Çağı"** 🗺️🌾
 
-Herkese selam! 🔥 Şimdiye kadarki en büyük **İÇERİK** güncellemesi geldi: **36 yeni eşya**, ısıyla gerçek metalürji yapan **çalışan fırın**, seni yaratıklara karşı ayakta tutacak **zırh sistemi** ve evine yakışacak **menteşeli kapılar**! Artık toplayıcı değil, USTA olacaksın. 💪
+Herkese selam! 🔥 İki devasa çağ TEK güncellemede: artık ormanda elma aramıyorsun — kendi yiyeceğini **ÜRETİYORSUN**! Tarlanı sür, hayvanlarını üret, karnını doyur... sonra dürbününü ve haritanı kap, **KEŞFE ÇIK**: yeni biyomlar, terk edilmiş yapılar ve ganimet sandıkları seni bekliyor! 💪
 
 👉 **Hemen İndir:** https://ceky-project-m.vercel.app/
-📖 **Tüm tarifler:** Oyun dosyalarındaki TARIF_KITABI.md'de!
+📖 **Tüm tarifler ve rehberler:** oyun dosyalarındaki TARIF_KITABI.md'de!
 
 ---
 
-🔥 **Fırın Artık Çalışıyor — Ama Kolay Değil!**
+🍂 **Mevsimler Geldi!**
 
-Bu bir "koy ve bekle" fırını değil; gerçek bir zanaat:
-
-🧨 **Önce Tutuştur:** Yakıt kendiliğinden yanmaz! Soğuk fırında tutuşma çok yavaştır — yeni **Çakmak** ile anında ateşle.
-
-🌡️ **Sıcaklığı Yönet:** Her yakıtın karakteri farklı: çubuk ılık, kalas orta, kütük sıcak, **kömür kızgın (1100°)**. İşlenen her şeyin **ideal sıcaklık bandı** var — göstergedeki yeşil bölgede tut!
-
-💎 **Kalite Senin Elinde:** Bandın üstüne çıkarsan metalin YANAR, kalitesi düşer. Kaliteli işlenmiş metal = **daha dayanıklı alet**. Bakırı kütük ateşinde pişir; demir için kömür şart. Kömürle bakır pişirmeye kalkanı fırın affetmez! 😈
-
-🪟 **Cam Üretimi:** Kum artık eritilip CAM oluyor — evine pencere zamanı!
+Dünya artık dönüyor: **İlkbahar, Yaz, Sonbahar, Kış** — her mevsim 7 gün. İlkbaharda ekinler fışkırır, **kışın büyüme tamamen durur**. Kış gelmeden ambarını doldur! ❄️
 
 ---
 
-🛡️ **Zırh & Savaş Devrimi**
+🌾 **Tarım: Kendi Ekmeğini Kazan**
 
-⚔️ **Kılıç Hiyerarşisi:** Çakmak Taşı → Bakır → Demir → **Obsidyen**. Hasar ve dayanıklılık kademeli artıyor. Çıplak elle yaratık öldürmek? Artık delilik. 💀
+⛏️ **Kürek & Çapa:** 4 kademe (çakmak taşı → obsidyen). Çapayla toprağı sür, tarlanı aç.
 
-🛡️ **Zırh Kuşan:** Kask, zırh, tozluk, kolluk — bakır takım hasarın %30'unu, **demir takım %50'sini** emer. Echo'nun sıçrayışı, Snare'in çekişi, yüksekten düşüş... hepsi artık zırhına çarpar!
+💧 **Su Fiziği:** Kovanla su taşı ve tarlanın yanına dök — 4 blok içinde su olan toprak **ISLANIR** ve ekinler tam hızda büyür. (Bakır kova idareten, demir kova uzun ömürlü!)
 
-🔧 **Aşınma & Onarım:** Aletler ve zırh kullandıkça aşınır (slot altındaki çubuğa göz at!). Dayanıklılığı bitense KIRILIR. Çözüm: **Örs**! Hasarlı aletinle örse sağ tıkla, malzeme karşılığı onar.
+🌱 **Buğday, Patates, Domates:** 4 evrede büyür. Tohumu uzun çimenden bul, hasadını al, bir kısmını yeniden ek. 3 buğday = **EKMEK** (+40 tokluk!).
 
-⛏️ **Kazma Kademeleri:** Demir cevheri için bakır kazma, obsidyen için demir kazma şart — ilerleme zinciri gerçek oldu.
+🍎 **Meyve Ağacı:** Meşe yapraklarına sağ tıkla — ağacı kırmadan elma topla; meyveler zamanla geri gelir (kış hariç).
 
-✂️ **Makas:** Yaprak kırpma görevi kılıçtan makasa geçti — kılıç artık sadece savaş için!
-
----
-
-🚪 **Kapılar Geldi!**
-
-🏠 **İki Bloklu Gerçek Kapılar:** Meşe, çam ve huş kapılar (6 kalas ile). Menteşesiyle dönerek açılır, açıkken içinden rahatça geçersin.
-
-🎯 **Akıllı Menteşe:** Kapı, tıkladığın noktaya göre sağdan ya da soldan menteşelenir. Yan yana iki kapı koy → menteşeler otomatik karşıt olur, **çift kanatlı kapı**! Malikane vakti. 👑
-
-💥 **Tek Parça Gibi:** Alt ya da üst, hangisini kırarsan kır ikisi birden düşer — yarım kapı garipliği yok.
+🍖 **Fırında Yemek:** Çiğ etleri fırında pişir — ama dikkat: eti kömür ateşinde yakarsan besleyiciliği düşer! En iyi biftek, ustanın bifteğidir (+50 tokluk).
 
 ---
 
-⚙️ **Ayrıca:** Cevherler artık item düşürüyor (kömür, ham bakır, ham demir, obsidyen parçası) • Kovalar hazır (sıvılar yakında!) • Işık/ısı yayılımındaki gizli bir bellek hatası düzeltildi • Eski dünyalarınız sorunsuz açılır.
+🐄 **Hayvancılık: Çiftliğin Kurulsun**
 
-Keyifli oyunlar! 🎮❤️ İlk obsidyen kılıcını döven, ekran görüntüsüyle övünsün — fırında bakırı yakmadan işleyebilen gerçek ustaları bekliyoruz! ⚒️
+Çayırlarda artık **Tavuk, Koyun, İnek ve Domuz** geziniyor!
+
+❤️ **Üret:** Doğru yemi ver (tavuğa tohum, domuza patates, inek/koyuna buğday) → aşık iki hayvandan **YAVRU** doğar! Yavrular zamanla büyür, yem verirsen hızlanır.
+
+✂️ **Kırk:** Koyuna makasla sağ tıkla → yün al, koyun yaşasın; yünü geri uzar.
+
+🥩 **Kaynak:** Et, deri ve yün — çiftlik hayvanların **kalıcıdır**, uzaklaşınca kaybolmaz.
+
+---
+
+🗺️ **Keşif Çağı: Dünya Seni Bekliyor**
+
+🌋 **3 Yeni Biyom:** Lav havuzlu, bazalt kabuklu **VOLKANLAR** (lava basma!), kan kırmızısı yapraklı **KIZIL ORMAN** ve blok blok dev mantarların yükseldiği **DEV MANTAR ORMANI**!
+
+🏚️ **Prosedürel Yapılar:** Dünyaya artık terk edilmiş **evler**, gökyüzüne uzanan **kuleler**, obsidyen köşeli **tapınaklar** doğal şekilde yerleşiyor. Yeraltında ise ahşap destekli **terk edilmiş madenler** ve ışık taşlarıyla aydınlanan **mağara şehirleri** var!
+
+🪙 **Ganimet Sandıkları:** Her yapının içinde ödül var — madenlerde cevher ve obsidyen, tapınaklarda erzak ve tohumlar... şanslıysan **Dürbün** ya da **Harita** bile!
+
+🔭 **Dürbün:** Sağ tık basılı tut, ufku yakınlaştır — bir sonraki hedefini uzaktan seç.
+
+🗺️ **Harita:** Gezdiğin her bölge biyom renkleriyle haritana işlenir; elinde tuttukça kuşbakışı keşif haritan açılır. Kaşifler, dünyanızı doldurun!
+
+---
+
+Keyifli oyunlar! 🎮❤️ İlk mağara şehrini bulan ekran görüntüsüyle övünsün — kışa hazırlıklı olun, tarlalar donuyor! 🌾🗺️

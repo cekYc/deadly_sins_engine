@@ -597,6 +597,11 @@ impl Inventory {
         // Ekmek: 3 buğday
         add_if_exact_types(99, 1, &[(95, 3)]);
 
+        // ==================== v0.2.4 TARİFLERİ ====================
+        add_if_exact_types(141, 2, &[(139, 1)]);            // Kızıl Kütük → 2 Kızıl Kalas
+        add_if_exact_types(145, 1, &[(8, 2), (59, 1)]);     // Dürbün: 2 Cam + İşlenmiş Bakır
+        add_if_exact_types(146, 1, &[(110, 4), (107, 1)]);  // Harita: 4 Kalas + Deri
+
         // Sandık (39) - Herhangi bir kombinasyonda 10 Kalas + 2 Çubuk
         let mut plank_count = 0;
         let mut planks_in_mat = std::collections::HashMap::new();

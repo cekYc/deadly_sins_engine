@@ -4,6 +4,49 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 
 ---
 
+## [v0.2.3] - 2026-07-12 — "Tarım, Hayvancılık & Keşif Çağı"
+
+Oyunun iki büyük çağı tek sürümde: artık kendi yiyeceğini **üretiyor** (tarım + hayvancılık) ve hayatta kalma evresini geçince dünyayı **keşfe çıkıyorsun** (yeni biyomlar, prosedürel yapılar, ganimet). Tüm tarifler ve rehberler `TARIF_KITABI.md` içinde.
+
+### Yeni Eklenen Özellikler (New Features)
+
+#### Mevsimler & Tarım
+* **Mevsim Döngüsü:** Dünyaya global mevsim durumu eklendi — her mevsim 7 gün sürer ve dünya kaydında saklanır. Büyüme hızını doğrudan etkiler: İlkbahar %130, Yaz %100, Sonbahar %60, **Kış %0 (büyüme tamamen durur)**.
+* **Kürek & Çapa (4'er kademe):** Çakmak taşı → bakır → demir → obsidyen. Kürek toprak sınıfını hızlı kazar; **çapa** çimen/toprağı **Sürülmüş Toprak**'a çevirir.
+* **Su Fiziği & Kovalar:** Bakır/Demir kova su kaynağını gerçekten taşır (al → dök); bakır kova 32, demir 128 dökümde eskir. Sürülmüş toprak, 4 blok içinde su varsa **ıslak** olur (üst dokusu koyulaşır) — ıslakta ekin tam hız, kuruda %35 büyür.
+* **Mahsuller:** Buğday, Patates ve Domates — 4 büyüme evresi, oyun-içi zamana bağlı rastgele büyüme tick'i (mevsim × ıslaklık). Uzun çimen buğday tohumu düşürür; 3 buğday = **Ekmek**.
+* **Meyve Ağacı:** Meşe yapraklarına sağ tık → kırmadan elma toplanır; toplanan yaprak kış dışında zamanla yeniden meyve verir.
+* **Genişletilmiş Açlık:** Elma-özel yeme sistemi tüm yiyeceklere açıldı — her yiyecek farklı tokluk verir (ekmek +40, pişmiş biftek +50...). Çiğ etler fırında ideal sıcaklıkta pişer; **pişirme kalitesi besleyiciliği belirler** (kömürde et yakarsan az doyurur).
+
+#### Hayvancılık
+* **4 Yeni Hayvan:** Tavuk, Domuz, İnek, Koyun — prosedürel 3D kutu modeller (dört ayaklılar çapraz yürüyüş animasyonlu), pasif gezinme/otlama, vurulunca panik kaçışı.
+* **Üreme (Breeding):** Türün istediği yemle (tohum/patates/buğday) sağ tık → üreme modu; yakın iki aşık hayvandan **yavru** doğar (yarı boy, ~3 dakikada büyür, yemle hızlanır).
+* **Kaynaklar:** Ölünce çiğ et düşürürler (+inek deri, +koyun yün). **Makasla koyun kırkma**: yün düşer, koyun yaşar, yünü geri uzar. Yün blok olarak yerleştirilebilir.
+* **Kalıcı Çiftlikler:** Çiftlik hayvanları uzaklıkla/zamanla silinmez, dünya kaydına yazılır; uzaktayken donar (boşluğa düşmez).
+
+#### Keşif: Yeni Biyomlar
+* **Volkan Biyomu:** Dik konik yükseltiler, bazalt kabuk ve yüzeyde **lav havuzları** — lav kırılamaz, kendi ışığını saçar ve üstünde durmak yakar.
+* **Kızıl Orman:** Kızıl kütüklü/kızıl yapraklı uzun ağaçlarla tuhaf atmosferli orman (kızıl kalas üretilebilir).
+* **Dev Mantar Ormanı:** Ağaç yerine sap + şapka bloklarından oluşan prosedürel dev mantarlar (kırmızı/kahverengi şapka).
+
+#### Keşif: Prosedürel Yapılar & Ganimet
+* **Yüzey Yapıları:** Terk edilmiş evler (yıkık duvarlı), mazgallı kuleler (tepesi ışık taşıyla parlar) ve obsidyen köşeli tapınaklar — araziye uyumlu yerleşir (dik yamaca kurulmaz), chunk sınırlarında dikişsiz üretilir.
+* **Yeraltı Yapıları:** Ahşap destekli terk edilmiş maden tünelleri ve ışık taşlı odalardan oluşan **mağara şehirleri**.
+* **Ganimet Sandıkları:** Yapıların içindeki sandıklar ilk açan oyuncuda bölgeye göre dolar: madenlerde cevher/kömür/obsidyen, tapınak ve evlerde erzak/tohum — nadiren **Dürbün** ve **Harita** çıkar.
+* **Dürbün:** Sağ tık basılı tutunca görüş açısı daralır, uzak yumuşakça yakınlaşır (2 Cam + 1 İşlenmiş Bakır).
+* **Harita:** Gezdiğin bölgeleri biyom renkleriyle kaydeder; elde tutunca 2D kuşbakışı keşif haritası açılır (kuzey yukarı, kırmızı nokta sensin). Keşif verisi dünya kaydında saklanır (4 Kalas + 1 Deri).
+
+### Düzeltilen Hatalar (Bug Fixes)
+* **Işık/Isı yayılımı** yüklü olmayan chunk'larda sonsuz büyüyüp belleği tüketebiliyordu (v0.2.2 döneminden kalan gizli hata) — yayılım yüklü chunk'larla sınırlandı.
+* Ekinler ve tüm çapraz-çizim bitkiler oyuncu/varlık çarpışmasında doğru şekilde geçilebilir sayılıyor.
+
+### Sistem İyileştirmeleri
+* **Durum bitleri altyapısı:** Sürülmüş toprağın ıslaklığı, ekin evreleri, yaprak meyvesi ve ganimet sandığı bayrağı blok verisinin yön bitlerinde saklanıyor — ek bellek yok, co-op senkronuyla uyumlu.
+* **Model atlası** 96×400'e genişletildi (4 hayvan skini; her hayvanın tüm bacakları tek dokuyu paylaşır — az çizim işi).
+* **Birim testleri:** Mevsim döngüsü, yaz/kış büyümesi, kova al-dök, çapa+ekim, üreme+yavru büyümesi, çiftlik kalıcılığı, yapı determinizmi, ganimet determinizmi ve harita rengi için 13 yeni test (toplam 33).
+
+---
+
 ## [v0.2.2] - 2026-07-10 — "Ustalık Çağı: Fırın, Zırh & Kapılar"
 
 Şimdiye kadarki en büyük **içerik** güncellemesi: 36 yeni eşya, ısıyla gerçek metalürji yapan kullanılabilir fırın, savaş döngüsünü kapatan zırh + dayanıklılık + onarım sistemi ve menteşeli iki bloklu kapılar. Tüm tarifler için yeni **Tarif Kitabı**na (`TARIF_KITABI.md`) bakın.

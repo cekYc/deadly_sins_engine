@@ -213,7 +213,7 @@ impl VoxelEngineApp {
     pub(crate) fn run_resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window_attributes = Window::default_attributes()
-                .with_title("Project M - Alpha v0.2.2")
+                .with_title("Project M - Alpha v0.2.3")
                 .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
             let window = event_loop
@@ -1369,7 +1369,7 @@ impl VoxelEngineApp {
                 uniform_buffers_memory.push(memory);
                 
                 // Text Engine için her kareye 4096 vertex'lik (yaklaşık 1000 karakter) yer ayırıyoruz.
-                let max_text_vertices = 4096;
+                let max_text_vertices = 16384; // v0.2.4: harita overlay'i çok quad çizer
                 let text_buffer_size = (std::mem::size_of::<TextVertex>() * max_text_vertices) as u64;
                 let (t_buffer, t_memory) = create_buffer(
                     &instance,

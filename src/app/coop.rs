@@ -138,6 +138,8 @@ impl VoxelEngineApp {
         self.chest_inventories.clear();
         self.furnaces.clear();
         self.open_furnace_pos = None;
+        self.explored.clear();
+        self.explore_timer = 0.0;
         // Joiner'ın önceki oturumdan kalan eşyalarını geri yükle (rejoin'de silinmesin)
         self.load_coop_player();
         self.player_state.health = 20.0;

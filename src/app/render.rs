@@ -529,11 +529,20 @@ impl VoxelEngineApp {
                     }
                 }
                 
+                if button == winit::event::MouseButton::Right {
+                    // Dürbün yakınlaştırması için sağ tık basılılığını izle (v0.2.4)
+                    self.is_right_holding = state.is_pressed();
+                }
+
                 if state.is_pressed() && button == winit::event::MouseButton::Right && self.game_state == GameState::Playing {
                     self.arm_swing = 1.0; // kol vuruş animasyonu (blok koyma/kullanma)
+                    // Dürbün elimizdeyse sağ tık YALNIZCA yakınlaştırır (v0.2.4)
+                    if self.inventory.get_selected_block_id() == 145 {
+                        // zoom, is_right_holding + fov_current ile render'da uygulanır
+                    }
                     // Önce bakılan hayvanla etkileşim dene (kırkma/besleme, v0.2.3);
                     // olduysa blok akışı çalışmaz
-                    if self.try_interact_entity() {
+                    else if self.try_interact_entity() {
                         // hayvanla etkileşildi
                     } else if let (Some(cam_pos), Some(cam_front)) = (self.camera_pos, self.camera_front) {
                         let mut map_x = cam_pos.x.floor() as i32;
@@ -730,7 +739,16 @@ impl VoxelEngineApp {
                                         if target_block == 39 && !self.keys_down.contains(&KeyCode::ShiftLeft) {
                                             let pos = (map_x, map_y, map_z);
                                             if !self.chest_inventories.contains_key(&pos) {
-                                                self.chest_inventories.insert(pos, vec![None; 24]);
+                                                // Ganimet bayraklı yapı sandığı (v0.2.4): ilk açılışta dolar
+                                                let orient = self.get_orient(map_x, map_y, map_z);
+                                                if orient & 8 != 0 {
+                                                    let loot = self.generate_loot(map_x, map_y, map_z);
+                                                    self.chest_inventories.insert(pos, loot);
+                                                    self.set_orient(map_x, map_y, map_z, orient & 3); // bayrağı düşür
+                                                    println!("🪙 Ganimet sandığı keşfedildi!");
+                                                } else {
+                                                    self.chest_inventories.insert(pos, vec![None; 24]);
+                                                }
                                             }
                                             self.open_chest_pos = Some(pos);
                                             self.inventory.is_open = true;
@@ -1762,10 +1780,10 @@ impl VoxelEngineApp {
                             target_block_type = (chunk_data[block_index as usize] & 0xFF) as u32;
                         }
                         
-                        // Lonsdaleit (53) kırılamaz — creative dahil hiçbir şekilde kırılmaz
-                        // Su (6, akan su 100-106) ve lonsdaleit (53) kırılamaz
+                        // Lonsdaleit (53) ve Lav (138) kırılamaz — creative dahil
+                        // Su (6, akan su 100-106) da kırılamaz
                         let is_water_target = target_block_type == 6 || (target_block_type >= 100 && target_block_type <= 106);
-                        if self.is_left_clicking && target_block_type != 0 && !is_water_target && target_block_type != 53 {
+                        if self.is_left_clicking && target_block_type != 0 && !is_water_target && target_block_type != 53 && target_block_type != 138 {
                             let tool_id = self.inventory.get_selected_block_id();
                             let current_hit_pos = (hit_x, hit_y, hit_z);
                             
@@ -1804,6 +1822,32 @@ impl VoxelEngineApp {
 
                     // === FIRIN SİMÜLASYONU (v0.2.2): sıcaklık/tutuşma/pişme ===
                     self.update_furnaces(delta_time);
+
+                    // === DÜRBÜN (v0.2.4): FOV yumuşak yakınlaştırma ===
+                    let fov_target = if self.inventory.get_selected_block_id() == 145 && self.is_right_holding {
+                        30.0
+                    } else {
+                        90.0
+                    };
+                    self.fov_current += (fov_target - self.fov_current) * (delta_time * 10.0).min(1.0);
+
+                    // === HARİTA KEŞFİ (v0.2.4): çevre chunk'ları renk koduyla işaretle ===
+                    self.explore_timer += delta_time;
+                    if self.explore_timer >= 0.5 {
+                        self.explore_timer = 0.0;
+                        if let Some(cp) = self.camera_pos {
+                            let pcx = (cp.x / 16.0).floor() as i32;
+                            let pcy = (cp.y / 16.0).floor() as i32;
+                            let seed = self.world_seed;
+                            for dy in -4..=4i32 {
+                                for dx in -4..=4i32 {
+                                    self.explored
+                                        .entry((pcx + dx, pcy + dy))
+                                        .or_insert_with(|| crate::world::terrain::map_color(seed, pcx + dx, pcy + dy));
+                                }
+                            }
+                        }
+                    }
 
                     // === GÜNDÜZ/GECE DÖNGÜSÜ ===
                     self.day_time += delta_time * (1.0 / 1800.0); // 30 Dakikada bir tam tur (1800 saniye)
@@ -1877,8 +1921,9 @@ impl VoxelEngineApp {
                             cam_up,
                         ),
                         proj: {
+                            // FOV dürbünle daralır (v0.2.4)
                             let mut p = cgmath::perspective(
-                                cgmath::Deg(90.0),
+                                cgmath::Deg(self.fov_current),
                                 current_extent.width as f32 / current_extent.height as f32,
                                 0.01,
                                 1000.0,
@@ -2042,9 +2087,48 @@ impl VoxelEngineApp {
                     let push_string = |verts: &mut Vec<TextVertex>, s: &str, mut x: f32, y: f32, size: f32, color: [f32; 4]| {
                         for c in s.chars() {
                             push_char(verts, c, x, y, size, color);
-                            x += size * 0.55; 
+                            x += size * 0.55;
                         }
                     };
+
+                    // === HARİTA OVERLAY (v0.2.4): harita elde tutulunca kuşbakışı görünüm ===
+                    // ('ÿ' = font atlasındaki solid beyaz hücre 255 → renkli kare piksel)
+                    if self.game_state == GameState::Playing
+                        && !self.inventory.is_open
+                        && self.inventory.get_selected_block_id() == 146
+                    {
+                        if let Some(cp) = self.camera_pos {
+                            let pcx = (cp.x / 16.0).floor() as i32;
+                            let pcy = (cp.y / 16.0).floor() as i32;
+                            let view = 12i32; // ±12 chunk → 25×25 hücre
+                            let cell = 6.0 * ui_scale;
+                            let mcx = current_extent.width as f32 / 2.0;
+                            let mcy = current_extent.height as f32 / 2.0 - 20.0 * ui_scale;
+                            let x0 = mcx - (view as f32 + 0.5) * cell;
+                            let y0 = mcy - (view as f32 + 0.5) * cell;
+                            for dy in -view..=view {
+                                for dx in -view..=view {
+                                    // Kuzey yukarı: ekran +y aşağı = dünya -y
+                                    let key = (pcx + dx, pcy - dy);
+                                    let color = match self.explored.get(&key) {
+                                        Some(0) => [0.15, 0.32, 0.85, 0.92], // su
+                                        Some(1) => [0.86, 0.78, 0.50, 0.92], // sahil
+                                        Some(2) => [0.35, 0.68, 0.30, 0.92], // çayır
+                                        Some(3) => [0.16, 0.45, 0.17, 0.92], // orman
+                                        Some(4) => [0.87, 0.71, 0.34, 0.92], // çöl
+                                        Some(5) => [0.80, 0.82, 0.85, 0.92], // dağ/kar
+                                        Some(6) => [0.45, 0.12, 0.08, 0.95], // volkan
+                                        Some(7) => [0.72, 0.15, 0.20, 0.92], // kızıl orman
+                                        Some(_) => [0.62, 0.42, 0.58, 0.92], // mantar
+                                        None => [0.05, 0.05, 0.08, 0.85],    // keşfedilmemiş
+                                    };
+                                    push_char(&mut text_vertices, 'ÿ', x0 + (dx + view) as f32 * cell, y0 + (dy + view) as f32 * cell, cell, color);
+                                }
+                            }
+                            // Oyuncu işareti (merkez, kırmızı)
+                            push_char(&mut text_vertices, 'ÿ', mcx - cell * 0.35, mcy - cell * 0.35, cell * 0.7, [1.0, 0.15, 0.1, 1.0]);
+                        }
+                    }
 
                     if self.game_state == GameState::Playing {
                         // === CO-OP HUD: isim etiketleri (avatar üstü) + sohbet ===
@@ -2220,7 +2304,7 @@ impl VoxelEngineApp {
                         let cy = current_extent.height as f32 / 2.0;
                         let size = 24.0 * ui_scale;
                         
-                        let title = "PROJECT M - Alpha v0.2.2";
+                        let title = "PROJECT M - Alpha v0.2.3";
                         let title_size = size * 1.15; // ekrana sığsın
                         let title_w = title.chars().count() as f32 * title_size * 0.55;
                         push_string(&mut text_vertices, title, cx - title_w / 2.0, cy - 100.0 * ui_scale, title_size, [1.0, 0.2, 0.2, 1.0]);
@@ -2366,7 +2450,8 @@ impl VoxelEngineApp {
                         }
                     }
 
-                    // Dinamik Text Buffer'a Kopyala
+                    // Dinamik Text Buffer'a Kopyala (kapasite kıskacı: 16384 vertex)
+                    text_vertices.truncate(16384);
                     let text_vertex_count = text_vertices.len();
                     if text_vertex_count > 0 {
                         let size = (text_vertex_count * std::mem::size_of::<TextVertex>()) as u64;

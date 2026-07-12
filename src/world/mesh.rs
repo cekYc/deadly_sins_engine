@@ -610,7 +610,7 @@ pub fn worker_build_chunk_mesh(
         {
             // Işığı som sandık hücresinden değil, üstündeki hava hücresinden örnekle (yoksa kapkara olur)
             let face_light = get_light_level(clx, cly, clz + 1);
-            worker_add_open_chest(&mut vertices, &mut indices, clx as f32, cly as f32, clz as f32, world_x, world_y, world_z, face_light, get_orient(clx, cly, clz));
+            worker_add_open_chest(&mut vertices, &mut indices, clx as f32, cly as f32, clz as f32, world_x, world_y, world_z, face_light, get_orient(clx, cly, clz) & 3);
         }
     }
 

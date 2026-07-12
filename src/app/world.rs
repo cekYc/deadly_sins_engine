@@ -837,7 +837,7 @@ impl VoxelEngineApp {
         // (Menteşe gövde tepesinde olmalı, yoksa kapak havada asılı kalır.)
         // Menteşe dönüşünden sonra sandığın yerleştirme yönü uygulanır (rot_xy) —
         // böylece kapak, oyuncuya dönük ön yüzün karşısından açılır.
-        let orient = self.get_orient(cx, cy, cz);
+        let orient = self.get_orient(cx, cy, cz) & 3; // bit 3 ganimet bayrağı olabilir
         let hinge_z = 0.69;
         let theta = t * 1.83; // ~105 derece
         let (sin, cos) = theta.sin_cos();
@@ -1074,6 +1074,59 @@ impl VoxelEngineApp {
             self.spawn_collapse_group(falling);
         }
     }
+    /// Ganimet sandığı içeriği (v0.2.4): konuma göre deterministik.
+    /// Derinlik havuzu seçer: yeraltı (maden/şehir) madenci ganimeti,
+    /// yüzey (ev/kule/tapınak) kaşif ganimeti taşır.
+    pub(crate) fn generate_loot(&self, x: i32, y: i32, z: i32) -> Vec<Option<crate::inventory::ItemStack>> {
+        use crate::inventory::ItemStack;
+        let mut h = crate::world::terrain::feature_hash(self.world_seed, x, y, z, 0x1007);
+        let mut next = || -> u32 {
+            h = h.wrapping_mul(0x9E37_79B1).wrapping_add(0x68E3);
+            h >> 7
+        };
+        let underground = z < 55;
+        // (id, min, max) — yeraltı: madenci ganimeti; yüzey: kaşif ganimeti
+        let pool: &[(u32, u32, u32)] = if underground {
+            &[
+                (55, 3, 8),  // kömür
+                (57, 1, 3),  // ham demir
+                (56, 2, 4),  // ham bakır
+                (58, 1, 2),  // obsidyen parçası
+                (21, 2, 5),  // kırık taş
+                (45, 2, 5),  // çubuk
+                (9, 1, 1),   // ışık taşı
+                (49, 1, 3),  // keskin çakmak taşı
+                (60, 1, 2),  // işlenmiş demir
+            ]
+        } else {
+            &[
+                (42, 1, 3),  // elma
+                (99, 1, 2),  // ekmek
+                (96, 2, 4),  // buğday tohumu
+                (97, 1, 3),  // patates
+                (98, 1, 3),  // domates
+                (43, 1, 3),  // çakmak taşı
+                (55, 1, 4),  // kömür
+                (59, 1, 2),  // işlenmiş bakır
+                (145, 1, 1), // dürbün (nadir)
+                (146, 1, 1), // harita (nadir)
+            ]
+        };
+        let mut items = vec![None; 24];
+        let n = 3 + (next() % 4) as usize; // 3-6 dolu slot
+        for _ in 0..n {
+            let (id, lo, hi) = pool[(next() as usize) % pool.len()];
+            // Dürbün/harita gerçekten nadir olsun
+            if (id == 145 || id == 146) && next() % 100 >= 30 {
+                continue;
+            }
+            let slot = (next() as usize) % 24;
+            let count = lo + next() % (hi - lo + 1);
+            items[slot] = Some(ItemStack { block_id: id, count, data: 0 });
+        }
+        items
+    }
+
     /// Yüklü chunk'larda (x, y) sütununu yukarıdan aşağı tarayıp üzerinde
     /// durulabilecek EN YÜKSEK bloğun üstüne denk gelen kamera yüksekliğini döndürür.
     /// Yaprak da zemin sayılır: doğma noktası bir ağaca denk gelirse oyuncu
@@ -1570,5 +1623,30 @@ mod tests {
         // Zırhsız: hasar aynen geçer
         let mut naked = VoxelEngineApp::default();
         assert_eq!(naked.absorb_damage_with_armor(10.0), 10.0);
+    }
+}
+
+#[cfg(test)]
+mod loot_tests {
+    use super::VoxelEngineApp;
+
+    /// Ganimet deterministik dolmalı; yeraltı/yüzey havuzları geçerli eşya vermeli.
+    #[test]
+    fn loot_deterministic_and_filled() {
+        let mut app = VoxelEngineApp::default();
+        app.world_seed = 777;
+        let a = app.generate_loot(10, 20, 30); // yeraltı (z<55)
+        let b = app.generate_loot(10, 20, 30);
+        let sig = |v: &Vec<Option<crate::inventory::ItemStack>>| -> Vec<(usize, u32, u32)> {
+            v.iter().enumerate().filter_map(|(i, s)| s.map(|it| (i, it.block_id, it.count))).collect()
+        };
+        assert_eq!(sig(&a), sig(&b), "aynı konum aynı ganimeti vermeli");
+        assert!(!sig(&a).is_empty(), "sandık boş kalmamalı");
+        for (_, id, count) in sig(&a) {
+            assert!(count >= 1 && crate::blocks::def(id).name != "Hava");
+        }
+        // Yüzey sandığı da dolu ve geçerli
+        let s = app.generate_loot(10, 20, 80);
+        assert!(!sig(&s).is_empty());
     }
 }
