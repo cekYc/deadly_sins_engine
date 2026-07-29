@@ -12,6 +12,50 @@ use crate::world::mesh::worker_add_face;
 use std::time::Instant;
 
 impl VoxelEngineApp {
+    /// Claims a generated chunk result only if it belongs to the newest job
+    /// for that coordinate. Late workers from an unloaded or previous world
+    /// are ignored instead of overwriting newer/persistent data.
+    pub(crate) fn claim_chunk_job(
+        &mut self,
+        coords: (i32, i32, i32),
+        token: u64,
+    ) -> bool {
+        if self.chunk_job_tokens.get(&coords).copied() != Some(token) {
+            return false;
+        }
+        self.chunk_job_tokens.remove(&coords);
+        self.generating_chunks.remove(&coords);
+        true
+    }
+
+    /// Bir chunk'ı disk/backing-store ömrüne yükseltir.
+    pub(crate) fn mark_chunk_persistent(&mut self, coords: (i32, i32, i32)) {
+        self.persistent_chunks.insert(coords);
+    }
+
+    /// Görüş alanından çıkan chunk'ı kaldırır; yalnızca kalıcı olanların verisini saklar.
+    pub(crate) fn unload_chunk_data(&mut self, coords: (i32, i32, i32)) {
+        self.deactivate_mechanical_chunk(coords);
+        let Some(data) = self.chunk_cache.remove(&coords) else {
+            return;
+        };
+        if self.persistent_chunks.contains(&coords) {
+            self.unloaded_chunk_cache.insert(coords, data);
+        } else {
+            self.unloaded_chunk_cache.remove(&coords);
+        }
+    }
+
+    /// Daha önce unload edilmiş kalıcı bir chunk'ı aktif cache'e geri taşır.
+    pub(crate) fn restore_unloaded_chunk(&mut self, coords: (i32, i32, i32)) -> bool {
+        let Some(data) = self.unloaded_chunk_cache.remove(&coords) else {
+            return false;
+        };
+        self.chunk_cache.insert(coords, data);
+        self.activate_mechanical_chunk(coords);
+        true
+    }
+
     pub(crate) fn initialize_sunlight(&mut self) {
         println!("🌞 Güneş ışıkları başlatılıyor...");
         let mut columns = std::collections::HashSet::new();
@@ -291,9 +335,18 @@ impl VoxelEngineApp {
             }
         }
 
+        let mechanical_changed = crate::blocks::is_mechanical_block(block_type);
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
+            self.mark_chunk_persistent((chunk_x, chunk_y, chunk_z));
+        }
+        if mechanical_changed {
+            self.sync_mechanical_node_at(map_x, map_y, map_z);
+        } else {
+            self.mark_mechanical_sources_near(crate::automation::mechanical::BlockPos::new(
+                map_x, map_y, map_z,
+            ));
         }
 
         // Kapının diğer yarısı da eş zamanlı yok olur (v0.2.2)
@@ -563,9 +616,20 @@ impl VoxelEngineApp {
         let local_y = world_y.rem_euclid(16);
         let local_z = world_z.rem_euclid(16);
 
+        let mut mechanical_changed = false;
         if let Some(data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            mechanical_changed =
+                crate::blocks::is_mechanical_block(data[block_index as usize] & 0xFF);
             data[block_index as usize] = (data[block_index as usize] & 0x0FFF_FFFF) | ((orient & 0xF) << 28);
+            self.mark_chunk_persistent((chunk_x, chunk_y, chunk_z));
+        }
+        if mechanical_changed {
+            self.sync_mechanical_node_at(world_x, world_y, world_z);
+        } else {
+            self.mark_mechanical_sources_near(crate::automation::mechanical::BlockPos::new(
+                world_x, world_y, world_z,
+            ));
         }
     }
 
@@ -630,8 +694,16 @@ impl VoxelEngineApp {
             let local_z = z.rem_euclid(16);
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
+            self.mark_chunk_persistent((chunk_x, chunk_y, chunk_z));
             self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
             self.mesh_dirty = true;
+        }
+        if crate::blocks::is_mechanical_block(block_id) {
+            self.sync_mechanical_node_at(x, y, z);
+        } else {
+            self.mark_mechanical_sources_near(crate::automation::mechanical::BlockPos::new(
+                x, y, z,
+            ));
         }
 
         self.light_sources.remove(&(x, y, z));
@@ -674,7 +746,15 @@ impl VoxelEngineApp {
                 let local_z = z.rem_euclid(16);
                 let block_index = (local_z * 256) + (local_y * 16) + local_x;
                 chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | 0;
+                self.mark_chunk_persistent((chunk_x, chunk_y, chunk_z));
                 self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
+            }
+            if crate::blocks::is_mechanical_block(b_id) {
+                self.sync_mechanical_node_at(x, y, z);
+            } else {
+                self.mark_mechanical_sources_near(crate::automation::mechanical::BlockPos::new(
+                    x, y, z,
+                ));
             }
             
             self.light_sources.remove(&(x, y, z));
@@ -1186,11 +1266,16 @@ impl VoxelEngineApp {
         let local_y = world_y.rem_euclid(16);
         let local_z = world_z.rem_euclid(16);
 
+        let mut mechanical_changed = false;
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            let old_block_id = chunk_data[block_index as usize] & 0xFF;
+            mechanical_changed = crate::blocks::is_mechanical_block(old_block_id)
+                || crate::blocks::is_mechanical_block(block_id);
             
             // Mevcut veriyi temizle (sadece ID kısmını 0-255) ve yeni ID'yi ekle
             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | (block_id as u32 & 0xFF);
+            self.mark_chunk_persistent((chunk_x, chunk_y, chunk_z));
             
             // Mesh'in yeniden örülmesi için işarete al
             self.invalidate_mesh_cache_for_block(
@@ -1198,6 +1283,13 @@ impl VoxelEngineApp {
                 local_x, local_y, local_z
             );
             self.mesh_dirty = true;
+        }
+        if mechanical_changed {
+            self.sync_mechanical_node_at(world_x, world_y, world_z);
+        } else {
+            self.mark_mechanical_sources_near(crate::automation::mechanical::BlockPos::new(
+                world_x, world_y, world_z,
+            ));
         }
     }
 
@@ -1451,10 +1543,15 @@ impl VoxelEngineApp {
         let local_y = y.rem_euclid(16);
         let local_z = z.rem_euclid(16);
 
+        let mut mechanical_changed = false;
         if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
             let block_index = (local_z * 256) + (local_y * 16) + local_x;
+            let old_block_type = chunk_data[block_index as usize] & 0xFF;
+            mechanical_changed = crate::blocks::is_mechanical_block(old_block_type)
+                || crate::blocks::is_mechanical_block(block_type);
             
             chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | (block_type as u32 & 0xFF);
+            self.mark_chunk_persistent((chunk_x, chunk_y, chunk_z));
 
             if block_type == 9 {
                 self.light_sources.insert((x, y, z));
@@ -1468,6 +1565,13 @@ impl VoxelEngineApp {
             self.mesh_dirty = true;
             self.queue_surrounding_blocks(x, y, z);
             self.queue_block_update(x, y, z); // Kendimizi de tekrar kuyruğa alalım
+        }
+        if mechanical_changed {
+            self.sync_mechanical_node_at(x, y, z);
+        } else {
+            self.mark_mechanical_sources_near(crate::automation::mechanical::BlockPos::new(
+                x, y, z,
+            ));
         }
     }
 
@@ -1587,6 +1691,49 @@ impl VoxelEngineApp {
 #[cfg(test)]
 mod tests {
     use super::VoxelEngineApp;
+
+    #[test]
+    fn modified_chunk_survives_unload_and_restore() {
+        let mut app = VoxelEngineApp::default();
+        let clean_coords = (3, -1, 3);
+        app.chunk_cache.insert(clean_coords, [0u32; 4096]);
+        app.unload_chunk_data(clean_coords);
+        assert!(!app.unloaded_chunk_cache.contains_key(&clean_coords));
+
+        let coords = (2, -1, 3);
+        app.chunk_cache.insert(coords, [0u32; 4096]);
+
+        app.set_block_at(33, -15, 50, 37);
+        assert!(app.persistent_chunks.contains(&coords));
+
+        app.unload_chunk_data(coords);
+        assert!(!app.chunk_cache.contains_key(&coords));
+        assert_eq!(
+            app.unloaded_chunk_cache.get(&coords).unwrap()[(2 * 256) + (1 * 16) + 1] & 0xFF,
+            37
+        );
+
+        assert!(app.restore_unloaded_chunk(coords));
+        assert!(!app.unloaded_chunk_cache.contains_key(&coords));
+        assert_eq!(app.get_block_at(33, -15, 50), 37);
+    }
+
+    #[test]
+    fn stale_chunk_worker_token_cannot_claim_newer_job() {
+        let mut app = VoxelEngineApp::default();
+        let coords = (4, 5, 6);
+        app.generating_chunks.insert(coords);
+        app.chunk_job_tokens.insert(coords, 9);
+
+        assert!(!app.claim_chunk_job(coords, 8));
+        assert!(app.generating_chunks.contains(&coords));
+        assert_eq!(app.chunk_job_tokens.get(&coords), Some(&9));
+
+        assert!(app.claim_chunk_job(coords, 9));
+        assert!(!app.generating_chunks.contains(&coords));
+        assert!(!app.chunk_job_tokens.contains_key(&coords));
+        assert!(!app.claim_chunk_job(coords, 9));
+    }
 
     /// Doğma sütununda ağaç varsa oyuncu KANOPİNİN İÇİNE değil, en üstteki
     /// yaprağın ÜSTÜNE inmeli; bitkiler zemin sayılmamalı; yüklü olmayan

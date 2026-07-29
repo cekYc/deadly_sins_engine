@@ -10,6 +10,7 @@ pub mod blocks;
 pub mod entities;
 pub mod models;
 pub mod net;
+pub mod automation;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

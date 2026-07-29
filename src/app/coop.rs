@@ -5,8 +5,8 @@
 // ============================================================================
 use super::VoxelEngineApp;
 use crate::net::{Net, NetMessage};
-use crate::game_state::GameState;
-use crate::entities::{Entity, EntityType};
+use crate::game_state::{GameMode, GameState};
+use crate::entities::Entity;
 
 /// Bir chunk'ın 4096 bloğunu RLE çiftlerine (tekrar_sayısı, blok_id) kodlar.
 /// Katmanlı/tekdüze voxel verisinde aktarımı çok küçültür.
@@ -117,6 +117,28 @@ impl VoxelEngineApp {
         self.world_seed = seed;
         self.world_name = String::new(); // host'un dünyası — yerel kayıt yok
         self.chunk_cache.clear();
+        self.unloaded_chunk_cache.clear();
+        self.persistent_chunks.clear();
+        self.mechanical_graph = crate::automation::mechanical::MechanicalGraph::new();
+        self.pipe_graph = crate::automation::pipe::PipeGraph::new();
+        self.electrical_graph = crate::automation::electrical::ElectricalGraph::new();
+        self.mechanical_phases.clear();
+        self.mechanical_source_chunks.clear();
+        self.wind_blade_chunks.clear();
+        self.mechanical_source_states.clear();
+        self.mechanical_source_timer = 0.0;
+        self.mechanical_machines.clear();
+        self.pump_states.clear();
+        self.powered_lamps.clear();
+        self.light_sources.clear();
+        self.automation_net_cache.clear();
+        self.remote_automation.clear();
+        self.automation_net_sequence = 0;
+        self.last_automation_sequence = 0;
+        self.automation_full_sync_pending = false;
+        self.open_machine_pos = None;
+        self.generating_chunks.clear();
+        self.chunk_job_tokens.clear();
         self.mesh_cache.clear();
         self.dropped_items.clear();
         self.collapses.clear();
@@ -165,7 +187,17 @@ impl VoxelEngineApp {
     /// aksiyonunda çağrılır — lighting/su/worldgen değil — yoksa döngü/sel olur.)
     pub(crate) fn player_block_edit(&self, x: i32, y: i32, z: i32, block: u32) {
         if let Some(net) = &self.net {
-            net.send_all(&NetMessage::BlockChange { x, y, z, block });
+            if net.is_host {
+                net.send_all(&NetMessage::BlockChange { x, y, z, block });
+            } else {
+                net.send_all(&NetMessage::BlockEditRequest {
+                    player_id: self.my_net_id,
+                    x,
+                    y,
+                    z,
+                    block,
+                });
+            }
         }
     }
 
@@ -183,6 +215,11 @@ impl VoxelEngineApp {
         self.net = None;
         self.remote_players.clear();
         self.coop_send_queue.clear();
+        self.automation_net_cache.clear();
+        self.remote_automation.clear();
+        self.automation_full_sync_pending = false;
+        self.automation_net_sequence = 0;
+        self.last_automation_sequence = 0;
         self.pending_join = None;
         self.coop_lan_ip = None;
         self.player_names.clear();
@@ -305,6 +342,65 @@ impl VoxelEngineApp {
 
     /// Ağdan gelen bir blok değişikliğini uygular — yerel kır/koy gibi ışık ve destek
     /// (collapse/düşen blok) hesabını da yapar. Ganimet DÜŞÜRMEZ (onu aksiyonu yapan aldı).
+    fn apply_remote_block_request(
+        &mut self,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        requested: u32,
+    ) {
+        let in_range = self.remote_players.get(&player_id).is_some_and(|player| {
+            let dx = player.x - (x as f32 + 0.5);
+            let dy = player.y - (y as f32 + 0.5);
+            let dz = player.z - (z as f32 + 0.5);
+            dx * dx + dy * dy + dz * dz <= 64.0
+        });
+        let current_id = self.get_block_at(x, y, z);
+        let current_orient = self.get_orient(x, y, z);
+        let requested_id = requested & 0xFF;
+        let requested_orient = (requested >> 28) & 0xF;
+        let replaceable = current_id == 0
+            || current_id == 6
+            || (100..=106).contains(&current_id);
+        let placeable = requested_id > 0 && !crate::blocks::is_pure_item(requested_id);
+        let state_transition = requested_id == current_id
+            && current_id != crate::blocks::ELECTRIC_LAMP_ID;
+        let farming_transition =
+            matches!((current_id, requested_id), (1, 90) | (3, 90));
+        let break_allowed = requested_id == 0
+            && current_id != 0
+            && (self.game_mode == GameMode::Creative || !matches!(current_id, 53 | 138));
+        let valid = in_range
+            && (break_allowed
+                || (replaceable && placeable)
+                || state_transition
+                || farming_transition);
+
+        let authoritative = if valid {
+            // Lamp power is derived by the host; client intents may place the
+            // lamp but may never author its energized state bit.
+            let orient = if requested_id == crate::blocks::ELECTRIC_LAMP_ID {
+                0
+            } else {
+                requested_orient
+            };
+            let block = requested_id | (orient << 28);
+            self.apply_remote_block(x, y, z, block);
+            block
+        } else {
+            current_id | (current_orient << 28)
+        };
+        if let Some(net) = &self.net {
+            net.send_all(&NetMessage::BlockChange {
+                x,
+                y,
+                z,
+                block: authoritative,
+            });
+        }
+    }
+
     pub(crate) fn apply_remote_block(&mut self, x: i32, y: i32, z: i32, block: u32) {
         // Blok id'sinin üst 4 biti yerleştirme yönünü taşır (bit 28-31)
         let id = block & 0xFF;
@@ -327,6 +423,12 @@ impl VoxelEngineApp {
                 if s > 0 { self.propagate_sunlight(x + dx, y + dy, z + dz, s); }
             }
             self.remove_support(x, y, z);
+        } else if block == crate::blocks::ELECTRIC_LAMP_ID {
+            self.apply_remote_lamp_state(
+                crate::automation::mechanical::BlockPos::new(x, y, z),
+                orient & 1 == 1,
+            );
+            self.evaluate_and_propagate_support(x, y, z);
         } else if block == 9 {
             // Işık taşı kondu
             self.light_sources.insert((x, y, z));
@@ -464,12 +566,21 @@ impl VoxelEngineApp {
                     }
                 }
                 NetMessage::BlockChange { x, y, z, block } => {
-                    // Host-yetkili: uygula (ışık+collapse dahil) + (host ise) diğerlerine yay
-                    self.apply_remote_block(x, y, z, block);
+                    // Only clients consume authoritative changes. Client-originated
+                    // edits use BlockEditRequest and are validated below.
+                    if !is_host {
+                        self.apply_remote_block(x, y, z, block);
+                    }
+                }
+                NetMessage::BlockEditRequest {
+                    player_id,
+                    x,
+                    y,
+                    z,
+                    block,
+                } => {
                     if is_host {
-                        if let Some(net) = &self.net {
-                            net.send_all(&NetMessage::BlockChange { x, y, z, block });
-                        }
+                        self.apply_remote_block_request(player_id, x, y, z, block);
                     }
                 }
                 NetMessage::RequestWorld => {
@@ -478,6 +589,7 @@ impl VoxelEngineApp {
                     // kuyruğa al; update_net her kare küçük bir batch yollar.
                     if is_host {
                         self.coop_send_queue = self.chunk_cache.keys().copied().collect();
+                        self.automation_full_sync_pending = true;
                         println!("📦 Dünya gönderimi kuyruğa alındı ({} chunk).", self.coop_send_queue.len());
                     }
                 }
@@ -569,7 +681,9 @@ impl VoxelEngineApp {
                 }
                 NetMessage::GiveItem { target_id, block_id, count, data } => {
                     // Uzak oyuncu yere düşen eşyayı topladı → hedefse envantere ekle
-                    if target_id == self.my_net_id {
+                    // Bu paket yalnızca hosttan istemciye gider; host istemciden
+                    // gelen sahte bir GiveItem ile kendi envanterini değiştirmez.
+                    if !is_host && target_id == self.my_net_id {
                         self.inventory.add_item_data(block_id, count, data);
                     }
                 }
@@ -585,6 +699,30 @@ impl VoxelEngineApp {
                         }
                     }
                 }
+                NetMessage::AutomationStates {
+                    sequence,
+                    full,
+                    states,
+                } => {
+                    if !is_host {
+                        self.apply_automation_states(sequence, full, states);
+                    }
+                }
+                NetMessage::MachineInventoryRequest {
+                    player_id,
+                    x,
+                    y,
+                    z,
+                    action,
+                } => {
+                    if is_host {
+                        self.apply_machine_inventory_request(
+                            player_id,
+                            crate::automation::mechanical::BlockPos::new(x, y, z),
+                            action,
+                        );
+                    }
+                }
                 NetMessage::WorldChunks { chunks } => {
                     println!("📥 Host'un dünyası alınıyor ({} chunk)...", chunks.len());
                     for (cx, cy, cz, pairs) in chunks {
@@ -593,7 +731,9 @@ impl VoxelEngineApp {
                         // Sadece farklı chunk'ları güncelle → mevcut oyuncularda gereksiz remesh olmaz
                         let changed = self.chunk_cache.get(&coords).map_or(true, |e| *e != arr);
                         if changed {
+                            self.deactivate_mechanical_chunk(coords);
                             self.chunk_cache.insert(coords, arr);
+                            self.activate_mechanical_chunk(coords);
                             self.dirty_meshes.insert(coords);
                             self.mesh_dirty = true;
                         }
@@ -644,6 +784,7 @@ impl VoxelEngineApp {
                 }
             }
         }
+        self.update_automation_network(dt);
 
         // 3) Kendi konumunu yayınla (~20/sn)
         self.net_send_timer -= dt;

@@ -2,20 +2,48 @@
 //  Kayıt/yükleme (dünya, oyuncu, metadata) + spawn — app/mod.rs'ten ayrıldı.
 // ============================================================================
 use super::VoxelEngineApp;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use crate::inventory::ItemStack;
 use crate::physics::DroppedItem;
 use crate::game_state::{GameMode, WorldMetadata};
 
+fn commit_temp_file(
+    path: &std::path::Path,
+    temp_path: &std::path::Path,
+) -> std::io::Result<()> {
+    let backup_path = std::path::PathBuf::from(format!("{}.bak", path.display()));
+    if path.exists() {
+        let _ = std::fs::remove_file(&backup_path);
+        std::fs::rename(path, &backup_path)?;
+    }
+    if let Err(error) = std::fs::rename(&temp_path, path) {
+        if backup_path.exists() {
+            let _ = std::fs::rename(&backup_path, path);
+        }
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(backup_path);
+    Ok(())
+}
+
 impl VoxelEngineApp {
     pub(crate) fn save_world(&self) {
         if self.world_name.is_empty() { return; }
         std::fs::create_dir_all("worlds").unwrap_or(());
         let file_path = format!("worlds/{}.bin", self.world_name);
+        let temp_path = format!("{file_path}.tmp");
         println!("💾 Dünya diske kaydediliyor: {}", file_path);
-        if let Ok(mut file) = File::create(&file_path) {
+        if let Ok(mut file) = File::create(&temp_path) {
+            let mut written =
+                HashSet::with_capacity(self.chunk_cache.len() + self.unloaded_chunk_cache.len());
             for (&(cx, cy, cz), data) in &self.chunk_cache {
+                if !self.persistent_chunks.contains(&(cx, cy, cz)) {
+                    continue;
+                }
+                written.insert((cx, cy, cz));
                 // cz eklendi
                 // Koordinatları 4'er bayta çevir (Little Endian)
                 file.write_all(&cx.to_le_bytes()).unwrap();
@@ -28,10 +56,35 @@ impl VoxelEngineApp {
                 };
                 file.write_all(data_bytes).unwrap();
             }
+            for (&(cx, cy, cz), data) in &self.unloaded_chunk_cache {
+                // Normal akışta iki cache ayrık olsa da, geç yüklenen bir worker
+                // sonucu aynı koordinatı eklerse aktif veri tek ve yetkili kopyadır.
+                if !written.insert((cx, cy, cz)) {
+                    continue;
+                }
+                file.write_all(&cx.to_le_bytes()).unwrap();
+                file.write_all(&cy.to_le_bytes()).unwrap();
+                file.write_all(&cz.to_le_bytes()).unwrap();
+                let data_bytes: &[u8] = unsafe {
+                    std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4)
+                };
+                file.write_all(data_bytes).unwrap();
+            }
             println!(
-                "✅ Dünya başarıyla kaydedildi! (Aktif Chunk: {})",
-                self.chunk_cache.len()
+                "✅ Dünya başarıyla kaydedildi! (Kaydedilen Chunk: {})",
+                written.len()
             );
+            let commit_result = file.flush().and_then(|_| file.sync_all());
+            drop(file);
+            let commit_result = commit_result.and_then(|_| {
+                commit_temp_file(
+                    std::path::Path::new(&file_path),
+                    std::path::Path::new(&temp_path),
+                )
+            });
+            if let Err(error) = commit_result {
+                eprintln!("Dünya kaydedilemedi; önceki kayıt korundu: {error}");
+            }
         } else {
             println!("❌ Dosya oluşturulamadı!");
         }
@@ -42,6 +95,28 @@ impl VoxelEngineApp {
     pub(crate) fn load_world(&mut self) {
         if self.world_name.is_empty() { return; }
         self.chunk_cache.clear();
+        self.unloaded_chunk_cache.clear();
+        self.persistent_chunks.clear();
+        self.mechanical_graph = crate::automation::mechanical::MechanicalGraph::new();
+        self.pipe_graph = crate::automation::pipe::PipeGraph::new();
+        self.electrical_graph = crate::automation::electrical::ElectricalGraph::new();
+        self.mechanical_phases.clear();
+        self.mechanical_source_chunks.clear();
+        self.wind_blade_chunks.clear();
+        self.mechanical_source_states.clear();
+        self.mechanical_source_timer = 0.0;
+        self.mechanical_machines.clear();
+        self.pump_states.clear();
+        self.powered_lamps.clear();
+        self.light_sources.clear();
+        self.automation_net_cache.clear();
+        self.remote_automation.clear();
+        self.automation_net_sequence = 0;
+        self.last_automation_sequence = 0;
+        self.automation_full_sync_pending = false;
+        self.open_machine_pos = None;
+        self.generating_chunks.clear();
+        self.chunk_job_tokens.clear();
         self.mesh_cache.clear();
         self.dropped_items.clear();
         self.collapses.clear();
@@ -57,7 +132,13 @@ impl VoxelEngineApp {
         self.is_noclip = false;
         
         let file_path = format!("worlds/{}.bin", self.world_name);
-        if let Ok(mut file) = File::open(&file_path) {
+        let backup_path = format!("{file_path}.bak");
+        let load_path = if std::path::Path::new(&file_path).exists() {
+            &file_path
+        } else {
+            &backup_path
+        };
+        if let Ok(mut file) = File::open(load_path) {
             println!("📂 Kayıtlı dünya bulundu, yüklendi: {}", file_path);
             let mut buffer = Vec::new();
             file.read_to_end(&mut buffer).unwrap();
@@ -104,7 +185,11 @@ impl VoxelEngineApp {
                     let idx = (lz * 256) + (ly * 16) + lx;
                     println!("DEBUG: Chunk(-8, 4, 1) loaded. Block({}, {}, {}) heat = {}", lx, ly, lz, (data[idx as usize] >> 16) & 0xFF);
                 }
-                self.chunk_cache.insert((cx, cy, cz), data);
+                let coords = (cx, cy, cz);
+                self.chunk_cache.insert(coords, data);
+                // Eski .bin biçiminden gelen her chunk unload sırasında korunmalıdır.
+                self.persistent_chunks.insert(coords);
+                self.activate_mechanical_chunk(coords);
                 offset += chunk_size;
             }
             println!("✅ {} Chunk başarıyla belleğe yüklendi!", self.chunk_cache.len());
@@ -157,8 +242,10 @@ impl VoxelEngineApp {
 
     pub(crate) fn save_player_data(&self) {
         if self.world_name.is_empty() { return; }
+        std::fs::create_dir_all("worlds").unwrap_or(());
         let file_path = format!("worlds/{}.player", self.world_name);
-        if let Ok(mut file) = std::fs::File::create(&file_path) {
+        let temp_path = format!("{file_path}.tmp");
+        if let Ok(mut file) = std::fs::File::create(&temp_path) {
             let p = self.camera_pos.unwrap_or(cgmath::Point3::new(0.0, 100.0, 0.0));
             writeln!(file, "pos={},{},{}", p.x, p.y, p.z).unwrap();
             writeln!(file, "rot={},{}", self.yaw, self.pitch).unwrap();
@@ -234,6 +321,55 @@ impl VoxelEngineApp {
                     st.temp, st.ignition, st.burn_left, st.burn_temp, st.cook, st.overheat
                 ).unwrap();
             }
+            for (&pos, state) in &self.mechanical_machines {
+                let slot = |item: Option<ItemStack>| match item {
+                    Some(item) => (item.block_id, item.count, item.data),
+                    None => (0, 0, 0),
+                };
+                let (input_id, input_count, input_data) = slot(state.input);
+                let (output_id, output_count, output_data) = slot(state.output);
+                writeln!(
+                    file,
+                    "machine={},{},{},{},{},{},{},{},{},{},{},{}",
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    state.kind.block_id(),
+                    input_id,
+                    input_count,
+                    input_data,
+                    output_id,
+                    output_count,
+                    output_data,
+                    state.progress.clamp(0.0, 1.0),
+                    state.active_input_id,
+                )
+                .unwrap();
+            }
+            for (&pos, state) in &self.pump_states {
+                writeln!(
+                    file,
+                    "pump={},{},{},{}",
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    state.progress.clamp(0.0, 1.0),
+                )
+                .unwrap();
+            }
+            let commit_result = file.flush().and_then(|_| file.sync_all());
+            drop(file);
+            let commit_result = commit_result.and_then(|_| {
+                commit_temp_file(
+                    std::path::Path::new(&file_path),
+                    std::path::Path::new(&temp_path),
+                )
+            });
+            if let Err(error) = commit_result {
+                eprintln!("Oyuncu/makine verisi kaydedilemedi; önceki kayıt korundu: {error}");
+            }
+        } else {
+            eprintln!("Oyuncu/makine geçici kayıt dosyası oluşturulamadı: {temp_path}");
         }
     }
 
@@ -290,9 +426,9 @@ impl VoxelEngineApp {
     pub(crate) fn fill_creative_inventory(&mut self) {
         let hotbar: [u32; 10] = [1, 3, 2, 21, 23, 4, 5, 8, 9, 39];
         let main: [u32; 30] = [
-            33, 34, 24, 25, 7, 40, 41, 10, 11, 12,
-            13, 14, 15, 16, 17, 18, 19, 85, 86, 87,
-            88, 66, 68, 70, 89, 62, 65, 127, 123, 64,
+            33, 34, 24, 25, 7, 40, 41, 166, 167, 168,
+            13, 14, 15, 16, 17, 18, 19, 152, 153, 154,
+            155, 156, 163, 164, 165, 147, 148, 149, 150, 151,
         ];
         for (i, &id) in hotbar.iter().enumerate() {
             self.inventory.slots[i] = Some(ItemStack { block_id: id, count: 1, data: 0 });
@@ -305,6 +441,12 @@ impl VoxelEngineApp {
     pub(crate) fn load_player_data(&mut self) {
         if self.world_name.is_empty() { return; }
         let file_path = format!("worlds/{}.player", self.world_name);
+        let backup_path = format!("{file_path}.bak");
+        let load_path = if std::path::Path::new(&file_path).exists() {
+            &file_path
+        } else {
+            &backup_path
+        };
 
         // Varsayılan değerler (yeni dünyada düzgün spawn noktası bul)
         self.camera_pos = Some(self.find_spawn());
@@ -328,10 +470,17 @@ impl VoxelEngineApp {
         self.chest_inventories.clear();
         self.furnaces.clear();
         self.open_furnace_pos = None;
+        for state in self.mechanical_machines.values_mut() {
+            *state = crate::automation::machines::MachineState::new(state.kind);
+        }
+        for state in self.pump_states.values_mut() {
+            *state = crate::app::fluid_automation::PumpState::default();
+        }
+        self.open_machine_pos = None;
         self.explored.clear();
         self.explore_timer = 0.0;
 
-        if let Ok(content) = std::fs::read_to_string(&file_path) {
+        if let Ok(content) = std::fs::read_to_string(load_path) {
             self.is_new_world = false;
             for line in content.lines() {
                 if let Some(rest) = line.strip_prefix("pos=") {
@@ -484,6 +633,70 @@ impl VoxelEngineApp {
                             self.furnaces.insert((x, y, z), st);
                         }
                     }
+                } else if let Some(rest) = line.strip_prefix("machine=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() >= 12 {
+                        if let (Ok(x), Ok(y), Ok(z), Ok(block_id)) = (
+                            n[0].parse::<i32>(),
+                            n[1].parse::<i32>(),
+                            n[2].parse::<i32>(),
+                            n[3].parse::<u32>(),
+                        ) {
+                            let pos = crate::automation::mechanical::BlockPos::new(x, y, z);
+                            if self.get_block_at(x, y, z) == block_id {
+                                if let Some(kind) =
+                                    crate::automation::machines::MachineKind::from_block_id(block_id)
+                                {
+                                    let slot = |id: &str, count: &str, data: &str| {
+                                        let id = id.parse::<u32>().unwrap_or(0);
+                                        let count = count.parse::<u32>().unwrap_or(0).min(128);
+                                        let data = data.parse::<u32>().unwrap_or(0);
+                                        (id > 0 && count > 0).then_some(ItemStack {
+                                            block_id: id,
+                                            count,
+                                            data,
+                                        })
+                                    };
+                                    let mut state =
+                                        crate::automation::machines::MachineState::new(kind);
+                                    state.input = slot(n[4], n[5], n[6]);
+                                    state.output = slot(n[7], n[8], n[9]);
+                                    state.progress = n[10]
+                                        .parse::<f32>()
+                                        .ok()
+                                        .filter(|progress| progress.is_finite())
+                                        .unwrap_or(0.0)
+                                        .clamp(0.0, 1.0);
+                                    state.active_input_id =
+                                        n[11].parse::<u32>().unwrap_or(0);
+                                    self.mechanical_machines.insert(pos, state);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("pump=") {
+                    let n: Vec<&str> = rest.split(',').collect();
+                    if n.len() >= 4 {
+                        if let (Ok(x), Ok(y), Ok(z)) = (
+                            n[0].parse::<i32>(),
+                            n[1].parse::<i32>(),
+                            n[2].parse::<i32>(),
+                        ) {
+                            if self.get_block_at(x, y, z) == crate::blocks::MECHANICAL_PUMP_ID {
+                                let pos =
+                                    crate::automation::mechanical::BlockPos::new(x, y, z);
+                                let mut state =
+                                    crate::app::fluid_automation::PumpState::default();
+                                state.progress = n[3]
+                                    .parse::<f32>()
+                                    .ok()
+                                    .filter(|progress| progress.is_finite())
+                                    .unwrap_or(0.0)
+                                    .clamp(0.0, 1.0);
+                                self.pump_states.insert(pos, state);
+                            }
+                        }
+                    }
                 } else if let Some(rest) = line.strip_prefix("drop=") {
                     let n: Vec<&str> = rest.split(',').collect();
                     if n.len() >= 5 {
@@ -543,5 +756,157 @@ impl VoxelEngineApp {
         }
         self.worlds_list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         self.menu_selection = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automation::machines::{MachineKind, MachineState};
+    use crate::automation::mechanical::BlockPos;
+    use crate::blocks::{MECHANICAL_CRUSHER_ID, MECHANICAL_PUMP_ID};
+
+    #[test]
+    fn automation_progress_survives_player_sidecar_roundtrip() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let world_name = format!("codex_machine_roundtrip_{unique}");
+        let path = std::path::PathBuf::from(format!("worlds/{world_name}.player"));
+        let pos = BlockPos::new(1, 2, 3);
+        let pump_pos = BlockPos::new(4, 2, 3);
+        let mut app = VoxelEngineApp::default();
+        app.world_name = world_name.clone();
+        app.chunk_cache.insert((0, 0, 0), [0; 4096]);
+        app.set_block_at(pos.x, pos.y, pos.z, MECHANICAL_CRUSHER_ID);
+        let mut state = MachineState::new(MachineKind::Crusher);
+        state.input = Some(ItemStack {
+            block_id: 56,
+            count: 2,
+            data: 0,
+        });
+        state.output = Some(ItemStack {
+            block_id: crate::blocks::CRUSHED_COPPER_ORE_ID,
+            count: 1,
+            data: 0,
+        });
+        state.progress = 0.42;
+        state.active_input_id = 56;
+        app.mechanical_machines.insert(pos, state);
+        app.set_block_at(pump_pos.x, pump_pos.y, pump_pos.z, MECHANICAL_PUMP_ID);
+        app.pump_states.get_mut(&pump_pos).unwrap().progress = 0.37;
+        app.save_player_data();
+
+        let mut loaded = VoxelEngineApp::default();
+        loaded.world_name = world_name;
+        loaded.chunk_cache.insert((0, 0, 0), [0; 4096]);
+        loaded.set_block_at(pos.x, pos.y, pos.z, MECHANICAL_CRUSHER_ID);
+        loaded.set_block_at(
+            pump_pos.x,
+            pump_pos.y,
+            pump_pos.z,
+            MECHANICAL_PUMP_ID,
+        );
+        loaded.load_player_data();
+        let restored = loaded.mechanical_machines.get(&pos).unwrap();
+        assert_eq!(restored.input.unwrap().count, 2);
+        assert_eq!(
+            restored.output.unwrap().block_id,
+            crate::blocks::CRUSHED_COPPER_ORE_ID
+        );
+        assert!((restored.progress - 0.42).abs() < 0.000_1);
+        assert_eq!(restored.active_input_id, 56);
+        assert!((loaded.pump_states[&pump_pos].progress - 0.37).abs() < 0.000_1);
+
+        app.world_name.clear();
+        loaded.world_name.clear();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn v023_chunk_without_automation_fields_loads_with_safe_defaults() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let world_name = format!("codex_v023_compat_{unique}");
+        std::fs::create_dir_all("worlds").unwrap();
+        let path = std::path::PathBuf::from(format!("worlds/{world_name}.bin"));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&0_i32.to_le_bytes()).unwrap();
+        file.write_all(&0_i32.to_le_bytes()).unwrap();
+        file.write_all(&0_i32.to_le_bytes()).unwrap();
+        let target_index = 3 * 256 + 2 * 16 + 1;
+        for index in 0..4096 {
+            let word = if index == target_index { 1_u32 } else { 0_u32 };
+            file.write_all(&word.to_le_bytes()).unwrap();
+        }
+        file.flush().unwrap();
+        drop(file);
+
+        let mut loaded = VoxelEngineApp::default();
+        loaded.world_name = world_name;
+        loaded.load_world();
+
+        let word = loaded.chunk_cache[&(0, 0, 0)][target_index];
+        assert_eq!(word & 0xFF, 1);
+        assert_eq!((word >> 24) & 0xF, 15);
+        assert_eq!((word >> 16) & 0xFF, 128);
+        assert!(loaded.mechanical_machines.is_empty());
+        assert!(loaded.pump_states.is_empty());
+
+        loaded.world_name.clear();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn malformed_automation_sidecar_uses_defaults_without_panicking() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let world_name = format!("codex_malformed_automation_{unique}");
+        std::fs::create_dir_all("worlds").unwrap();
+        let path = std::path::PathBuf::from(format!("worlds/{world_name}.player"));
+        std::fs::write(
+            &path,
+            concat!(
+                "machine=1,2,3,155,56,broken,0,0,0,0,NaN,bad\n",
+                "machine=truncated\n",
+                "pump=4,2,3,inf\n",
+                "pump=truncated\n",
+            ),
+        )
+        .unwrap();
+
+        let machine_pos = BlockPos::new(1, 2, 3);
+        let pump_pos = BlockPos::new(4, 2, 3);
+        let mut loaded = VoxelEngineApp::default();
+        loaded.world_name = world_name;
+        loaded.chunk_cache.insert((0, 0, 0), [0; 4096]);
+        loaded.set_block_at(
+            machine_pos.x,
+            machine_pos.y,
+            machine_pos.z,
+            MECHANICAL_CRUSHER_ID,
+        );
+        loaded.set_block_at(
+            pump_pos.x,
+            pump_pos.y,
+            pump_pos.z,
+            MECHANICAL_PUMP_ID,
+        );
+        loaded.load_player_data();
+
+        let machine = loaded.mechanical_machines[&machine_pos];
+        assert!(machine.input.is_none());
+        assert!(machine.output.is_none());
+        assert_eq!(machine.progress, 0.0);
+        assert_eq!(machine.active_input_id, 0);
+        assert_eq!(loaded.pump_states[&pump_pos].progress, 0.0);
+
+        loaded.world_name.clear();
+        let _ = std::fs::remove_file(path);
     }
 }

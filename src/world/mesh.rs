@@ -318,10 +318,10 @@ fn is_cross_quad(b: u32) -> bool {
 }
 
 // Normal küp döngülerinin DIŞINDA, özel geometriyle çizilen hücreler
-// (bitki billboard'ları + ince panel kapılar).
+// (bitki billboard'ları + ince panel kapılar + dinamik mekanik parçalar).
 #[inline]
 fn is_custom_draw(b: u32) -> bool {
-    is_cross_quad(b) || crate::blocks::is_door(b)
+    matches!(def(b).render, RenderType::Dynamic) || is_cross_quad(b) || crate::blocks::is_door(b)
 }
 
 /// Kapı: yön nibble'ına göre (kenar + açık + menteşe) ince panel kutu çizer.
@@ -615,4 +615,32 @@ pub fn worker_build_chunk_mesh(
     }
 
     ChunkMesh { vertices, indices, transparent_indices }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shafts_are_reserved_for_dynamic_draw() {
+        assert!(is_custom_draw(crate::blocks::WOODEN_SHAFT_ID));
+        assert!(is_custom_draw(crate::blocks::IRON_SHAFT_ID));
+        assert!(!is_custom_draw(2));
+    }
+
+    #[test]
+    fn gears_are_reserved_for_dynamic_draw() {
+        assert!(is_custom_draw(crate::blocks::SMALL_WOODEN_GEAR_ID));
+        assert!(is_custom_draw(crate::blocks::LARGE_WOODEN_GEAR_ID));
+        assert!(is_custom_draw(crate::blocks::IRON_GEAR_ID));
+        assert!(!is_custom_draw(2));
+    }
+
+    #[test]
+    fn mechanical_sources_and_blades_are_reserved_for_dynamic_draw() {
+        assert!(is_custom_draw(crate::blocks::WATER_WHEEL_ID));
+        assert!(is_custom_draw(crate::blocks::WINDMILL_HUB_ID));
+        assert!(is_custom_draw(crate::blocks::WINDMILL_BLADE_ID));
+        assert!(!is_custom_draw(2));
+    }
 }

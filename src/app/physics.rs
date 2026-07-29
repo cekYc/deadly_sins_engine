@@ -8,6 +8,15 @@ use winit::keyboard::KeyCode;
 use crate::game_state::GameMode;
 use crate::physics::DroppedItem;
 
+fn conveyor_velocity(orient: u32, rpm: f32, direction: i8) -> Option<(f32, f32)> {
+    if !rpm.is_finite() || rpm <= 0.01 || direction == 0 {
+        return None;
+    }
+    let (dx, dy, _) = crate::blocks::facing_offset(orient);
+    let speed = (rpm / 12.0).clamp(0.25, 3.0) * f32::from(direction.signum());
+    Some((dx as f32 * speed, dy as f32 * speed))
+}
+
 impl VoxelEngineApp {
     /// Yere düşen eşyalar için hücre geçilebilirliği (merkezi kural blocks.rs'te).
     pub(crate) fn item_cell_passable(&self, x: i32, y: i32, z: i32) -> bool {
@@ -625,6 +634,30 @@ impl VoxelEngineApp {
                     self.dropped_items.remove(di);
                     continue;
                 }
+                // Konveyörler blok aramak için taranmaz; zaten O(items) çalışan bu
+                // döngü, eşyanın hemen altındaki tek hücreyi sorgular.
+                let item_x = self.dropped_items[di].x;
+                let item_y = self.dropped_items[di].y;
+                let item_z = self.dropped_items[di].z;
+                let belt_x = item_x.floor() as i32;
+                let belt_y = item_y.floor() as i32;
+                let belt_z = (item_z - 0.20).floor() as i32;
+                if self.get_block_at(belt_x, belt_y, belt_z)
+                    == crate::blocks::CONVEYOR_BELT_ID
+                {
+                    let belt_pos = crate::automation::mechanical::BlockPos::new(
+                        belt_x, belt_y, belt_z,
+                    );
+                    if let Some(motion) = self.mechanical_graph.motion_at(belt_pos) {
+                        let orient = self.get_orient(belt_x, belt_y, belt_z);
+                        if let Some((vx, vy)) =
+                            conveyor_velocity(orient, motion.rpm, motion.direction)
+                        {
+                            self.dropped_items[di].vx = vx;
+                            self.dropped_items[di].vy = vy;
+                        }
+                    }
+                }
                 // Yatay atış hareketi (Q ile atılınca) — sürtünmeyle söner
                 let (ix, iy, iz, ivx, ivy, ivz) = {
                     let it = &self.dropped_items[di];
@@ -757,22 +790,28 @@ impl VoxelEngineApp {
         }
 
         for (x, y, z, block_id) in landed_blocks {
-            let chunk_x = x.div_euclid(16);
-            let chunk_y = y.div_euclid(16);
-            let chunk_z = z.div_euclid(16);
-            if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
-                let local_x = x.rem_euclid(16);
-                let local_y = y.rem_euclid(16);
-                let local_z = z.rem_euclid(16);
-                let block_index = (local_z * 256) + (local_y * 16) + local_x;
-                chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0x0FFFFF00) | (block_id as u32 & 0xFF);
-                self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
-            }
+            self.set_block_at(x, y, z, block_id);
             self.mesh_dirty = true;
             self.queue_surrounding_blocks(x, y, z);
             self.evaluate_and_propagate_support(x, y, z);
         }
 
         self.camera_pos = Some(cam_pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::conveyor_velocity;
+
+    #[test]
+    fn conveyor_orientation_and_mechanical_direction_control_item_velocity() {
+        assert_eq!(conveyor_velocity(0, 12.0, 1), Some((0.0, 1.0)));
+        assert_eq!(conveyor_velocity(1, 12.0, 1), Some((0.0, -1.0)));
+        assert_eq!(conveyor_velocity(2, 12.0, 1), Some((1.0, 0.0)));
+        assert_eq!(conveyor_velocity(3, 12.0, 1), Some((-1.0, 0.0)));
+        assert_eq!(conveyor_velocity(2, 24.0, -1), Some((-2.0, 0.0)));
+        assert_eq!(conveyor_velocity(2, 0.0, 1), None);
+        assert_eq!(conveyor_velocity(2, 12.0, 0), None);
     }
 }

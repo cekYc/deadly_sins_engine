@@ -34,6 +34,12 @@ mod world;
 mod vulkan;
 mod render;
 mod coop;
+mod automation;
+mod automation_net;
+mod electrical_automation;
+mod fluid_automation;
+mod mechanical_render;
+mod machines;
 pub(crate) mod furnace;
 pub(crate) mod farming;
 
@@ -113,6 +119,14 @@ pub struct VoxelEngineApp {
     remote_players: HashMap<u32, coop::RemotePlayer>,
     my_net_id: u32,
     net_send_timer: f32,
+    automation_net_timer: f32,
+    automation_net_sequence: u64,
+    automation_full_sync_pending: bool,
+    automation_net_cache:
+        HashMap<crate::automation::mechanical::BlockPos, crate::net::AutomationState>,
+    remote_automation:
+        HashMap<crate::automation::mechanical::BlockPos, automation_net::RemoteAutomationState>,
+    last_automation_sequence: u64,
     /// host→client kademeli dünya gönderimi: kalan chunk koordinatları (ana thread donmasın)
     coop_send_queue: Vec<(i32, i32, i32)>,
     /// katılma denemesi ayrı thread'de connect eder (yanlış adres UI'ı dondurmasın);
@@ -157,7 +171,6 @@ pub struct VoxelEngineApp {
     uniform_buffers: Vec<vk::Buffer>,
     uniform_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_set_layout: Option<vk::DescriptorSetLayout>,
-    sun_index_buffer_memory: Option<vk::DeviceMemory>,
     text_vertex_buffers: Vec<vk::Buffer>,
     text_vertex_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_pool: Option<vk::DescriptorPool>,
@@ -199,6 +212,29 @@ pub struct VoxelEngineApp {
     cached_opaque_index_count: u32,
     cached_transparent_index_count: u32,
     chunk_cache: HashMap<(i32, i32, i32), [u32; 4096]>,
+    /// Görüş alanından çıkan kalıcı chunk verileri. Prosedürel ve değiştirilmemiş
+    /// chunk'lar yeniden üretilebildiği için burada tutulmaz.
+    unloaded_chunk_cache: HashMap<(i32, i32, i32), [u32; 4096]>,
+    /// Diskten yüklenen veya blok kimliği/yönü değiştirilmiş chunk'lar.
+    persistent_chunks: HashSet<(i32, i32, i32)>,
+    pub(crate) mechanical_graph: crate::automation::mechanical::MechanicalGraph,
+    pub(crate) pipe_graph: crate::automation::pipe::PipeGraph,
+    pub(crate) electrical_graph: crate::automation::electrical::ElectricalGraph,
+    mechanical_phases: HashMap<crate::automation::mechanical::BlockPos, f32>,
+    /// Loaded power sources and windmill blades, grouped by owner chunk so
+    /// activation/unload and nearby environment edits stay local.
+    mechanical_source_chunks:
+        HashMap<crate::automation::mechanical::ChunkPos, HashSet<crate::automation::mechanical::BlockPos>>,
+    wind_blade_chunks:
+        HashMap<crate::automation::mechanical::ChunkPos, HashSet<crate::automation::mechanical::BlockPos>>,
+    mechanical_source_states:
+        HashMap<crate::automation::mechanical::BlockPos, automation::MechanicalSourceState>,
+    mechanical_source_timer: f32,
+    pub(crate) mechanical_machines:
+        HashMap<crate::automation::mechanical::BlockPos, crate::automation::machines::MachineState>,
+    pub(crate) pump_states:
+        HashMap<crate::automation::mechanical::BlockPos, fluid_automation::PumpState>,
+    pub(crate) open_machine_pos: Option<crate::automation::mechanical::BlockPos>,
     current_chunk_data: [u32; 4096],
     current_chunk: (i32, i32, i32),
     mesh_cache: HashMap<(i32, i32, i32), ChunkMesh>,
@@ -206,9 +242,11 @@ pub struct VoxelEngineApp {
     // Varlık geri itmesi (input ezmesin diye player_velocity'den ayrı; her tick sönümlenir)
     knockback_velocity: Vector3<f32>,
     is_grounded: bool,
-    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), [u32; 4096])>>,
-    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), [u32; 4096])>>,
+    chunk_receiver: Option<mpsc::Receiver<((i32, i32, i32), u64, [u32; 4096])>>,
+    chunk_sender: Option<mpsc::Sender<((i32, i32, i32), u64, [u32; 4096])>>,
     generating_chunks: HashSet<(i32, i32, i32)>,
+    chunk_job_tokens: HashMap<(i32, i32, i32), u64>,
+    next_chunk_job_token: u64,
     mesh_receiver: Option<mpsc::Receiver<((i32, i32, i32), ChunkMesh)>>,
     mesh_sender: Option<mpsc::Sender<((i32, i32, i32), ChunkMesh)>>,
     generating_meshes: HashSet<(i32, i32, i32)>,
@@ -220,14 +258,13 @@ pub struct VoxelEngineApp {
 
     // Noktasal Işık Kaynakları (Meşale, Işık Taşı vb.)
     light_sources: HashSet<(i32, i32, i32)>,
+    powered_lamps: HashSet<crate::automation::mechanical::BlockPos>,
 
     // Debug ve Noclip
     is_noclip: bool,
     show_debug_menu: bool,
     is_new_world: bool,
     sys: System,
-    engine_vram_usage: u64,
-
     // Audio Engine
     audio_engine: Option<crate::audio::AudioEngine>,
     step_timer: f32,
@@ -332,6 +369,12 @@ impl Default for VoxelEngineApp {
             remote_players: HashMap::new(),
             my_net_id: 0,
             net_send_timer: 0.0,
+            automation_net_timer: 0.0,
+            automation_net_sequence: 0,
+            automation_full_sync_pending: false,
+            automation_net_cache: HashMap::new(),
+            remote_automation: HashMap::new(),
+            last_automation_sequence: 0,
             coop_send_queue: Vec::new(),
             pending_join: None,
             nickname: std::fs::read_to_string("nickname.txt")
@@ -368,8 +411,6 @@ impl Default for VoxelEngineApp {
             uniform_buffers: Vec::new(),
             uniform_buffers_memory: Vec::new(),
             descriptor_set_layout: None,
-            sun_index_buffer_memory: None,
-            
             text_vertex_buffers: Vec::new(),
             text_vertex_buffers_memory: Vec::new(),
             
@@ -411,6 +452,19 @@ impl Default for VoxelEngineApp {
             cached_opaque_index_count: 0,
             cached_transparent_index_count: 0,
             chunk_cache: HashMap::new(),
+            unloaded_chunk_cache: HashMap::new(),
+            persistent_chunks: HashSet::new(),
+            mechanical_graph: crate::automation::mechanical::MechanicalGraph::new(),
+            pipe_graph: crate::automation::pipe::PipeGraph::new(),
+            electrical_graph: crate::automation::electrical::ElectricalGraph::new(),
+            mechanical_phases: HashMap::new(),
+            mechanical_source_chunks: HashMap::new(),
+            wind_blade_chunks: HashMap::new(),
+            mechanical_source_states: HashMap::new(),
+            mechanical_source_timer: 0.0,
+            mechanical_machines: HashMap::new(),
+            pump_states: HashMap::new(),
+            open_machine_pos: None,
             current_chunk_data: [0u32; 4096],
 
             audio_engine: crate::audio::AudioEngine::new(),
@@ -424,6 +478,8 @@ impl Default for VoxelEngineApp {
             chunk_receiver: None,
             chunk_sender: None,
             generating_chunks: HashSet::new(),
+            chunk_job_tokens: HashMap::new(),
+            next_chunk_job_token: 1,
             mesh_receiver: None,
             mesh_sender: None,
             generating_meshes: HashSet::new(),
@@ -433,11 +489,11 @@ impl Default for VoxelEngineApp {
             last_selected_slot: 0,
             last_slot_change_time: Instant::now(),
             light_sources: HashSet::new(),
+            powered_lamps: HashSet::new(),
             is_noclip: false,
             show_debug_menu: false,
             is_new_world: false,
             sys: System::new_all(),
-            engine_vram_usage: 0,
             last_debug_update: None,
             window_resized: false,
             physics_accumulator: 0.0,
@@ -685,4 +741,3 @@ impl Drop for VoxelEngineApp {
         }
     }
 }
-

@@ -42,8 +42,6 @@ Oyunun iki büyük çağı tek sürümde: artık kendi yiyeceğini **üretiyor**
 
 ### Sistem İyileştirmeleri
 * **Durum bitleri altyapısı:** Sürülmüş toprağın ıslaklığı, ekin evreleri, yaprak meyvesi ve ganimet sandığı bayrağı blok verisinin yön bitlerinde saklanıyor — ek bellek yok, co-op senkronuyla uyumlu.
-* **Model atlası** 96×400'e genişletildi (4 hayvan skini; her hayvanın tüm bacakları tek dokuyu paylaşır — az çizim işi).
-* **Birim testleri:** Mevsim döngüsü, yaz/kış büyümesi, kova al-dök, çapa+ekim, üreme+yavru büyümesi, çiftlik kalıcılığı, yapı determinizmi, ganimet determinizmi ve harita rengi için 13 yeni test (toplam 33).
 
 ---
 

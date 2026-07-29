@@ -55,6 +55,7 @@ pub fn fuel_stats(id: u32) -> Option<(f32, f32)> {
         23..=25 | 110..=112 => Some((20.0, 700.0)),  // kalas
         4 | 33 | 34 => Some((35.0, 800.0)),          // kütük: bakır için ideal
         55 => Some((60.0, 1100.0)),                  // kömür: uzun ve çok sıcak (demir için şart)
+        crate::blocks::COAL_DUST_ID => Some((35.0, 1100.0)),
         _ => None,
     }
 }
@@ -65,6 +66,8 @@ pub fn smelt_recipe(id: u32) -> Option<(u32, f32, f32, f32)> {
         5 => Some((8, 600.0, 900.0, 12.0)),      // kum → cam
         56 => Some((59, 750.0, 950.0, 20.0)),    // ham bakır → işlenmiş bakır
         57 => Some((60, 1000.0, 1200.0, 25.0)),  // ham demir → işlenmiş demir
+        crate::blocks::CRUSHED_COPPER_ORE_ID => Some((59, 750.0, 950.0, 12.0)),
+        crate::blocks::CRUSHED_IRON_ORE_ID => Some((60, 1000.0, 1200.0, 15.0)),
         12 => Some((20, 500.0, 800.0, 10.0)),    // çamur → kerpiç tuğla
         21 => Some((2, 650.0, 1000.0, 15.0)),    // kırık taş → taş (yeniden kaynaştırma)
         // v0.2.3 — çiğ etler: kalas/kütük ateşi ideal; kömürle YANAR (kalite düşer)
@@ -83,6 +86,16 @@ impl VoxelEngineApp {
         let ambient = 20.0f32;
         let keys: Vec<(i32, i32, i32)> = self.furnaces.keys().copied().collect();
         for pos in keys {
+            let chunk = (
+                pos.0.div_euclid(16),
+                pos.1.div_euclid(16),
+                pos.2.div_euclid(16),
+            );
+            // Unload edilmiş fırın yok olmuş değildir. Chunk geri gelene kadar
+            // simülasyonu ve state doğrulamasını dondur.
+            if !self.chunk_cache.contains_key(&chunk) {
+                continue;
+            }
             // Blok artık fırın değilse (kırıldı): içindekileri dök, kaydı sil
             if self.get_block_at(pos.0, pos.1, pos.2) != 37 {
                 if let Some(st) = self.furnaces.remove(&pos) {
@@ -207,17 +220,17 @@ impl VoxelEngineApp {
     pub(crate) fn furnace_ubo(&self) -> [cgmath::Vector4<f32>; 4] {
         let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 4];
         arr[3] = cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0);
+        let pack = |it: Option<ItemStack>| match it {
+            Some(i) => cgmath::Vector4::new(
+                i.block_id as f32,
+                i.count as f32,
+                0.0,
+                crate::blocks::durability_fraction(i.block_id, i.data),
+            ),
+            None => cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0),
+        };
         if let Some(pos) = self.open_furnace_pos {
             if let Some(st) = self.furnaces.get(&pos) {
-                let pack = |it: Option<ItemStack>| match it {
-                    Some(i) => cgmath::Vector4::new(
-                        i.block_id as f32,
-                        i.count as f32,
-                        0.0,
-                        crate::blocks::durability_fraction(i.block_id, i.data),
-                    ),
-                    None => cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0),
-                };
                 arr[0] = pack(st.input);
                 arr[1] = pack(st.fuel);
                 arr[2] = pack(st.output);
@@ -229,6 +242,17 @@ impl VoxelEngineApp {
                 arr[3].x = (st.temp / 1300.0).clamp(0.0, 1.0);
                 arr[3].z = if st.burn_left > 0.0 { 1.0 } else { st.ignition * 0.6 };
                 arr[3].w = 1.0;
+            }
+        } else if let Some(pos) = self.open_machine_pos {
+            if let Some(machine) = self.mechanical_machines.get(&pos) {
+                arr[0] = pack(machine.input);
+                arr[2] = pack(machine.output);
+                arr[3] = cgmath::Vector4::new(
+                    (machine.rpm / 40.0).clamp(0.0, 1.0),
+                    machine.progress.clamp(0.0, 1.0),
+                    if machine.running { 1.0 } else { 0.0 },
+                    1.0,
+                );
             }
         }
         arr
@@ -245,6 +269,42 @@ mod tests {
         data[0] = 37; // (0,0,0) hücresinde kil fırın
         app.chunk_cache.insert((0, 0, 0), data);
         (app, (0, 0, 0))
+    }
+
+    #[test]
+    fn unloaded_furnace_state_is_preserved_and_frozen() {
+        let mut app = VoxelEngineApp::default();
+        let pos = (32, -1, 0);
+        app.furnaces.insert(
+            pos,
+            FurnaceState {
+                input: Some(ItemStack {
+                    block_id: 56,
+                    count: 2,
+                    data: 0,
+                }),
+                fuel: Some(ItemStack {
+                    block_id: 55,
+                    count: 1,
+                    data: 0,
+                }),
+                temp: 700.0,
+                ignition: 0.4,
+                burn_left: 12.0,
+                burn_temp: 1100.0,
+                cook: 3.0,
+                ..FurnaceState::default()
+            },
+        );
+
+        app.update_furnaces(5.0);
+
+        let state = app.furnaces.get(&pos).expect("unloaded fırın silinmemeli");
+        assert_eq!(state.temp, 700.0);
+        assert_eq!(state.burn_left, 12.0);
+        assert_eq!(state.cook, 3.0);
+        assert_eq!(state.input.unwrap().count, 2);
+        assert_eq!(state.fuel.unwrap().count, 1);
     }
 
     /// Demir, kömür ateşinin bandında (1000-1200°C) pişer → TAM kalite.

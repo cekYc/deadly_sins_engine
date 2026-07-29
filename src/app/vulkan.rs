@@ -1552,6 +1552,30 @@ impl VoxelEngineApp {
                 if !world_has_blocks {
                     println!("Warning: loaded world is empty or invalid, rebuilding.");
                     self.chunk_cache.clear();
+                    self.unloaded_chunk_cache.clear();
+                    self.persistent_chunks.clear();
+                    self.mechanical_graph =
+                        crate::automation::mechanical::MechanicalGraph::new();
+                    self.pipe_graph = crate::automation::pipe::PipeGraph::new();
+                    self.electrical_graph =
+                        crate::automation::electrical::ElectricalGraph::new();
+                    self.mechanical_phases.clear();
+                    self.mechanical_source_chunks.clear();
+                    self.wind_blade_chunks.clear();
+                    self.mechanical_source_states.clear();
+                    self.mechanical_source_timer = 0.0;
+                    self.mechanical_machines.clear();
+                    self.pump_states.clear();
+                    self.powered_lamps.clear();
+                    self.light_sources.clear();
+                    self.automation_net_cache.clear();
+                    self.remote_automation.clear();
+                    self.automation_net_sequence = 0;
+                    self.last_automation_sequence = 0;
+                    self.automation_full_sync_pending = false;
+                    self.open_machine_pos = None;
+                    self.generating_chunks.clear();
+                    self.chunk_job_tokens.clear();
                 }
             }
 
@@ -1560,6 +1584,7 @@ impl VoxelEngineApp {
                 let start_data = worker_generate_chunk(0, 0, 0, self.world_seed);
                 self.chunk_cache.insert((0, 0, 0), start_data);
             }
+            self.activate_mechanical_chunk((0, 0, 0));
             // Başlangıç noktasındaki blok verisini güncelle
             self.current_chunk_data = *self.chunk_cache.get(&(0, 0, 0)).unwrap();
 

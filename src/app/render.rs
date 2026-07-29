@@ -165,6 +165,7 @@ impl VoxelEngineApp {
                                 self.inventory.return_crafting_to_inventory(); // mat depolama olmasın
                                 self.open_chest_pos = None;
                                 self.open_furnace_pos = None;
+                                self.open_machine_pos = None;
                                 self.chest_anim_opening = false; // kapak kapanma animasyonu
                                 if let Some(window) = &self.window {
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
@@ -250,6 +251,7 @@ impl VoxelEngineApp {
                                 } else {
                                     self.open_chest_pos = None;
                                     self.open_furnace_pos = None;
+                                    self.open_machine_pos = None;
                                     self.chest_anim_opening = false; // kapak kapanma animasyonu
                                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                                     window.set_cursor_visible(false);
@@ -485,6 +487,22 @@ impl VoxelEngineApp {
                         let my = self.mouse_pos.1 as f32;
                         let cx = extent.width as f32 / 2.0;
                         let cy = extent.height as f32 / 2.0;
+
+                        let remote_machine_click =
+                            if button == winit::event::MouseButton::Left {
+                                self.handle_remote_machine_inventory_click(
+                                    false, mx, my, ui_scale, cx, cy,
+                                )
+                            } else if button == winit::event::MouseButton::Right {
+                                self.handle_remote_machine_inventory_click(
+                                    true, mx, my, ui_scale, cx, cy,
+                                )
+                            } else {
+                                false
+                            };
+                        if remote_machine_click {
+                            return;
+                        }
                         
                         // get_mut cannot be used directly without a temporary binding because it borrows self mutably
                         // Wait! self.inventory.handle_left_click also borrows self mutably.
@@ -502,11 +520,14 @@ impl VoxelEngineApp {
                         } else {
                             None
                         };
+                        let machine_ref = self
+                            .open_machine_pos
+                            .and_then(|pos| self.mechanical_machines.get_mut(&pos));
 
                         if button == winit::event::MouseButton::Left {
-                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref);
+                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref, machine_ref);
                         } else if button == winit::event::MouseButton::Right {
-                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref);
+                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref, machine_ref);
                         }
                     }
                     return; // Envanter açıkken oyun dünyasına tıklamayı engelle
@@ -579,24 +600,26 @@ impl VoxelEngineApp {
 
                         let max_ray_steps = 50;
                         let mut hit = false;
-                        let mut hit_t = 0.0f32; // ışının yüz sınırını geçtiği mesafe (tıklanan nokta için)
                         // Işının geçtiği İLK su kaynağı (kova doldurma için — ışın sudan geçer)
                         let mut first_water: Option<(i32, i32, i32)> = None;
 
                         for _ in 0..max_ray_steps {
-                            if side_dist_x < side_dist_y && side_dist_x < side_dist_z {
-                                hit_t = side_dist_x;
+                            let hit_t = if side_dist_x < side_dist_y && side_dist_x < side_dist_z {
+                                let distance = side_dist_x;
                                 side_dist_x += delta_dist_x;
                                 map_x += step_x;
+                                distance
                             } else if side_dist_y < side_dist_x && side_dist_y < side_dist_z {
-                                hit_t = side_dist_y;
+                                let distance = side_dist_y;
                                 side_dist_y += delta_dist_y;
                                 map_y += step_y;
+                                distance
                             } else {
-                                hit_t = side_dist_z;
+                                let distance = side_dist_z;
                                 side_dist_z += delta_dist_z;
                                 map_z += step_z;
-                            }
+                                distance
+                            };
 
                             // === GLOBAL IŞIN (RAYCAST) SİSTEMİ ===
                             if map_z >= -128 && map_z < 384 {
@@ -639,7 +662,7 @@ impl VoxelEngineApp {
                                             break;
                                         }
                                         // Boş kova: ışının kestiği ilk su kaynağını al
-                                        if (selected_block == 63 || selected_block == 64) {
+                                        if selected_block == 63 || selected_block == 64 {
                                             if let Some((wx, wy, wz)) = first_water {
                                                 self.fill_bucket(wx, wy, wz);
                                             } else {
@@ -731,6 +754,24 @@ impl VoxelEngineApp {
                                                     let _ = window.set_cursor_grab(CursorGrabMode::None);
                                                     window.set_cursor_visible(true);
                                                 }
+                                            }
+                                            break;
+                                        }
+
+                                        if crate::blocks::is_mechanical_machine(target_block)
+                                            && !self.keys_down.contains(&KeyCode::ShiftLeft)
+                                        {
+                                            let pos = crate::automation::mechanical::BlockPos::new(
+                                                map_x, map_y, map_z,
+                                            );
+                                            self.ensure_machine_at(pos, target_block);
+                                            self.open_machine_pos = Some(pos);
+                                            self.open_furnace_pos = None;
+                                            self.open_chest_pos = None;
+                                            self.inventory.is_open = true;
+                                            if let Some(window) = &self.window {
+                                                let _ = window.set_cursor_grab(CursorGrabMode::None);
+                                                window.set_cursor_visible(true);
                                             }
                                             break;
                                         }
@@ -987,6 +1028,12 @@ impl VoxelEngineApp {
                                                             audio.play_sound("sounds/place.ogg");
                                                         }
                                                         p_chunk_data[p_index as usize] = (p_chunk_data[p_index as usize] & 0x0FFFFF00) | (final_place_block as u32 & 0xFF) | (place_orient << 28);
+                                                        self.mark_chunk_persistent((p_chunk_x, p_chunk_y, p_chunk_z));
+                                                        self.sync_mechanical_node_at(
+                                                            placement_x,
+                                                            placement_y,
+                                                            placement_z,
+                                                        );
 
                                                         if final_place_block == 9 {
                                                             self.light_sources.insert((placement_x, placement_y, placement_z));
@@ -1069,7 +1116,12 @@ impl VoxelEngineApp {
 
             // Oyun motorunun asıl kalbi (Frame çizimi) burada atacak
             WindowEvent::RedrawRequested => {
-                self.process_block_ticks();
+                if self.net.as_ref().map_or(true, |net| net.is_host) {
+                    self.process_block_ticks();
+                }
+                self.update_mechanical_graph();
+                self.update_pipe_graph();
+                self.update_electrical_graph();
                 unsafe {
                     // Güvenli referanslarımızı açıyoruz
                     let device = self.device.as_ref().unwrap().clone();
@@ -1126,6 +1178,11 @@ impl VoxelEngineApp {
                         .as_secs_f32()
                         .min(0.05);
                     self.last_frame_time = Some(now);
+                    self.update_mechanical_sources(delta_time);
+                    self.update_mechanical_machines(delta_time);
+                    self.update_mechanical_pumps(delta_time);
+                    self.update_mechanical_generators();
+                    self.advance_mechanical_animation(delta_time);
 
                     // === AABB FİZİK VE HAREKET MOTORU ===
 
@@ -1163,11 +1220,15 @@ impl VoxelEngineApp {
                     // === 1. MPSC KANALINDAN GELEN PAKETLERİ OKU ===
                     let mut new_chunks_arrived = false;
                     if self.chunk_receiver.is_some() {
-                        while let Ok((coords, data)) =
+                        while let Ok((coords, token, data)) =
                             self.chunk_receiver.as_ref().unwrap().try_recv()
                         {
+                            if !self.claim_chunk_job(coords, token) {
+                                continue;
+                            }
+                            self.deactivate_mechanical_chunk(coords);
                             self.chunk_cache.insert(coords, data);
-                            self.generating_chunks.remove(&coords);
+                            self.activate_mechanical_chunk(coords);
                             new_chunks_arrived = true;
 
                             let (cx, cy, cz) = coords;
@@ -1389,16 +1450,26 @@ impl VoxelEngineApp {
                         for coords in to_remove {
                             self.remove_mesh(coords);
                         }
-                        self.chunk_cache.retain(|&(cx, cy, cz), _| {
-                            (cx - player_chunk_x).abs() <= retention_radius_h
-                                && (cy - player_chunk_y).abs() <= retention_radius_h
-                                && (cz - clamped_chunk_z).abs() <= retention_radius_v
-                        });
+                        let chunks_to_unload: Vec<_> = self
+                            .chunk_cache
+                            .keys()
+                            .copied()
+                            .filter(|&(cx, cy, cz)| {
+                                (cx - player_chunk_x).abs() > retention_radius_h
+                                    || (cy - player_chunk_y).abs() > retention_radius_h
+                                    || (cz - clamped_chunk_z).abs() > retention_radius_v
+                            })
+                            .collect();
+                        for coords in chunks_to_unload {
+                            self.unload_chunk_data(coords);
+                        }
                         self.generating_chunks.retain(|&(cx, cy, cz)| {
                             (cx - player_chunk_x).abs() <= retention_radius_h
                                 && (cy - player_chunk_y).abs() <= retention_radius_h
                                 && (cz - clamped_chunk_z).abs() <= retention_radius_v
                         });
+                        self.chunk_job_tokens
+                            .retain(|coords, _| self.generating_chunks.contains(coords));
                     }
 
                     // İşçilere mesafe-sıralı dikey sütunları ata!
@@ -1434,13 +1505,34 @@ impl VoxelEngineApp {
                     for (target_x, target_y, target_z) in
                         spawn_targets.into_iter().take(spawn_budget)
                     {
-                        self.generating_chunks
-                            .insert((target_x, target_y, target_z));
+                        let coords = (target_x, target_y, target_z);
+                        if self.restore_unloaded_chunk(coords) {
+                            self.mesh_dirty = true;
+                            let neighbors = [
+                                (target_x - 1, target_y, target_z),
+                                (target_x + 1, target_y, target_z),
+                                (target_x, target_y - 1, target_z),
+                                (target_x, target_y + 1, target_z),
+                                (target_x, target_y, target_z - 1),
+                                (target_x, target_y, target_z + 1),
+                            ];
+                            for neighbor in neighbors {
+                                if self.mesh_cache.contains_key(&neighbor) {
+                                    self.dirty_meshes.insert(neighbor);
+                                    self.urgent_upload_chunks.insert(neighbor);
+                                }
+                            }
+                            continue;
+                        }
+                        self.generating_chunks.insert(coords);
+                        let token = self.next_chunk_job_token;
+                        self.next_chunk_job_token = self.next_chunk_job_token.wrapping_add(1).max(1);
+                        self.chunk_job_tokens.insert(coords, token);
                         let tx = self.chunk_sender.as_ref().unwrap().clone();
                         let chunk_seed = self.world_seed;
                         rayon::spawn(move || {
                             let data = worker_generate_chunk(target_x, target_y, target_z, chunk_seed);
-                            let _ = tx.send(((target_x, target_y, target_z), data));
+                            let _ = tx.send(((target_x, target_y, target_z), token, data));
                         });
                     }
 
@@ -2174,6 +2266,35 @@ impl VoxelEngineApp {
                             }
                         }
 
+                        if let Some(hud) = self.automation_hud() {
+                            let size = 10.0 * ui_scale;
+                            let line_height = size * 1.15;
+                            let mut y =
+                                current_extent.height as f32 * 0.5 + 34.0 * ui_scale;
+                            for (index, line) in hud.lines.iter().enumerate() {
+                                let width = line.chars().count() as f32 * size * 0.55;
+                                let x = (current_extent.width as f32 - width) * 0.5;
+                                let color = if index == 0 {
+                                    if hud.running {
+                                        [0.55, 1.0, 0.55, 0.96]
+                                    } else {
+                                        [1.0, 0.72, 0.38, 0.96]
+                                    }
+                                } else {
+                                    [0.92, 0.92, 0.92, 0.92]
+                                };
+                                push_string(
+                                    &mut text_vertices,
+                                    line,
+                                    x,
+                                    y,
+                                    size,
+                                    color,
+                                );
+                                y += line_height;
+                            }
+                        }
+
                         // Envanterdeki eşya sayılarını (count) yaz
                         let text_size = 10.0 * ui_scale;
                         
@@ -2455,11 +2576,9 @@ impl VoxelEngineApp {
                     let text_vertex_count = text_vertices.len();
                     if text_vertex_count > 0 {
                         let size = (text_vertex_count * std::mem::size_of::<TextVertex>()) as u64;
-                        unsafe {
-                            let data_ptr = device.map_memory(self.text_vertex_buffers_memory[image_index as usize], 0, size, vk::MemoryMapFlags::empty()).unwrap();
-                            std::ptr::copy_nonoverlapping(text_vertices.as_ptr(), data_ptr.cast(), text_vertices.len());
-                            device.unmap_memory(self.text_vertex_buffers_memory[image_index as usize]);
-                        }
+                        let data_ptr = device.map_memory(self.text_vertex_buffers_memory[image_index as usize], 0, size, vk::MemoryMapFlags::empty()).unwrap();
+                        std::ptr::copy_nonoverlapping(text_vertices.as_ptr(), data_ptr.cast(), text_vertices.len());
+                        device.unmap_memory(self.text_vertex_buffers_memory[image_index as usize]);
                     }
 
                     // === GÜNEŞ MESH'İNİ GÜNCELLE (BILLBOARD) ===
@@ -2543,12 +2662,24 @@ impl VoxelEngineApp {
                             c_verts.extend_from_slice(&dr_verts);
                             for idx in &dr_indices { c_indices.push(base + idx); }
                         }
-                        // (Varlıklar artık model pipeline'ında çiziliyor — build_entity_models_mesh)
-                        // Buffer kapasitesini aşma (güvenlik kıskacı)
                         const MAX_V: usize = 65_536;
                         const MAX_I: usize = 98_304;
+                        let (shaft_verts, shaft_indices) = self.build_mechanical_mesh(
+                            [render_cam_pos.x, render_cam_pos.y, render_cam_pos.z],
+                            MAX_V.saturating_sub(c_verts.len()),
+                            MAX_I.saturating_sub(c_indices.len()),
+                        );
+                        if !shaft_verts.is_empty() {
+                            let base = c_verts.len() as u32;
+                            c_verts.extend_from_slice(&shaft_verts);
+                            c_indices.extend(shaft_indices.into_iter().map(|index| base + index));
+                        }
+                        // (Varlıklar artık model pipeline'ında çiziliyor — build_entity_models_mesh)
+                        // Buffer kapasitesini aşma (güvenlik kıskacı)
                         if c_verts.len() > MAX_V { c_verts.truncate(MAX_V); }
+                        c_indices.retain(|&index| (index as usize) < c_verts.len());
                         if c_indices.len() > MAX_I { c_indices.truncate(MAX_I); }
+                        c_indices.truncate(c_indices.len() - c_indices.len() % 3);
                         self.collapse_index_count = c_indices.len() as u32;
                         if !c_indices.is_empty() {
                             let v_size = (c_verts.len() * std::mem::size_of::<Vertex>()) as u64;
@@ -2922,6 +3053,31 @@ impl VoxelEngineApp {
                         println!("----------------------------------------");
                         println!("Aktif Chunk  : {}", self.chunk_cache.len());
                         println!("Sıradaki Ağ  : {}", self.dirty_meshes.len());
+                        println!(
+                            "Mekanik Ağ   : {} düğüm / {} ağ{}",
+                            self.mechanical_graph.node_count(),
+                            self.mechanical_graph.network_count(),
+                            if self.mechanical_graph.has_pending_rebuild() {
+                                " (hesaplanıyor)"
+                            } else {
+                                ""
+                            }
+                        );
+                        println!(
+                            "Boru Ağı     : {} düğüm / {} ağ{}",
+                            self.pipe_graph.node_count(),
+                            self.pipe_graph.network_count(),
+                            if self.pipe_graph.has_pending_work() {
+                                " (hesaplanıyor)"
+                            } else {
+                                ""
+                            }
+                        );
+                        println!(
+                            "Elektrik Ağı : {} düğüm / {} ağ",
+                            self.electrical_graph.node_count(),
+                            self.electrical_graph.network_count()
+                        );
                         println!("----------------------------------------");
                         println!("CPU Kullanımı: %{:.1}", cpu_usage);
                         println!("Sistem RAM   : {} MB / {} MB", used_ram, total_ram);

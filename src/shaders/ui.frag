@@ -176,6 +176,59 @@ float get_tex_id(float block_id, int face) {
     if (b == 144) return 169.0;               // Kahverengi Mantar Şapkası
     if (b == 145) return 170.0;               // Dürbün
     if (b == 146) return 171.0;               // Harita
+    // --- v0.2.4: Elektrik & Mekanik Çağı ---
+    if (b == 147) {
+        if (face == 0) return 5.0;
+        return 4.0;
+    }
+    if (b == 148) {
+        if (face == 0) return 118.0;
+        return 120.0;
+    }
+    if (b == 149 || b == 150) {
+        if (face == 0) return 5.0;
+        return 24.0;
+    }
+    if (b == 151) {
+        if (face == 0) return 118.0;
+        return 120.0;
+    }
+    if (b == 152) {
+        if (face == 0) return 5.0;
+        return 24.0;
+    }
+    if (b == 153) {
+        if (face == 0) return 5.0;
+        return 4.0;
+    }
+    if (b == 154) return 24.0;
+    if (b == 155) {
+        if (face == 0) return 118.0;
+        return 120.0;
+    }
+    if (b == 156) {
+        if (face == 0) return 101.0;
+        return 120.0;
+    }
+    if (b == 157) return 87.0;
+    if (b == 158) return 88.0;
+    if (b == 159) return 71.0;
+    if (b == 160 || b == 161) return 6.0;
+    if (b == 162) return 86.0;
+    if (b == 163) {
+        if (face == 0) return 120.0;
+        return 121.0;
+    }
+    if (b == 164) {
+        if (face == 0) return 115.0;
+        return 120.0;
+    }
+    if (b == 165) return 87.0;
+    if (b == 166) {
+        if (face == 0) return 118.0;
+        return 87.0;
+    }
+    if (b == 167 || b == 168) return 87.0;
     if (b == 110) return 24.0;
     if (b == 111) return 25.0;
     if (b == 112) return 26.0;

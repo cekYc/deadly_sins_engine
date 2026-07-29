@@ -117,14 +117,22 @@ impl VoxelEngineApp {
             let (x, y, z) = (e.x.floor() as i32, e.y.floor() as i32, e.z.floor() as i32);
             let extra = e.rng % 2; // 0-1 ekstra
             match e.entity_type {
-                EntityType::Chicken => animal_drops.push((x, y, z, 129, 1)),
-                EntityType::Pig => animal_drops.push((x, y, z, 131, 1 + extra)),
+                EntityType::Chicken => {
+                    animal_drops.push((x, y, z, 129, 1));
+                    animal_drops.push((x, y, z, crate::blocks::BONE_ID, 1));
+                }
+                EntityType::Pig => {
+                    animal_drops.push((x, y, z, 131, 1 + extra));
+                    animal_drops.push((x, y, z, crate::blocks::BONE_ID, 1));
+                }
                 EntityType::Cow => {
                     animal_drops.push((x, y, z, 133, 1 + extra));
                     animal_drops.push((x, y, z, 107, 1)); // deri
+                    animal_drops.push((x, y, z, crate::blocks::BONE_ID, 1));
                 }
                 EntityType::Sheep => {
                     animal_drops.push((x, y, z, 135, 1));
+                    animal_drops.push((x, y, z, crate::blocks::BONE_ID, 1));
                     if !e.sheared {
                         animal_drops.push((x, y, z, 94, 1)); // yün
                     }

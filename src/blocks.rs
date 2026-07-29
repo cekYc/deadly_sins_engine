@@ -15,6 +15,9 @@ use std::sync::LazyLock;
 pub enum RenderType {
     Air,
     Cube,
+    /// Statik chunk mesh'ine girmez; app render aşamasında dinamik/instance
+    /// geometri olarak çizilir.
+    Dynamic,
     /// X şeklinde çapraz billboard (bitki). height = blok yüksekliği oranı,
     /// inset = her yatay kenardan içeri daralma.
     Cross { height: f32, inset: f32 },
@@ -54,6 +57,11 @@ const fn uniform(name: &'static str, t: u16, hardness: f32, transparent: bool) -
 const fn column(name: &'static str, top_bottom: u16, side: u16, hardness: f32, transparent: bool) -> BlockDef {
     cube(name, [top_bottom, top_bottom, side, side, side, side], hardness, transparent)
 }
+// Dünya hücresini ve çarpışmayı koruyan, ancak statik chunk mesh'i yerine
+// dinamik render yolunda çizilen eksenli mekanik parça.
+const fn dynamic_column(name: &'static str, top_bottom: u16, side: u16, hardness: f32) -> BlockDef {
+    BlockDef { name, faces: [top_bottom, top_bottom, side, side, side, side], render: RenderType::Dynamic, hardness, transparent: true }
+}
 // Üst, alt ve yan ayrı (çimen...)
 const fn tbs(name: &'static str, top: u16, bottom: u16, side: u16, hardness: f32, transparent: bool) -> BlockDef {
     cube(name, [top, bottom, side, side, side, side], hardness, transparent)
@@ -70,6 +78,54 @@ const fn item(name: &'static str, tex: u16) -> BlockDef {
 // ============================================================================
 //  BLOK TABLOSU — tek gerçek kaynak
 // ============================================================================
+/// Ahşap şaftın kalıcı blok kimliği.
+pub const WOODEN_SHAFT_ID: u32 = 147;
+/// Demir şaftın kalıcı blok kimliği.
+pub const IRON_SHAFT_ID: u32 = 148;
+/// Küçük ahşap dişlinin kalıcı blok kimliği.
+pub const SMALL_WOODEN_GEAR_ID: u32 = 149;
+/// Büyük ahşap dişlinin kalıcı blok kimliği.
+pub const LARGE_WOODEN_GEAR_ID: u32 = 150;
+/// Demir dişlinin kalıcı blok kimliği.
+pub const IRON_GEAR_ID: u32 = 151;
+/// Akan sudan mekanik güç üreten su çarkının kalıcı blok kimliği.
+pub const WATER_WHEEL_ID: u32 = 152;
+/// Yel değirmeninin mekanik ağ düğümü olan göbeğinin kalıcı blok kimliği.
+pub const WINDMILL_HUB_ID: u32 = 153;
+/// Göbeğe bağlı, yalnızca dinamik olarak çizilen yel değirmeni kanadının kimliği.
+pub const WINDMILL_BLADE_ID: u32 = 154;
+/// Mekanik güçle katı malzemeleri öğüten makine.
+pub const MECHANICAL_CRUSHER_ID: u32 = 155;
+/// Mekanik güçle ahşabı verimli kesen ve temas hasarı veren makine.
+pub const MECHANICAL_SAW_ID: u32 = 156;
+/// Kırıcıda hazırlanmış, fırında daha hızlı işlenen bakır cevheri.
+pub const CRUSHED_COPPER_ORE_ID: u32 = 157;
+/// Kırıcıda hazırlanmış, fırında daha hızlı işlenen demir cevheri.
+pub const CRUSHED_IRON_ORE_ID: u32 = 158;
+/// Hayvanlardan elde edilen kemik.
+pub const BONE_ID: u32 = 159;
+/// Kırıcıda öğütülen tarım girdisi.
+pub const BONE_MEAL_ID: u32 = 160;
+/// Kırıcıda öğütülen buğday.
+pub const FLOUR_ID: u32 = 161;
+/// Kırıcıda öğütülen kömür.
+pub const COAL_DUST_ID: u32 = 162;
+/// Mekanik güçle item entity'lerini yatay yönde taşıyan bant.
+pub const CONVEYOR_BELT_ID: u32 = 163;
+/// Suyu giriş hücresinden ayrı boru ağına aktaran mekanik tüketici.
+pub const MECHANICAL_PUMP_ID: u32 = 164;
+/// Mekanik ağdan bağımsız, olay tabanlı su taşıma hattı.
+pub const PIPE_ID: u32 = 165;
+pub const MECHANICAL_GENERATOR_ID: u32 = 166;
+pub const COPPER_CABLE_ID: u32 = 167;
+pub const ELECTRIC_LAMP_ID: u32 = 168;
+
+pub const WOODEN_SHAFT_CAPACITY: f32 = 32.0;
+pub const IRON_SHAFT_CAPACITY: f32 = 96.0;
+pub const SMALL_WOODEN_GEAR_CAPACITY: f32 = 24.0;
+pub const LARGE_WOODEN_GEAR_CAPACITY: f32 = 48.0;
+pub const IRON_GEAR_CAPACITY: f32 = 96.0;
+
 pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     let mut b = [BlockDef::AIR; 256];
 
@@ -260,6 +316,36 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[145] = item("Dürbün", 170);                           // sağ tık basılı: yakınlaştırma
     b[146] = item("Harita", 171);                           // elde tutunca kuşbakışı harita
 
+    // --- v0.2.4 Elektrik & Mekanik Çağı: şaftlar ve dişliler ---
+    // Atlas genişletilmez: ahşap parçalar kütük/kalas, demir parçalar örs
+    // yüzeylerini yeniden kullanır.
+    b[WOODEN_SHAFT_ID as usize] = dynamic_column("Ahşap Şaft", 5, 4, 1.0);
+    b[IRON_SHAFT_ID as usize] = dynamic_column("Demir Şaft", 118, 120, 2.5);
+    b[SMALL_WOODEN_GEAR_ID as usize] = dynamic_column("Küçük Ahşap Dişli", 5, 24, 1.0);
+    b[LARGE_WOODEN_GEAR_ID as usize] = dynamic_column("Büyük Ahşap Dişli", 5, 24, 1.5);
+    b[IRON_GEAR_ID as usize] = dynamic_column("Demir Dişli", 118, 120, 2.5);
+    b[WATER_WHEEL_ID as usize] = dynamic_column("Su Çarkı", 5, 24, 1.5);
+    b[WINDMILL_HUB_ID as usize] = dynamic_column("Yel Değirmeni Göbeği", 5, 4, 1.5);
+    b[WINDMILL_BLADE_ID as usize] =
+        dynamic_column("Yel Değirmeni Kanadı", 24, 24, 0.8);
+    b[MECHANICAL_CRUSHER_ID as usize] =
+        column("Mekanik Kırıcı", 118, 120, 3.0, false);
+    b[MECHANICAL_SAW_ID as usize] =
+        column("Mekanik Testere", 101, 120, 2.5, false);
+    b[CRUSHED_COPPER_ORE_ID as usize] = item("Kırılmış Bakır Cevheri", 87);
+    b[CRUSHED_IRON_ORE_ID as usize] = item("Kırılmış Demir Cevheri", 88);
+    b[BONE_ID as usize] = item("Kemik", 45);
+    b[BONE_MEAL_ID as usize] = item("Kemik Tozu", 6);
+    b[FLOUR_ID as usize] = item("Un", 6);
+    b[COAL_DUST_ID as usize] = item("Kömür Tozu", 86);
+    b[CONVEYOR_BELT_ID as usize] = column("Konveyör Bandı", 120, 121, 2.0, false);
+    b[MECHANICAL_PUMP_ID as usize] = column("Mekanik Pompa", 115, 120, 2.5, false);
+    b[PIPE_ID as usize] = uniform("Bakır Boru", 87, 1.5, false);
+    b[MECHANICAL_GENERATOR_ID as usize] =
+        column("Mekanik Jeneratör", 118, 87, 3.0, false);
+    b[COPPER_CABLE_ID as usize] = dynamic_column("Bakır Kablo", 87, 87, 1.0);
+    b[ELECTRIC_LAMP_ID as usize] = uniform("Elektrik Lambası", 87, 0.8, true);
+
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
     while wl <= 106 {
@@ -329,13 +415,126 @@ pub enum OrientKind {
 
 pub fn orient_kind(id: u32) -> OrientKind {
     match id {
-        4 | 33 | 34 | 35 | 139 => OrientKind::Axis, // kütükler + balya + kızıl kütük
-        37 | 38 | 39 | 89 => OrientKind::Facing,   // fırın, kurutma askısı, sandık, örs
+        4 | 33 | 34 | 35 | 139
+        | WOODEN_SHAFT_ID | IRON_SHAFT_ID
+        | SMALL_WOODEN_GEAR_ID | LARGE_WOODEN_GEAR_ID | IRON_GEAR_ID
+        | WATER_WHEEL_ID | WINDMILL_HUB_ID
+        | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID
+        | MECHANICAL_GENERATOR_ID => OrientKind::Axis,
+        37 | 38 | 39 | 89 | CONVEYOR_BELT_ID | MECHANICAL_PUMP_ID => OrientKind::Facing,
         115..=117 => OrientKind::SlabZ,            // yarım basamaklar
         118..=120 => OrientKind::SlabSide,         // dikey kalaslar
         66..=71 => OrientKind::Door,               // iki bloklu kapılar
-        90..=93 => OrientKind::State,              // sürülmüş toprak + ekinler
+        90..=93 | ELECTRIC_LAMP_ID => OrientKind::State,
         _ => OrientKind::None,
+    }
+}
+
+// ============================================================================
+//  MEKANİK BLOK YARDIMCILARI (v0.2.4)
+// ============================================================================
+
+/// Mekanik ağ topolojisine gerçek bir düğüm sağlayan blok kimliği mi?
+#[inline]
+pub const fn has_mechanical_node(id: u32) -> bool {
+    is_shaft(id)
+        || is_gear(id)
+        || matches!(
+            id,
+            WATER_WHEEL_ID
+                | WINDMILL_HUB_ID
+                | MECHANICAL_CRUSHER_ID
+                | MECHANICAL_SAW_ID
+                | CONVEYOR_BELT_ID
+                | MECHANICAL_PUMP_ID
+                | MECHANICAL_GENERATOR_ID
+        )
+}
+
+#[inline]
+pub const fn is_mechanical_machine(id: u32) -> bool {
+    matches!(id, MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID)
+}
+
+#[inline]
+pub const fn is_pipe(id: u32) -> bool {
+    id == PIPE_ID
+}
+
+#[inline]
+pub const fn is_electrical_block(id: u32) -> bool {
+    matches!(
+        id,
+        MECHANICAL_GENERATOR_ID | COPPER_CABLE_ID | ELECTRIC_LAMP_ID
+    )
+}
+
+/// Facing nibble used by conveyors and pumps: 0=+Y, 1=-Y, 2=+X, 3=-X.
+pub const fn facing_offset(orient: u32) -> (i32, i32, i32) {
+    match orient & 3 {
+        1 => (0, -1, 0),
+        2 => (1, 0, 0),
+        3 => (-1, 0, 0),
+        _ => (0, 1, 0),
+    }
+}
+
+/// Özel mekanik render yolunda çizilen blok kimliği mi?
+///
+/// Kanatlar ağ düğümü değildir; bağlı oldukları göbeğin hareketini görsel olarak
+/// izlerler.
+#[inline]
+pub const fn is_mechanical_visual_block(id: u32) -> bool {
+    has_mechanical_node(id) || id == WINDMILL_BLADE_ID
+}
+
+/// Mekanik yerleşim değişikliklerini kirli saymak için geniş semantik yardımcı.
+///
+/// Ağ taraması gereken yerler daha dar olan [`has_mechanical_node`] predikatını
+/// kullanmalıdır.
+#[inline]
+pub const fn is_mechanical_block(id: u32) -> bool {
+    is_mechanical_visual_block(id)
+}
+
+/// Ahşap veya demir şaft mı?
+#[inline]
+pub const fn is_shaft(id: u32) -> bool { matches!(id, WOODEN_SHAFT_ID | IRON_SHAFT_ID) }
+
+/// Küçük/büyük ahşap veya demir dişli mi?
+#[inline]
+pub const fn is_gear(id: u32) -> bool {
+    matches!(id, SMALL_WOODEN_GEAR_ID | LARGE_WOODEN_GEAR_ID | IRON_GEAR_ID)
+}
+
+/// Şaftın taşıyabileceği azami mekanik yük (`None`: şaft değil).
+#[inline]
+pub const fn shaft_capacity(id: u32) -> Option<f32> {
+    match id {
+        WOODEN_SHAFT_ID => Some(WOODEN_SHAFT_CAPACITY),
+        IRON_SHAFT_ID => Some(IRON_SHAFT_CAPACITY),
+        _ => None,
+    }
+}
+
+/// Dişlinin taşıyabileceği azami mekanik yük (`None`: dişli değil).
+#[inline]
+pub const fn gear_capacity(id: u32) -> Option<f32> {
+    match id {
+        SMALL_WOODEN_GEAR_ID => Some(SMALL_WOODEN_GEAR_CAPACITY),
+        LARGE_WOODEN_GEAR_ID => Some(LARGE_WOODEN_GEAR_CAPACITY),
+        IRON_GEAR_ID => Some(IRON_GEAR_CAPACITY),
+        _ => None,
+    }
+}
+
+/// Dişlinin yarıçap sınıfı: küçük/demir `0`, büyük ahşap `1`.
+#[inline]
+pub const fn gear_order(id: u32) -> Option<u8> {
+    match id {
+        SMALL_WOODEN_GEAR_ID | IRON_GEAR_ID => Some(0),
+        LARGE_WOODEN_GEAR_ID => Some(1),
+        _ => None,
     }
 }
 
@@ -487,7 +686,7 @@ pub fn repair_material(id: u32) -> Option<u32> {
 /// Genel "blok koy" akışıyla dünyaya YERLEŞTİRİLEMEZ id'ler.
 /// (Kapı altları 66/68/70 özel yerleştirme akışıyla konur, burada yok.)
 pub fn is_pure_item(id: u32) -> bool {
-    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 95..=99 | 107..=109 | 113 | 114 | 121..=136 | 145 | 146)
+    matches!(id, 46..=52 | 55..=65 | 67 | 69 | 71 | 72..=88 | 95..=99 | 107..=109 | 113 | 114 | 121..=136 | 145 | 146 | 157..=162)
 }
 
 /// Aletin/zırhın tam dayanıklılığı (0 = aşınmaz).
@@ -584,6 +783,8 @@ pub fn face_tex(id: u32, orient: u32, face_id: u8) -> u16 {
             // Sürülmüş toprak: üst yüz ıslaklığa göre kuru (122) / ıslak (123)
             if id == 90 && face_id == 0 {
                 if orient & 1 == 1 { 123 } else { 122 }
+            } else if id == ELECTRIC_LAMP_ID && orient & 1 == 1 {
+                10
             } else {
                 d.faces[face_id as usize]
             }
@@ -605,7 +806,9 @@ pub fn get_block_hardness(block_type: u32) -> f32 {
 pub fn can_harvest_block(tool_id: u32, block_type: u32) -> bool {
     let need = match block_type {
         2 | 13 | 16 | 17 | 137 => 1, // taş, kireçtaşı, kömür, bakır, bazalt → kazma
-        18 => 2,                     // demir cevheri → en az bakır kazma
+        18 | IRON_SHAFT_ID | IRON_GEAR_ID | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID
+        | CONVEYOR_BELT_ID | MECHANICAL_PUMP_ID | MECHANICAL_GENERATOR_ID
+        | COPPER_CABLE_ID => 2,
         19 => 3,                     // obsidyen → en az demir kazma
         _ => 0,
     };
@@ -626,13 +829,18 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
 
     let base = if is_axe {
         match block_type {
-            4 | 33 | 34 | 35 | 139 => tier_speed,                        // kütükler + balya
+            4 | 33 | 34 | 35 | 139
+            | WOODEN_SHAFT_ID | SMALL_WOODEN_GEAR_ID | LARGE_WOODEN_GEAR_ID
+            | WATER_WHEEL_ID | WINDMILL_HUB_ID | WINDMILL_BLADE_ID => tier_speed,
             110..=112 | 115..=120 | 23..=25 | 36 | 38 | 39 | 66..=71 | 141..=144 => tier_speed, // ahşap + mantar
             _ => 1.0,
         }
     } else if is_pick {
         match block_type {
-            2 | 13 | 16..=22 | 89 | 137 => tier_speed, // taş, madenler, işlenmiş taşlar, örs, bazalt
+            2 | 13 | 16..=22 | 89 | 137 | IRON_SHAFT_ID | IRON_GEAR_ID
+            | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID | CONVEYOR_BELT_ID
+            | MECHANICAL_PUMP_ID | PIPE_ID | MECHANICAL_GENERATOR_ID
+            | COPPER_CABLE_ID | ELECTRIC_LAMP_ID => tier_speed,
             _ => 1.0,
         }
     } else if is_shovel(tool_id) {
@@ -654,7 +862,10 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     };
 
     // Taş/maden ve uygun kazma yoksa 10 kat yavaş kır
-    if matches!(block_type, 2 | 13 | 16 | 17 | 18 | 19) && pickaxe_tier(tool_id) == 0 {
+    if matches!(
+        block_type,
+        2 | 13 | 16 | 17 | 18 | 19 | IRON_SHAFT_ID | IRON_GEAR_ID
+    ) && pickaxe_tier(tool_id) == 0 {
         return 0.1;
     }
 
@@ -746,5 +957,182 @@ mod tests {
         assert!(can_harvest_block(74, 18));
         assert!(!can_harvest_block(74, 19));
         assert!(can_harvest_block(77, 19));
+    }
+
+    #[test]
+    fn shaft_ids_have_placeable_dynamic_definitions() {
+        assert_eq!(WOODEN_SHAFT_ID, 147);
+        assert_eq!(IRON_SHAFT_ID, 148);
+        assert_ne!(WOODEN_SHAFT_ID, IRON_SHAFT_ID);
+        assert_eq!(def(WOODEN_SHAFT_ID).name, "Ahşap Şaft");
+        assert_eq!(def(IRON_SHAFT_ID).name, "Demir Şaft");
+        assert!(matches!(def(WOODEN_SHAFT_ID).render, RenderType::Dynamic));
+        assert!(matches!(def(IRON_SHAFT_ID).render, RenderType::Dynamic));
+        assert!(!is_pure_item(WOODEN_SHAFT_ID));
+        assert!(!is_pure_item(IRON_SHAFT_ID));
+        assert!(is_mechanical_block(WOODEN_SHAFT_ID));
+        assert!(is_mechanical_block(IRON_SHAFT_ID));
+    }
+
+    #[test]
+    fn shafts_use_axis_orientation() {
+        assert!(matches!(orient_kind(WOODEN_SHAFT_ID), OrientKind::Axis));
+        assert!(matches!(orient_kind(IRON_SHAFT_ID), OrientKind::Axis));
+        let wood = def(WOODEN_SHAFT_ID);
+        assert_eq!(face_tex(WOODEN_SHAFT_ID, 1, 4), wood.faces[0]);
+        assert_eq!(face_tex(WOODEN_SHAFT_ID, 2, 2), wood.faces[0]);
+    }
+
+    #[test]
+    fn shaft_capacity_and_tools_follow_material() {
+        let wood = shaft_capacity(WOODEN_SHAFT_ID).unwrap();
+        let iron = shaft_capacity(IRON_SHAFT_ID).unwrap();
+        assert_eq!(wood, WOODEN_SHAFT_CAPACITY);
+        assert_eq!(iron, IRON_SHAFT_CAPACITY);
+        assert!(iron > wood);
+        assert_eq!(shaft_capacity(2), None);
+        assert!(get_tool_speed_multiplier(113, WOODEN_SHAFT_ID) > 1.0);
+        assert_eq!(get_tool_speed_multiplier(114, WOODEN_SHAFT_ID), 1.0);
+        assert!(get_tool_speed_multiplier(74, IRON_SHAFT_ID) > 1.0);
+        assert_eq!(get_tool_speed_multiplier(73, IRON_SHAFT_ID), 0.1);
+        assert!(!can_harvest_block(114, IRON_SHAFT_ID));
+        assert!(can_harvest_block(74, IRON_SHAFT_ID));
+    }
+
+    #[test]
+    fn gear_definitions_capacity_order_and_tools_follow_material() {
+        assert_eq!(SMALL_WOODEN_GEAR_ID, 149);
+        assert_eq!(LARGE_WOODEN_GEAR_ID, 150);
+        assert_eq!(IRON_GEAR_ID, 151);
+
+        for id in [SMALL_WOODEN_GEAR_ID, LARGE_WOODEN_GEAR_ID, IRON_GEAR_ID] {
+            assert!(matches!(def(id).render, RenderType::Dynamic));
+            assert!(matches!(orient_kind(id), OrientKind::Axis));
+            assert!(is_gear(id));
+            assert!(is_mechanical_block(id));
+            assert!(!is_pure_item(id));
+        }
+
+        assert_eq!(gear_capacity(SMALL_WOODEN_GEAR_ID), Some(SMALL_WOODEN_GEAR_CAPACITY));
+        assert_eq!(gear_capacity(LARGE_WOODEN_GEAR_ID), Some(LARGE_WOODEN_GEAR_CAPACITY));
+        assert_eq!(gear_capacity(IRON_GEAR_ID), Some(IRON_GEAR_CAPACITY));
+        assert_eq!(gear_capacity(2), None);
+        assert_eq!(gear_order(SMALL_WOODEN_GEAR_ID), Some(0));
+        assert_eq!(gear_order(LARGE_WOODEN_GEAR_ID), Some(1));
+        assert_eq!(gear_order(IRON_GEAR_ID), Some(0));
+        assert_eq!(gear_order(2), None);
+
+        assert!(get_tool_speed_multiplier(113, SMALL_WOODEN_GEAR_ID) > 1.0);
+        assert!(get_tool_speed_multiplier(113, LARGE_WOODEN_GEAR_ID) > 1.0);
+        assert_eq!(get_tool_speed_multiplier(114, SMALL_WOODEN_GEAR_ID), 1.0);
+        assert!(get_tool_speed_multiplier(74, IRON_GEAR_ID) > 1.0);
+        assert_eq!(get_tool_speed_multiplier(73, IRON_GEAR_ID), 0.1);
+        assert!(!can_harvest_block(114, IRON_GEAR_ID));
+        assert!(can_harvest_block(74, IRON_GEAR_ID));
+    }
+
+    #[test]
+    fn renewable_source_ids_and_dynamic_roles_are_stable() {
+        assert_eq!(WATER_WHEEL_ID, 152);
+        assert_eq!(WINDMILL_HUB_ID, 153);
+        assert_eq!(WINDMILL_BLADE_ID, 154);
+
+        for id in [WATER_WHEEL_ID, WINDMILL_HUB_ID, WINDMILL_BLADE_ID] {
+            assert!(matches!(def(id).render, RenderType::Dynamic));
+            assert!(!is_pure_item(id));
+            assert!(is_mechanical_visual_block(id));
+            assert!(is_mechanical_block(id));
+        }
+
+        assert_eq!(def(WATER_WHEEL_ID).name, "Su Çarkı");
+        assert_eq!(def(WINDMILL_HUB_ID).name, "Yel Değirmeni Göbeği");
+        assert_eq!(def(WINDMILL_BLADE_ID).name, "Yel Değirmeni Kanadı");
+    }
+
+    #[test]
+    fn renewable_sources_are_axis_nodes_but_blades_are_visual_only() {
+        assert!(matches!(orient_kind(WATER_WHEEL_ID), OrientKind::Axis));
+        assert!(matches!(orient_kind(WINDMILL_HUB_ID), OrientKind::Axis));
+        assert!(matches!(orient_kind(WINDMILL_BLADE_ID), OrientKind::None));
+
+        assert!(has_mechanical_node(WATER_WHEEL_ID));
+        assert!(has_mechanical_node(WINDMILL_HUB_ID));
+        assert!(!has_mechanical_node(WINDMILL_BLADE_ID));
+        assert!(!has_mechanical_node(2));
+        assert!(!is_mechanical_visual_block(2));
+
+        let wheel = def(WATER_WHEEL_ID);
+        assert_eq!(face_tex(WATER_WHEEL_ID, 1, 4), wheel.faces[0]);
+        assert_eq!(face_tex(WATER_WHEEL_ID, 2, 2), wheel.faces[0]);
+    }
+
+    #[test]
+    fn phase_four_machine_and_material_ids_are_stable() {
+        assert_eq!(MECHANICAL_CRUSHER_ID, 155);
+        assert_eq!(MECHANICAL_SAW_ID, 156);
+        assert_eq!(CRUSHED_COPPER_ORE_ID, 157);
+        assert_eq!(CRUSHED_IRON_ORE_ID, 158);
+        assert_eq!(BONE_ID, 159);
+        assert_eq!(BONE_MEAL_ID, 160);
+        assert_eq!(FLOUR_ID, 161);
+        assert_eq!(COAL_DUST_ID, 162);
+        for id in [MECHANICAL_CRUSHER_ID, MECHANICAL_SAW_ID] {
+            assert!(is_mechanical_machine(id));
+            assert!(has_mechanical_node(id));
+            assert!(matches!(orient_kind(id), OrientKind::Axis));
+            assert!(!is_pure_item(id));
+            assert!(!can_harvest_block(114, id));
+            assert!(can_harvest_block(74, id));
+        }
+        for id in [
+            CRUSHED_COPPER_ORE_ID,
+            CRUSHED_IRON_ORE_ID,
+            BONE_ID,
+            BONE_MEAL_ID,
+            FLOUR_ID,
+            COAL_DUST_ID,
+        ] {
+            assert!(is_pure_item(id));
+        }
+    }
+
+    #[test]
+    fn phase_five_transport_and_fluid_ids_are_stable() {
+        assert_eq!(CONVEYOR_BELT_ID, 163);
+        assert_eq!(MECHANICAL_PUMP_ID, 164);
+        assert_eq!(PIPE_ID, 165);
+        for id in [CONVEYOR_BELT_ID, MECHANICAL_PUMP_ID] {
+            assert!(has_mechanical_node(id));
+            assert!(matches!(orient_kind(id), OrientKind::Facing));
+            assert!(!is_pure_item(id));
+            assert!(can_harvest_block(74, id));
+        }
+        assert!(is_pipe(PIPE_ID));
+        assert!(!has_mechanical_node(PIPE_ID));
+        assert!(matches!(orient_kind(PIPE_ID), OrientKind::None));
+        assert_eq!(facing_offset(0), (0, 1, 0));
+        assert_eq!(facing_offset(3), (-1, 0, 0));
+    }
+
+    #[test]
+    fn phase_six_electrical_ids_roles_and_lamp_state_are_stable() {
+        assert_eq!(MECHANICAL_GENERATOR_ID, 166);
+        assert_eq!(COPPER_CABLE_ID, 167);
+        assert_eq!(ELECTRIC_LAMP_ID, 168);
+        assert!(has_mechanical_node(MECHANICAL_GENERATOR_ID));
+        assert!(is_electrical_block(MECHANICAL_GENERATOR_ID));
+        assert!(matches!(
+            orient_kind(MECHANICAL_GENERATOR_ID),
+            OrientKind::Axis
+        ));
+        assert!(!has_mechanical_node(COPPER_CABLE_ID));
+        assert!(is_electrical_block(COPPER_CABLE_ID));
+        assert!(matches!(def(COPPER_CABLE_ID).render, RenderType::Dynamic));
+        assert!(matches!(orient_kind(ELECTRIC_LAMP_ID), OrientKind::State));
+        assert!(light_transparent(ELECTRIC_LAMP_ID));
+        assert_ne!(
+            face_tex(ELECTRIC_LAMP_ID, 0, 0),
+            face_tex(ELECTRIC_LAMP_ID, 1, 0)
+        );
     }
 }

@@ -17,6 +17,40 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetItemStack {
+    pub block_id: u32,
+    pub count: u32,
+    pub data: u32,
+}
+
+/// Host-authored gameplay snapshot for one loaded automation block.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AutomationState {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub block_id: u32,
+    pub running: bool,
+    pub rpm: f32,
+    pub direction: i8,
+    pub produced: f32,
+    pub consumed: f32,
+    pub capacity: f32,
+    pub progress: f32,
+    pub error: u8,
+    pub input: Option<NetItemStack>,
+    pub output: Option<NetItemStack>,
+    pub lamp_lit: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MachineInventoryAction {
+    DepositInput(NetItemStack),
+    TakeInput { count: u32 },
+    TakeOutput { count: u32 },
+}
+
 /// Ağ üzerinden gidip gelen mesajlar. (Aşamalı: chunk aktarımı, varlık senkronu,
 /// sohbet vb. ilerleyen adımlarda eklenecek.)
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -32,6 +66,15 @@ pub enum NetMessage {
     PlayerLeft { id: u32 },
     /// blok değişikliği (koy/kır) — host-yetkili yayılır
     BlockChange { x: i32, y: i32, z: i32, block: u32 },
+    /// client → host intent. Host validates range/state and publishes the
+    /// resulting authoritative [`BlockChange`].
+    BlockEditRequest {
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: u32,
+    },
     /// client → host: dünya yüklendi, host'un dünyasını iste
     RequestWorld,
     /// host → client: host'un yüklü chunk'larının verisi (cx,cy,cz, RLE-kodlu bloklar).
@@ -64,6 +107,22 @@ pub enum NetMessage {
     /// oyuncudan oyuncuya vuruş (PvP). Saldıran yollar; host herkese relay'ler;
     /// yalnızca target_id == kendi id'si olan oyuncu hasarı+geri itmeyi uygular.
     PlayerHit { target_id: u32, damage: f32, knockback: [f32; 3] },
+    /// Host → client: changed automation gameplay states at 5 Hz, or a full
+    /// snapshot after joining. Graph internals are deliberately not sent.
+    AutomationStates {
+        sequence: u64,
+        full: bool,
+        states: Vec<AutomationState>,
+    },
+    /// client → host machine inventory intent. Only the host mutates the
+    /// machine; withdrawals return through [`GiveItem`].
+    MachineInventoryRequest {
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        action: MachineInventoryAction,
+    },
 }
 
 /// Host veya client bağlantısı. Saf taşıma — mantık app'te.
@@ -290,5 +349,55 @@ mod tests {
         assert!(matches!(left, NetMessage::PlayerLeft { id: 1 }), "{left:?}");
 
         host.shutdown();
+    }
+
+    #[test]
+    fn automation_packet_serialization_preserves_machine_state() {
+        let message = NetMessage::AutomationStates {
+            sequence: 42,
+            full: true,
+            states: vec![AutomationState {
+                x: -17,
+                y: 3,
+                z: 9,
+                block_id: crate::blocks::MECHANICAL_CRUSHER_ID,
+                running: true,
+                rpm: 18.5,
+                direction: -1,
+                produced: 32.0,
+                consumed: 12.0,
+                capacity: 64.0,
+                progress: 0.625,
+                error: 0,
+                input: Some(NetItemStack {
+                    block_id: 56,
+                    count: 2,
+                    data: 0,
+                }),
+                output: Some(NetItemStack {
+                    block_id: crate::blocks::CRUSHED_COPPER_ORE_ID,
+                    count: 1,
+                    data: 0,
+                }),
+                lamp_lit: false,
+            }],
+        };
+        let bytes = bincode::serialize(&message).unwrap();
+        let decoded: NetMessage = bincode::deserialize(&bytes).unwrap();
+        match decoded {
+            NetMessage::AutomationStates {
+                sequence,
+                full,
+                states,
+            } => {
+                assert_eq!(sequence, 42);
+                assert!(full);
+                assert_eq!(states.len(), 1);
+                assert_eq!(states[0].direction, -1);
+                assert_eq!(states[0].input.unwrap().count, 2);
+                assert!((states[0].progress - 0.625).abs() < f32::EPSILON);
+            }
+            other => panic!("AutomationStates beklenirken {other:?} geldi"),
+        }
     }
 }

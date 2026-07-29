@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ItemStack {
     pub block_id: u32,
     pub count: u32,
@@ -160,7 +160,7 @@ impl Inventory {
         }
     }
     
-    pub fn handle_left_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32, mut active_chest: Option<&mut Vec<Option<ItemStack>>>, active_furnace: Option<&mut crate::app::furnace::FurnaceState>) {
+    pub fn handle_left_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32, mut active_chest: Option<&mut Vec<Option<ItemStack>>>, active_furnace: Option<&mut crate::app::furnace::FurnaceState>, active_machine: Option<&mut crate::automation::machines::MachineState>) {
         let slot_size = 28.0 * ui_scale;
 
         // Helper to check if click is inside a rect
@@ -245,6 +245,45 @@ impl Inventory {
             }
         }
 
+        if let Some(machine) = active_machine {
+            let input_x = cx - 2.5 * slot_size;
+            let input_y = cy - 4.75 * slot_size;
+            let output_x = cx + 1.0 * slot_size;
+            let output_y = cy - 3.75 * slot_size;
+            if is_inside(input_x, input_y, slot_size, slot_size) {
+                let accepted = self.dragged_item.map_or(true, |item| {
+                    crate::automation::machines::machine_recipe(machine.kind, item.block_id)
+                        .is_some()
+                });
+                if accepted {
+                    swap_or_merge(&mut machine.input, &mut self.dragged_item);
+                }
+                return;
+            }
+            if is_inside(output_x, output_y, slot_size, slot_size) {
+                if self.dragged_item.is_none() {
+                    self.dragged_item = machine.output.take();
+                } else if let (Some(dragged), Some(output)) =
+                    (self.dragged_item.as_mut(), machine.output.as_mut())
+                {
+                    if dragged.block_id == output.block_id && dragged.data == output.data {
+                        let take = ItemStack::stack_limit(dragged.block_id)
+                            .saturating_sub(dragged.count)
+                            .min(output.count);
+                        dragged.count += take;
+                        output.count -= take;
+                        if output.count == 0 {
+                            machine.output = None;
+                        }
+                    }
+                }
+                return;
+            }
+            if is_inside(input_x, cy - 2.75 * slot_size, slot_size, slot_size) {
+                return;
+            }
+        }
+
         // 0. Check Chest UI
         if let Some(chest) = active_chest.as_mut() {
             let chest_start_x = cx - 4.0 * slot_size;
@@ -325,7 +364,7 @@ impl Inventory {
         }
     }
     
-    pub fn handle_right_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32, mut active_chest: Option<&mut Vec<Option<ItemStack>>>, active_furnace: Option<&mut crate::app::furnace::FurnaceState>) {
+    pub fn handle_right_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32, mut active_chest: Option<&mut Vec<Option<ItemStack>>>, active_furnace: Option<&mut crate::app::furnace::FurnaceState>, active_machine: Option<&mut crate::automation::machines::MachineState>) {
         let slot_size = 28.0 * ui_scale;
 
         let is_inside = |x, y, w, h| mx >= x && mx <= x + w && my >= y && my <= y + h;
@@ -403,6 +442,32 @@ impl Inventory {
                 if self.dragged_item.is_none() {
                     self.dragged_item = f.output.take();
                 }
+                return;
+            }
+        }
+
+        if let Some(machine) = active_machine {
+            let input_x = cx - 2.5 * slot_size;
+            let input_y = cy - 4.75 * slot_size;
+            let output_x = cx + 1.0 * slot_size;
+            let output_y = cy - 3.75 * slot_size;
+            if is_inside(input_x, input_y, slot_size, slot_size) {
+                let accepted = self.dragged_item.map_or(true, |item| {
+                    crate::automation::machines::machine_recipe(machine.kind, item.block_id)
+                        .is_some()
+                });
+                if accepted {
+                    move_one(&mut machine.input, &mut self.dragged_item);
+                }
+                return;
+            }
+            if is_inside(output_x, output_y, slot_size, slot_size) {
+                if self.dragged_item.is_none() {
+                    self.dragged_item = machine.output.take();
+                }
+                return;
+            }
+            if is_inside(input_x, cy - 2.75 * slot_size, slot_size, slot_size) {
                 return;
             }
         }
@@ -602,6 +667,107 @@ impl Inventory {
         add_if_exact_types(145, 1, &[(8, 2), (59, 1)]);     // Dürbün: 2 Cam + İşlenmiş Bakır
         add_if_exact_types(146, 1, &[(110, 4), (107, 1)]);  // Harita: 4 Kalas + Deri
 
+        // Elektrik & Mekanik Çağı. Ahşap tarifler her kalas türüyle ayrı ve
+        // exact-type olarak tanımlanır; böylece mevcut tariflerle belirsiz bir
+        // eşleşme oluşmaz. Karışık kalaslar sandık tarifine özgü kalır.
+        const PLANK_IDS: [u32; 7] = [23, 24, 25, 110, 111, 112, 141];
+        for plank_id in PLANK_IDS {
+            add_if_exact_types(
+                crate::blocks::WOODEN_SHAFT_ID,
+                2,
+                &[(plank_id, 2), (45, 1)],
+            );
+            add_if_exact_types(
+                crate::blocks::SMALL_WOODEN_GEAR_ID,
+                1,
+                &[(plank_id, 4), (46, 2)],
+            );
+            add_if_exact_types(
+                crate::blocks::LARGE_WOODEN_GEAR_ID,
+                1,
+                &[(plank_id, 8), (45, 4), (46, 2)],
+            );
+            add_if_exact_types(
+                crate::blocks::WATER_WHEEL_ID,
+                1,
+                &[
+                    (plank_id, 8),
+                    (crate::blocks::WOODEN_SHAFT_ID, 1),
+                    (46, 2),
+                ],
+            );
+            add_if_exact_types(
+                crate::blocks::WINDMILL_HUB_ID,
+                1,
+                &[
+                    (plank_id, 6),
+                    (crate::blocks::IRON_SHAFT_ID, 1),
+                    (crate::blocks::SMALL_WOODEN_GEAR_ID, 1),
+                ],
+            );
+            add_if_exact_types(
+                crate::blocks::WINDMILL_BLADE_ID,
+                2,
+                &[(plank_id, 3), (45, 2), (46, 1)],
+            );
+        }
+        // Tür kombinasyonları mekanik parçaların birbirini çoğaltmasını önler.
+        // Sistem fazla miktarı kabul ettiği için demir şaft malzemeleri mevcut
+        // aletleri de seçenek olarak gösterebilir; ek çubuk, standart alet
+        // malzemelerinin yanlışlıkla şaft seçeneği açmasını engeller.
+        add_if_exact_types(
+            crate::blocks::IRON_SHAFT_ID,
+            2,
+            &[(60, 2), (45, 2), (46, 1)],
+        );
+        add_if_exact_types(
+            crate::blocks::IRON_GEAR_ID,
+            1,
+            &[(60, 4), (59, 1), (45, 1)],
+        );
+        add_if_exact_types(
+            crate::blocks::MECHANICAL_CRUSHER_ID,
+            1,
+            &[(2, 8), (60, 4), (crate::blocks::IRON_GEAR_ID, 1)],
+        );
+        add_if_exact_types(
+            crate::blocks::MECHANICAL_SAW_ID,
+            1,
+            &[(110, 6), (60, 3), (crate::blocks::IRON_GEAR_ID, 1)],
+        );
+        add_if_exact_types(99, 1, &[(crate::blocks::FLOUR_ID, 2)]);
+        add_if_exact_types(
+            crate::blocks::CONVEYOR_BELT_ID,
+            4,
+            &[(110, 6), (60, 2), (46, 1)],
+        );
+        add_if_exact_types(
+            crate::blocks::MECHANICAL_PUMP_ID,
+            1,
+            &[(60, 6), (59, 2), (crate::blocks::IRON_GEAR_ID, 1)],
+        );
+        add_if_exact_types(crate::blocks::PIPE_ID, 4, &[(59, 3)]);
+        add_if_exact_types(
+            crate::blocks::MECHANICAL_GENERATOR_ID,
+            1,
+            &[
+                (59, 6),
+                (60, 4),
+                (crate::blocks::IRON_GEAR_ID, 1),
+                (crate::blocks::IRON_SHAFT_ID, 1),
+            ],
+        );
+        add_if_exact_types(
+            crate::blocks::COPPER_CABLE_ID,
+            6,
+            &[(59, 3), (46, 1)],
+        );
+        add_if_exact_types(
+            crate::blocks::ELECTRIC_LAMP_ID,
+            1,
+            &[(crate::blocks::COPPER_CABLE_ID, 2), (8, 4), (60, 1)],
+        );
+
         // Sandık (39) - Herhangi bir kombinasyonda 10 Kalas + 2 Çubuk
         let mut plank_count = 0;
         let mut planks_in_mat = std::collections::HashMap::new();
@@ -757,5 +923,204 @@ mod tests {
         assert_eq!(inv.slots[0].unwrap().data, 1);
         assert!(inv.wear_selected(), "1 → 0: kırılmalı");
         assert!(inv.slots[0].is_none(), "kırılan eşya yok olmalı");
+    }
+
+    fn recipe_options(items: &[(u32, u32)]) -> Vec<(u32, u32, std::collections::HashMap<u32, u32>)> {
+        let mut inv = Inventory::new();
+        for (slot, &(block_id, count)) in items.iter().enumerate() {
+            inv.crafting_mat[slot] = Some(ItemStack { block_id, count, data: 0 });
+        }
+        inv.get_craftable_options()
+    }
+
+    #[test]
+    fn mechanical_recipes_are_reachable_without_duplicate_output_options() {
+        let cases = [
+            (crate::blocks::WOODEN_SHAFT_ID, 2, vec![(110, 2), (45, 1)]),
+            (crate::blocks::IRON_SHAFT_ID, 2, vec![(60, 2), (45, 2), (46, 1)]),
+            (crate::blocks::SMALL_WOODEN_GEAR_ID, 1, vec![(110, 4), (46, 2)]),
+            (crate::blocks::LARGE_WOODEN_GEAR_ID, 1, vec![(110, 8), (45, 4), (46, 2)]),
+            (crate::blocks::IRON_GEAR_ID, 1, vec![(60, 4), (59, 1), (45, 1)]),
+        ];
+
+        for (result_id, expected_yield, items) in cases {
+            let options = recipe_options(&items);
+            let matching: Vec<_> = options.iter().filter(|option| option.0 == result_id).collect();
+            assert_eq!(matching.len(), 1, "mekanik tarif tam bir kez görünmeli: {result_id}");
+            assert_eq!(matching[0].1, expected_yield);
+        }
+    }
+
+    #[test]
+    fn powered_machine_recipes_are_exact_and_reachable() {
+        let cases = [
+            (
+                crate::blocks::MECHANICAL_CRUSHER_ID,
+                vec![(2, 8), (60, 4), (crate::blocks::IRON_GEAR_ID, 1)],
+            ),
+            (
+                crate::blocks::MECHANICAL_SAW_ID,
+                vec![(110, 6), (60, 3), (crate::blocks::IRON_GEAR_ID, 1)],
+            ),
+        ];
+        for (result, ingredients) in cases {
+            let options = recipe_options(&ingredients);
+            assert_eq!(
+                options.iter().filter(|option| option.0 == result).count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn transport_and_pump_recipes_are_exact_and_reachable() {
+        let cases = [
+            (
+                crate::blocks::CONVEYOR_BELT_ID,
+                4,
+                vec![(110, 6), (60, 2), (46, 1)],
+            ),
+            (
+                crate::blocks::MECHANICAL_PUMP_ID,
+                1,
+                vec![(60, 6), (59, 2), (crate::blocks::IRON_GEAR_ID, 1)],
+            ),
+            (crate::blocks::PIPE_ID, 4, vec![(59, 3)]),
+        ];
+        for (result, expected_yield, ingredients) in cases {
+            let options = recipe_options(&ingredients);
+            let matching: Vec<_> = options
+                .iter()
+                .filter(|option| option.0 == result)
+                .collect();
+            assert_eq!(matching.len(), 1);
+            assert_eq!(matching[0].1, expected_yield);
+        }
+    }
+
+    #[test]
+    fn electrical_progression_recipes_are_exact_and_copper_driven() {
+        let cases = [
+            (
+                crate::blocks::MECHANICAL_GENERATOR_ID,
+                1,
+                vec![
+                    (59, 6),
+                    (60, 4),
+                    (crate::blocks::IRON_GEAR_ID, 1),
+                    (crate::blocks::IRON_SHAFT_ID, 1),
+                ],
+            ),
+            (
+                crate::blocks::COPPER_CABLE_ID,
+                6,
+                vec![(59, 3), (46, 1)],
+            ),
+            (
+                crate::blocks::ELECTRIC_LAMP_ID,
+                1,
+                vec![(crate::blocks::COPPER_CABLE_ID, 2), (8, 4), (60, 1)],
+            ),
+        ];
+        for (result, expected_yield, ingredients) in cases {
+            let options = recipe_options(&ingredients);
+            let matching: Vec<_> = options
+                .iter()
+                .filter(|option| option.0 == result)
+                .collect();
+            assert_eq!(matching.len(), 1);
+            assert_eq!(matching[0].1, expected_yield);
+        }
+    }
+
+    #[test]
+    fn wooden_mechanical_recipes_accept_each_plank_family_but_reject_extra_types() {
+        for plank_id in [23, 24, 25, 110, 111, 112, 141] {
+            let options = recipe_options(&[(plank_id, 4), (46, 2)]);
+            assert!(
+                options.iter().any(|option| option.0 == crate::blocks::SMALL_WOODEN_GEAR_ID),
+                "kalas türü {plank_id} küçük dişli yapabilmeli"
+            );
+        }
+
+        let with_extra_type = recipe_options(&[(110, 4), (46, 2), (45, 1)]);
+        assert!(
+            with_extra_type
+                .iter()
+                .all(|option| option.0 != crate::blocks::SMALL_WOODEN_GEAR_ID),
+            "tarifte olmayan ek tür exact-type eşleşmesini bozmalı"
+        );
+    }
+
+    #[test]
+    fn renewable_source_recipes_accept_every_plank_family_once() {
+        for plank_id in [23, 24, 25, 110, 111, 112, 141] {
+            let cases = [
+                (
+                    crate::blocks::WATER_WHEEL_ID,
+                    1,
+                    vec![
+                        (plank_id, 8),
+                        (crate::blocks::WOODEN_SHAFT_ID, 1),
+                        (46, 2),
+                    ],
+                ),
+                (
+                    crate::blocks::WINDMILL_HUB_ID,
+                    1,
+                    vec![
+                        (plank_id, 6),
+                        (crate::blocks::IRON_SHAFT_ID, 1),
+                        (crate::blocks::SMALL_WOODEN_GEAR_ID, 1),
+                    ],
+                ),
+                (
+                    crate::blocks::WINDMILL_BLADE_ID,
+                    2,
+                    vec![(plank_id, 3), (45, 2), (46, 1)],
+                ),
+            ];
+
+            for (result_id, expected_yield, ingredients) in cases {
+                let options = recipe_options(&ingredients);
+                let matching: Vec<_> =
+                    options.iter().filter(|option| option.0 == result_id).collect();
+                assert_eq!(
+                    matching.len(),
+                    1,
+                    "kaynak tarifi kalas {plank_id} için tek olmalı: {result_id}"
+                );
+                assert_eq!(matching[0].1, expected_yield);
+                assert_eq!(
+                    options
+                        .iter()
+                        .filter(|option| matches!(
+                            option.0,
+                            crate::blocks::WATER_WHEEL_ID
+                                | crate::blocks::WINDMILL_HUB_ID
+                                | crate::blocks::WINDMILL_BLADE_ID
+                        ))
+                        .count(),
+                    1,
+                    "kaynak tarifleri birbirleriyle çakışmamalı: {result_id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn renewable_source_recipes_reject_unlisted_item_types() {
+        let with_extra_type = recipe_options(&[
+            (110, 3),
+            (45, 2),
+            (46, 1),
+            (2, 1),
+        ]);
+        assert!(
+            with_extra_type
+                .iter()
+                .all(|option| option.0 != crate::blocks::WINDMILL_BLADE_ID),
+            "tarifte olmayan taş, kanat tarifini geçersiz kılmalı"
+        );
     }
 }
