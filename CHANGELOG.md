@@ -4,6 +4,37 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 
 ---
 
+## [Yayınlanmamış] — "Performans & Yeni Görünüm"
+
+### Performans (FPS)
+* **İki kare uçuşta (frames in flight):** CPU bir sonraki kareyi hazırlarken GPU öncekini çiziyor; eskiden her karenin başında GPU'nun bitmesi bekleniyordu.
+* **Mesh verisi artık ekran kartı belleğinde (VRAM):** Chunk köşe/indeks verileri her karede PCIe üzerinden ana bellekten okunuyordu. Artık GPU-yerel megabuffer'da; yeni mesh'ler kare-başı yükleme alanından komut tamponu içinde kopyalanıyor ve kare başına bayt bütçesiyle akıyor (yüklenirken takılma yok). Megabuffer boyutu ekran kartı belleğine göre ayarlanıyor.
+* **Görüş konisi (frustum) elemesi:** Kameranın görmediği chunk'lar çizilmiyor (tipik olarak yarıdan fazlası elenir). Opak chunk'lar yakından uzağa sıralanıyor (erken derinlik reddi).
+* **Kalıcı eşlenmiş tamponlar:** UBO, yazı, model ve dinamik geometri tamponları her karede map/unmap edilmiyor.
+* **Arayüz shader'ı yalnızca gereken bölgede:** Oyun sırasında tam ekran SDF arayüz geçişi yalnızca alt HUD şeridi ve nişangah bölgesinde çalışıyor.
+* **Chunk akışı yeniden yazıldı:** Eskiden her chunk geçişinde dikey katmanların bir kısmı silinip hemen yeniden üretiliyordu; artık üretim/örme yakından uzağa sıralı, tutma alanı histerezisli ve kare başına tarama maliyeti sabit. Komşusu hazır olmayan chunk örülmüyor (çift örme yok), bloksuz chunk'lar işçiye gönderilmiyor.
+* **Efekt sesleri bellekte:** Her çalışta yeniden OGG çözülmüyor.
+* Aynı tohum ve eşdeğer görüş mesafesinde yazılımsal GPU (lavapipe) ölçümünde bile ~%27 daha yüksek FPS; gerçek ekran kartlarında VRAM ve çift kare kazancıyla fark daha büyük.
+
+### Yeni Özellikler
+* **Okunabilir FPS göstergesi:** Sol üstte koyu panel üzerinde kalın, gölgeli, renk kodlu (yeşil ≥60 / sarı ≥30 / kırmızı) FPS + kare süresi + %1 düşük FPS.
+* **F3 paneli artık ekranda:** FPS, CPU kare süresi, sunum modu, konum, chunk durumu, görünen/toplam chunk, üçgen sayısı, GPU mesh belleği, CPU/RAM (eskiden yalnızca konsola yazılıyordu).
+* **Ayarlar menüsü:** Görüş mesafesi (2–24 chunk, dairesel), dikey mesafe, chunk yükleme hızı, VSync, FPS sınırı, FPS göstergesi, görüş açısı, müzik ve efekt sesi. `ayarlar.txt` dosyasına kaydedilir.
+* **FPS ekran yenileme hızına kilitli değil:** VSync kapalıyken (varsayılan) IMMEDIATE, yoksa MAILBOX sunum modu kullanılır; isteğe bağlı hassas FPS sınırlayıcı.
+* **Sıfırdan yeni dokular:** Tüm blok, eşya ve varlık dokuları prosedürel olarak yeniden üretildi (32 px, döşenebilir, tutarlı ışıklandırma). Makineler, boru, kablo, lamba ve öğütülmüş ürünler kendi dokularına kavuştu (eskiden eşya ikonlarını kullandıkları için delikli görünüyorlardı).
+* **Mipmap + anizotropik süzme:** Dünya, mip'li doku dizisiyle çiziliyor — uzaktaki yüzeyler titremiyor; yakında pikseller keskin kalıyor.
+* **Görüş mesafesine bağlı sis:** Sis, görüş mesafesinin sonunda gökyüzüne karışıyor; chunk sınırı görünmüyor.
+* **Sıfırdan yeni sesler:** Kırma, koyma, adım, su ve yemek efektleri varyasyonlu (her çalışta farklı varyasyon ve hafif perde farkı), makine sesleri ve döngüye uygun yeni ortam müziği.
+
+### Düzeltilen Hatalar
+* Swapchain görüntü sayısı değişince (VSync/pencere) kare-başı dizilerin taşabilmesi riski kaldırıldı (kaynaklar artık görüntüye değil uçuştaki kareye bağlı).
+* Pencere boyutu değişince alınan görüntü sunulmadan bırakılıyor ve semafor sinyalli kalıyordu.
+* Yeni dünyaya geçerken önceki dünyadan gelen geç mesh sonuçları yeni dünyaya karışabiliyordu.
+* Küçük görüş mesafelerinde yükleme ekranı hiç bitmeyebiliyordu (sabit "200 mesh" koşulu kaldırıldı).
+* Kapanışta GPU işleri bitmeden kaynaklar siliniyordu; bazı pipeline/doku nesneleri hiç silinmiyordu.
+
+---
+
 ## [v0.2.3] - 2026-07-12 — "Tarım, Hayvancılık & Keşif Çağı"
 
 Oyunun iki büyük çağı tek sürümde: artık kendi yiyeceğini **üretiyor** (tarım + hayvancılık) ve hayatta kalma evresini geçince dünyayı **keşfe çıkıyorsun** (yeni biyomlar, prosedürel yapılar, ganimet). Tüm tarifler ve rehberler `TARIF_KITABI.md` içinde.

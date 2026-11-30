@@ -6,4 +6,8 @@
 worlds/
 YENI_DISCORD_DUYURU.txt
 nickname.txt
+ayarlar.txt
+ayarlar.txt.tmp
 coop_*.dat
+__pycache__/
+

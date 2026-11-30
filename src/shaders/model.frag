@@ -5,6 +5,7 @@
 
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec2 fragLight;
+layout(location = 2) in vec3 fragWorldPos;
 
 layout(location = 0) out vec4 outColor;
 
@@ -25,7 +26,6 @@ void main() {
     vec4 color = texture(skinSampler, fragTexCoord);
     if (color.a < 0.1) discard;
 
-    // Fiziksel ışık (güneş objesi gibi) — model için kullanılmaz ama tutarlı kalsın
     if (fragLight.x < 0.0) {
         outColor = color;
         return;
@@ -41,10 +41,11 @@ void main() {
     vec3 ambient = color.rgb * ubo.sun_intensity.x * 0.1;
     lit = min(lit + ambient, vec3(1.0));
 
-    // Derinlik sisi (dünya shader'ıyla aynı)
-    float depth = gl_FragCoord.z / gl_FragCoord.w;
-    float fog_density = 0.010;
-    float fog = clamp(exp(-pow(depth * fog_density, 2.0)), 0.0, 1.0);
+    // Mesafe sisi (dünya shader'ıyla aynı)
+    vec3 cam = -transpose(mat3(ubo.view)) * ubo.view[3].xyz;
+    float dist = length(fragWorldPos - cam);
+    float fog_end = ubo.sun_intensity.z > 1.0 ? ubo.sun_intensity.z : 160.0;
+    float fog = 1.0 - smoothstep(fog_end * 0.55, fog_end * 0.97, dist);
     vec3 final_rgb = mix(ubo.sky_color.rgb, lit, fog);
 
     outColor = vec4(final_rgb, color.a);

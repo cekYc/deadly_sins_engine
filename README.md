@@ -63,9 +63,40 @@ cargo run --release
 | **Fare Tekerleği**| Hotbar (Hızlı Erişim) slotları arasında geçiş |
 | <kbd>E</kbd> | Envanteri Aç / Kapat |
 | <kbd>T</kbd> | Co-op Sohbetini Aç |
-| <kbd>ESC</kbd> | Menüyü Aç / Oyunu Duraklat / Co-op Paylaş |
+| <kbd>ESC</kbd> | Menüyü Aç / Oyunu Duraklat / Co-op Paylaş / Ayarlar |
 | <kbd>V</kbd> | Noclip (Duvarlardan geçme) Modunu Aç / Kapat |
-| <kbd>F3</kbd> | Geliştirici (Debug) Menüsünü Aç / Kapat |
+| <kbd>M</kbd> | Müziği Aç / Kapat |
+| <kbd>F5</kbd> | Üçüncü Şahıs Kamerası |
+| <kbd>F3</kbd> | Ekranda Ayrıntılı Performans Paneli (FPS, kare süresi, chunk, çizim, bellek) |
+
+## ⚙️ Grafik ve Performans Ayarları
+
+Ana menüden veya duraklatma menüsünden **AYARLAR** ile açılır (sol tık: `<` azalt / `>` artır, sağ tık: azalt, ok tuşları + ESC). Değerler `ayarlar.txt` dosyasına otomatik kaydedilir.
+
+| Ayar | Açıklama |
+| :--- | :--- |
+| **Görüş Mesafesi** | Yatay chunk yarıçapı (2–24, dairesel). Sis, mesafeye göre otomatik ayarlanır. |
+| **Dikey Mesafe** | Oyuncunun altında/üstünde çizilen chunk katmanı (2–12). |
+| **Chunk Yükleme Hızı** | Arka planda aynı anda üretilen/örülen chunk sayısı (Düşük = en akıcı FPS). |
+| **VSync** | Kapalıyken FPS ekran yenileme hızına kilitlenmez (IMMEDIATE / MAILBOX sunum modu). |
+| **FPS Sınırı** | Sınırsız, 30, 60, 75, 120, 144, 165, 240. |
+| **FPS Göstergesi** | Sol üstte renk kodlu FPS, kare süresi ve %1 düşük FPS. |
+| **Görüş Açısı, Müzik, Efekt Sesi** | FOV (60–110°), müzik aç/kapat, efekt ses seviyesi. |
+
+## 🎨 Doku ve Ses Üretimi
+
+Oyundaki tüm dokular ve sesler **sıfırdan, koddan** üretilir (dış görsel/ses kaynağı yoktur). Değiştirip yeniden üretmek için depo kökünden:
+
+```bash
+python3 tools/assets/generate_textures.py
+```
+
+```bash
+python3 tools/assets/generate_sounds.py
+```
+
+* Dokular: `textures/block.png` (16×16 hücre, 32 px; hücre numaraları `src/blocks.rs` ile aynı), `textures/models.png` (varlık/oyuncu yüzleri). Gereksinim: Python 3, numpy, Pillow.
+* Sesler: `sounds/*.ogg` (her efektin birkaç varyasyonu + döngüye uygun ortam müziği). Gereksinim: Python 3, numpy, libvorbis destekli ffmpeg.
 
 ---
 <div align="center">

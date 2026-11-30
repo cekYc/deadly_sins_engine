@@ -141,21 +141,78 @@ pub fn copy_buffer_to_image(
     }
 }
 
+pub fn find_memory_type_opt(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    type_filter: u32,
+    properties: vk::MemoryPropertyFlags,
+) -> Option<u32> {
+    let mem_properties = unsafe { instance.get_physical_device_memory_properties(physical_device) };
+    (0..mem_properties.memory_type_count).find(|&i| {
+        (type_filter & (1 << i)) != 0
+            && (mem_properties.memory_types[i as usize].property_flags & properties) == properties
+    })
+}
+
 pub fn find_memory_type(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     type_filter: u32,
     properties: vk::MemoryPropertyFlags,
 ) -> u32 {
-    let mem_properties = unsafe { instance.get_physical_device_memory_properties(physical_device) };
-    for i in 0..mem_properties.memory_type_count {
-        if (type_filter & (1 << i)) != 0
-            && (mem_properties.memory_types[i as usize].property_flags & properties) == properties
-        {
-            return i;
+    find_memory_type_opt(instance, physical_device, type_filter, properties)
+        .expect("Uygun bellek türü bulunamadı!")
+}
+
+/// En büyük DEVICE_LOCAL bellek yığınının boyutu (bayt).
+pub fn largest_device_local_heap(instance: &ash::Instance, physical_device: vk::PhysicalDevice) -> u64 {
+    let props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
+    (0..props.memory_heap_count as usize)
+        .filter(|&i| props.memory_heaps[i].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .map(|i| props.memory_heaps[i].size)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Bellek türü yoksa veya tahsis başarısız olursa (yığın doluysa) None döner.
+pub fn try_create_buffer(
+    instance: &ash::Instance,
+    device: &ash::Device,
+    physical_device: vk::PhysicalDevice,
+    size: vk::DeviceSize,
+    usage: vk::BufferUsageFlags,
+    properties: vk::MemoryPropertyFlags,
+) -> Option<(vk::Buffer, vk::DeviceMemory)> {
+    let buffer_info = vk::BufferCreateInfo::default()
+        .size(size)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE);
+    let buffer = unsafe { device.create_buffer(&buffer_info, None).ok()? };
+    let mem_requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+    let Some(memory_type_index) =
+        find_memory_type_opt(instance, physical_device, mem_requirements.memory_type_bits, properties)
+    else {
+        unsafe { device.destroy_buffer(buffer, None) };
+        return None;
+    };
+    let alloc_info = vk::MemoryAllocateInfo::default()
+        .allocation_size(mem_requirements.size)
+        .memory_type_index(memory_type_index);
+    let memory = match unsafe { device.allocate_memory(&alloc_info, None) } {
+        Ok(memory) => memory,
+        Err(_) => {
+            unsafe { device.destroy_buffer(buffer, None) };
+            return None;
         }
+    };
+    if unsafe { device.bind_buffer_memory(buffer, memory, 0) }.is_err() {
+        unsafe {
+            device.destroy_buffer(buffer, None);
+            device.free_memory(memory, None);
+        }
+        return None;
     }
-    panic!("Uygun bellek türü bulunamadı!");
+    Some((buffer, memory))
 }
 
 pub fn create_buffer(

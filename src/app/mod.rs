@@ -19,6 +19,9 @@ use winit::{
 use crate::game_state::{GameState, GameMode, WorldMetadata};
 
 use crate::vulkan::allocator::{ChunkAllocation, MegabufferAllocator};
+use crate::vulkan::frame::FrameData;
+use crate::vulkan::texture::ArrayTexture;
+use crate::settings::Settings;
 use crate::world::mesh::ChunkMesh;
 
 use crate::inventory::{Inventory, ItemStack};
@@ -33,6 +36,9 @@ mod physics;
 mod world;
 mod vulkan;
 mod render;
+mod frame_loop;
+mod streaming;
+mod hud;
 mod coop;
 mod automation;
 mod automation_net;
@@ -88,14 +94,7 @@ pub struct VoxelEngineApp {
     /// Keşfedilmiş chunk sütunları → harita renk kodu
     explored: HashMap<(i32, i32), u8>,
     explore_timer: f32,
-    sun_vertex_buffer: Option<vk::Buffer>,
-    sun_vertex_buffer_memory: Option<vk::DeviceMemory>,
-
-    // Düşen blok (collapse) animasyonu için dinamik mesh buffer'ları
-    collapse_vertex_buffer: Option<vk::Buffer>,
-    collapse_vertex_buffer_memory: Option<vk::DeviceMemory>,
-    collapse_index_buffer: Option<vk::Buffer>,
-    collapse_index_buffer_memory: Option<vk::DeviceMemory>,
+    // Düşen blok (collapse) + dinamik parçaların bu karedeki indeks sayısı
     collapse_index_count: u32,
 
     // Model (kutu-yaratık / oyuncu) render — v0.3.0 "3D Modeller"
@@ -104,10 +103,6 @@ pub struct VoxelEngineApp {
     model_skin_image_memory: Option<vk::DeviceMemory>,
     model_skin_image_view: Option<vk::ImageView>,
     model_skin_sampler: Option<vk::Sampler>,
-    model_vertex_buffer: Option<vk::Buffer>,
-    model_vertex_buffer_memory: Option<vk::DeviceMemory>,
-    model_index_buffer: Option<vk::Buffer>,
-    model_index_buffer_memory: Option<vk::DeviceMemory>,
     model_index_count: u32,
     camera_mode: CameraMode,
     player_move_phase: f32, // oyuncu yürüyüş animasyon fazı
@@ -152,29 +147,31 @@ pub struct VoxelEngineApp {
 
     framebuffers: Vec<vk::Framebuffer>,
     command_pool: Option<vk::CommandPool>,
-    command_buffer: Option<vk::CommandBuffer>,
     swapchain_extent: Option<vk::Extent2D>,
-    image_available_semaphore: Option<vk::Semaphore>,
-    render_finished_semaphore: Option<vk::Semaphore>,
-    in_flight_fence: Option<vk::Fence>,
+    /// Swapchain renk biçimi (init ve yeniden kurulumda AYNI kalır).
+    surface_format: vk::SurfaceFormatKHR,
+    /// Etkin sunum modu (VSync kapalı → IMMEDIATE/MAILBOX, açık → FIFO).
+    present_mode: vk::PresentModeKHR,
+    /// Uçuştaki kareler (CPU bir kareyi hazırlarken GPU öncekini çizer).
+    frames: Vec<FrameData>,
+    current_frame: usize,
+    /// Swapchain görüntüsü başına "çizim bitti" semaforu.
+    render_finished_semaphores: Vec<vk::Semaphore>,
+    /// Hangi uçuştaki karenin hangi swapchain görüntüsünü kullandığı.
+    images_in_flight: Vec<vk::Fence>,
+    graphics_queue: Option<vk::Queue>,
+    multi_draw_indirect: bool,
     vertex_megabuffer: Option<vk::Buffer>,
     vertex_megabuffer_memory: Option<vk::DeviceMemory>,
     index_megabuffer: Option<vk::Buffer>,
     index_megabuffer_memory: Option<vk::DeviceMemory>,
-    indirect_buffer_opaque: Option<vk::Buffer>,
-    indirect_buffer_opaque_memory: Option<vk::DeviceMemory>,
-    indirect_buffer_transparent: Option<vk::Buffer>,
-    indirect_buffer_transparent_memory: Option<vk::DeviceMemory>,
     chunk_allocations: HashMap<(i32, i32, i32), ChunkAllocation>,
     vertex_allocator: Option<MegabufferAllocator>,
     index_allocator: Option<MegabufferAllocator>,
-    uniform_buffers: Vec<vk::Buffer>,
-    uniform_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_set_layout: Option<vk::DescriptorSetLayout>,
-    text_vertex_buffers: Vec<vk::Buffer>,
-    text_vertex_buffers_memory: Vec<vk::DeviceMemory>,
     descriptor_pool: Option<vk::DescriptorPool>,
-    descriptor_sets: Vec<vk::DescriptorSet>,
+    /// Dünya çizimi için mip'li blok doku dizisi (binding 4).
+    block_array: Option<ArrayTexture>,
     start_time: Option<Instant>,
     depth_image: Option<vk::Image>,
     depth_image_memory: Option<vk::DeviceMemory>,
@@ -200,13 +197,13 @@ pub struct VoxelEngineApp {
     has_broken_this_click: bool,
     breaking_pos: Option<(i32, i32, i32)>,
     breaking_timer: f32,
+    /// Bu karede nişangahın hedeflediği blok (x, y, z, tür).
+    targeted_block: Option<(i32, i32, i32, u32)>,
     last_frame_time: Option<Instant>,
-    last_mesh_rebuild: Option<Instant>,
     mouse_sensitivity: f32,
     movement_speed: f32,
     player_state: PlayerState,
     mesh_dirty: bool,
-    urgent_gpu_upload: bool,
     dirty_meshes: HashSet<(i32, i32, i32)>,
     urgent_upload_chunks: HashSet<(i32, i32, i32)>,
     cached_opaque_index_count: u32,
@@ -247,9 +244,26 @@ pub struct VoxelEngineApp {
     generating_chunks: HashSet<(i32, i32, i32)>,
     chunk_job_tokens: HashMap<(i32, i32, i32), u64>,
     next_chunk_job_token: u64,
-    mesh_receiver: Option<mpsc::Receiver<((i32, i32, i32), ChunkMesh)>>,
-    mesh_sender: Option<mpsc::Sender<((i32, i32, i32), ChunkMesh)>>,
+    mesh_receiver: Option<mpsc::Receiver<((i32, i32, i32), u64, ChunkMesh)>>,
+    mesh_sender: Option<mpsc::Sender<((i32, i32, i32), u64, ChunkMesh)>>,
     generating_meshes: HashSet<(i32, i32, i32)>,
+    /// Dünya değişince artar; eski dünyadan gelen geç mesh sonuçları atılır.
+    mesh_epoch: u64,
+    /// GPU'ya yüklenmeyi bekleyen mesh'ler (kare başı yükleme bütçesiyle akar).
+    pending_meshes: streaming::PendingMeshes,
+    /// Chunk akışı (görüş mesafesine göre üretim/örme/tutma) durumu.
+    streaming: streaming::StreamingState,
+    /// Grafik/oyun ayarları (ayarlar.txt).
+    pub settings: Settings,
+    /// Ayarlar menüsünden dönülecek ekran ve seçili satır.
+    settings_return: GameState,
+    settings_selection: usize,
+    /// FPS ölçümü ve ekrandaki gösterge.
+    frame_stats: hud::FrameStats,
+    /// FPS sınırı için bir sonraki karenin zamanı.
+    next_frame_at: Option<Instant>,
+    /// Son karenin çizim istatistikleri (F3 paneli).
+    draw_stats: hud::DrawStats,
     block_update_queue: VecDeque<(i32, i32, i32)>,
     last_tick_time: Option<Instant>,
     inventory: Inventory,
@@ -265,6 +279,10 @@ pub struct VoxelEngineApp {
     show_debug_menu: bool,
     is_new_world: bool,
     sys: System,
+    /// F3 panelinde gösterilen CPU / RAM ölçümleri (yarım saniyede bir yenilenir).
+    debug_cpu_usage: f32,
+    debug_ram_used_mb: u64,
+    debug_ram_total_mb: u64,
     // Audio Engine
     audio_engine: Option<crate::audio::AudioEngine>,
     step_timer: f32,
@@ -342,13 +360,6 @@ impl Default for VoxelEngineApp {
             fov_current: 90.0,
             explored: HashMap::new(),
             explore_timer: 0.0,
-            sun_vertex_buffer: None,
-            sun_vertex_buffer_memory: None,
-
-            collapse_vertex_buffer: None,
-            collapse_vertex_buffer_memory: None,
-            collapse_index_buffer: None,
-            collapse_index_buffer_memory: None,
             collapse_index_count: 0,
 
             model_pipeline: None,
@@ -356,10 +367,6 @@ impl Default for VoxelEngineApp {
             model_skin_image_memory: None,
             model_skin_image_view: None,
             model_skin_sampler: None,
-            model_vertex_buffer: None,
-            model_vertex_buffer_memory: None,
-            model_index_buffer: None,
-            model_index_buffer_memory: None,
             model_index_count: 0,
             camera_mode: CameraMode::FirstPersonBody, // varsayılan: gövde görünür
             player_move_phase: 0.0,
@@ -392,30 +399,28 @@ impl Default for VoxelEngineApp {
 
             framebuffers: Vec::new(),
             command_pool: None,
-            command_buffer: None,
             swapchain_extent: None,
-            image_available_semaphore: None,
-            render_finished_semaphore: None,
-            in_flight_fence: None,
+            surface_format: vk::SurfaceFormatKHR {
+                format: vk::Format::B8G8R8A8_SRGB,
+                color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            },
+            present_mode: vk::PresentModeKHR::FIFO,
+            frames: Vec::new(),
+            current_frame: 0,
+            render_finished_semaphores: Vec::new(),
+            images_in_flight: Vec::new(),
+            graphics_queue: None,
+            multi_draw_indirect: false,
             vertex_megabuffer: None,
             vertex_megabuffer_memory: None,
             index_megabuffer: None,
             index_megabuffer_memory: None,
-            indirect_buffer_opaque: None,
-            indirect_buffer_opaque_memory: None,
-            indirect_buffer_transparent: None,
-            indirect_buffer_transparent_memory: None,
             chunk_allocations: HashMap::new(),
             vertex_allocator: None,
             index_allocator: None,
-            uniform_buffers: Vec::new(),
-            uniform_buffers_memory: Vec::new(),
             descriptor_set_layout: None,
-            text_vertex_buffers: Vec::new(),
-            text_vertex_buffers_memory: Vec::new(),
-            
             descriptor_pool: None,
-            descriptor_sets: Vec::new(),
+            block_array: None,
             start_time: None,
             depth_image: None,
             depth_image_memory: None,
@@ -440,13 +445,12 @@ impl Default for VoxelEngineApp {
             has_broken_this_click: false,
             breaking_pos: None,
             breaking_timer: 0.0,
+            targeted_block: None,
             last_frame_time: None,
-            last_mesh_rebuild: None,
             mouse_sensitivity: 0.0,
             movement_speed: 0.0,
             player_state: PlayerState::default(),
             mesh_dirty: true,
-            urgent_gpu_upload: false,
             dirty_meshes: HashSet::new(),
             urgent_upload_chunks: HashSet::new(),
             cached_opaque_index_count: 0,
@@ -483,6 +487,15 @@ impl Default for VoxelEngineApp {
             mesh_receiver: None,
             mesh_sender: None,
             generating_meshes: HashSet::new(),
+            mesh_epoch: 1,
+            pending_meshes: streaming::PendingMeshes::default(),
+            streaming: streaming::StreamingState::default(),
+            settings: Settings::load(),
+            settings_return: GameState::MainMenu,
+            settings_selection: 0,
+            frame_stats: hud::FrameStats::default(),
+            next_frame_at: None,
+            draw_stats: hud::DrawStats::default(),
             block_update_queue: VecDeque::new(),
             last_tick_time: None,
             inventory: Inventory::new(), // Varsayılan: Toprak (Dirt)
@@ -493,7 +506,10 @@ impl Default for VoxelEngineApp {
             is_noclip: false,
             show_debug_menu: false,
             is_new_world: false,
-            sys: System::new_all(),
+            sys: System::new(),
+            debug_cpu_usage: 0.0,
+            debug_ram_used_mb: 0,
+            debug_ram_total_mb: 0,
             last_debug_update: None,
             window_resized: false,
             physics_accumulator: 0.0,
@@ -549,6 +565,12 @@ impl ApplicationHandler for VoxelEngineApp {
     ) {
         self.run_device_event(_event_loop, _device_id, event);
     }
+
+    /// Olay kuyruğu boşaldığında: bir sonraki kareyi iste. FPS sınırı varsa
+    /// kare zamanı gelene kadar işlemciyi boşa döndürmeden bekle.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.schedule_next_frame(event_loop);
+    }
 }
 
 
@@ -557,59 +579,39 @@ impl ApplicationHandler for VoxelEngineApp {
 impl Drop for VoxelEngineApp {
     fn drop(&mut self) {
         self.save_world();
+        if let Some(device) = &self.device {
+            // Uçuştaki kareler bitmeden hiçbir kaynak silinmemeli
+            unsafe {
+                let _ = device.device_wait_idle();
+            }
+        }
+        // Swapchain'e bağlı görüntü-başı kaynaklar (framebuffer, derinlik, view, semafor)
+        self.destroy_swapchain_objects();
         unsafe {
-            // YENİ: Swapchain'den hemen ÖNCE Image View'ları siliyoruz
             if let Some(device) = &self.device {
-                // YENİ: Pipeline ve Layout temizliği
-                if let Some(pipeline) = &self.opaque_pipeline {
-                    device.destroy_pipeline(*pipeline, None);
-                    println!("Opaque Boru Hattı yıkıldı.");
-                }
-                if let Some(pipeline) = &self.transparent_pipeline {
-                    device.destroy_pipeline(*pipeline, None);
-                    println!("Transparent Boru Hattı yıkıldı.");
-                }
-                if let Some(pipeline) = &self.model_pipeline {
-                    device.destroy_pipeline(*pipeline, None);
-                    println!("Model Boru Hattı yıkıldı.");
+
+                for pipeline in [
+                    self.opaque_pipeline,
+                    self.transparent_pipeline,
+                    self.model_pipeline,
+                    self.ui_pipeline,
+                    self.text_pipeline,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    device.destroy_pipeline(pipeline, None);
                 }
                 if let Some(layout) = &self.pipeline_layout {
                     device.destroy_pipeline_layout(*layout, None);
                 }
-                // YENİ: VRAM'deki Vertex Buffer temizliği
-                if let Some(buffer) = self.sun_vertex_buffer {
-                    device.destroy_buffer(buffer, None);
-                }
-                if let Some(memory) = self.sun_vertex_buffer_memory {
-                    device.free_memory(memory, None);
-                }
 
-                if let Some(buffer) = self.collapse_vertex_buffer {
-                    device.destroy_buffer(buffer, None);
+                for frame in &self.frames {
+                    frame.destroy(device);
                 }
-                if let Some(memory) = self.collapse_vertex_buffer_memory {
-                    device.free_memory(memory, None);
-                }
-                if let Some(buffer) = self.collapse_index_buffer {
-                    device.destroy_buffer(buffer, None);
-                }
-                if let Some(memory) = self.collapse_index_buffer_memory {
-                    device.free_memory(memory, None);
-                }
+                self.frames.clear();
 
-                // Model (v0.3.0): buffer'lar, skin dokusu
-                if let Some(buffer) = self.model_vertex_buffer {
-                    device.destroy_buffer(buffer, None);
-                }
-                if let Some(memory) = self.model_vertex_buffer_memory {
-                    device.free_memory(memory, None);
-                }
-                if let Some(buffer) = self.model_index_buffer {
-                    device.destroy_buffer(buffer, None);
-                }
-                if let Some(memory) = self.model_index_buffer_memory {
-                    device.free_memory(memory, None);
-                }
+                // Model skin dokusu
                 if let Some(sampler) = self.model_skin_sampler {
                     device.destroy_sampler(sampler, None);
                 }
@@ -628,48 +630,16 @@ impl Drop for VoxelEngineApp {
                 }
                 if let Some(memory) = self.vertex_megabuffer_memory {
                     device.free_memory(memory, None);
-                    println!("Vertex Megabuffer bellekten temizlendi.");
                 }
                 if let Some(buffer) = self.index_megabuffer {
                     device.destroy_buffer(buffer, None);
                 }
                 if let Some(memory) = self.index_megabuffer_memory {
                     device.free_memory(memory, None);
-                    println!("Index Megabuffer temizlendi.");
                 }
-                if let Some(buffer) = self.indirect_buffer_opaque {
-                    device.destroy_buffer(buffer, None);
-                }
-                if let Some(memory) = self.indirect_buffer_opaque_memory {
-                    device.free_memory(memory, None);
-                }
-                if let Some(buffer) = self.indirect_buffer_transparent {
-                    device.destroy_buffer(buffer, None);
-                }
-                if let Some(memory) = self.indirect_buffer_transparent_memory {
-                    device.free_memory(memory, None);
-                }
-                // YENİ: Senkronizasyon nesneleri temizleniyor
-                if let Some(fence) = self.in_flight_fence {
-                    device.destroy_fence(fence, None);
-                }
-                if let Some(sem) = self.render_finished_semaphore {
-                    device.destroy_semaphore(sem, None);
-                }
-                if let Some(sem) = self.image_available_semaphore {
-                    device.destroy_semaphore(sem, None);
-                }
-                // YENİ: Havuz temizliği (İçindeki arabellekler otomatik silinir)
+
                 if let Some(command_pool) = &self.command_pool {
                     device.destroy_command_pool(*command_pool, None);
-                    println!("Komut Havuzu bellekten temizlendi.");
-                }
-                // YENİ: Framebuffer'ları döngüyle siliyoruz
-                for &framebuffer in &self.framebuffers {
-                    device.destroy_framebuffer(framebuffer, None);
-                }
-                if !self.framebuffers.is_empty() {
-                    println!("Framebuffer'lar bellekten temizlendi.");
                 }
                 if let Some(pool) = self.descriptor_pool {
                     device.destroy_descriptor_pool(pool, None);
@@ -677,15 +647,9 @@ impl Drop for VoxelEngineApp {
                 if let Some(layout) = self.descriptor_set_layout {
                     device.destroy_descriptor_set_layout(layout, None);
                 }
-                // Z-Buffer temizliği
-                if let Some(view) = self.depth_image_view {
-                    device.destroy_image_view(view, None);
-                }
-                if let Some(image) = self.depth_image {
-                    device.destroy_image(image, None);
-                }
-                if let Some(memory) = self.depth_image_memory {
-                    device.free_memory(memory, None);
+
+                if let Some(texture) = &self.block_array {
+                    texture.destroy(device);
                 }
                 if let Some(sampler) = self.texture_sampler {
                     device.destroy_sampler(sampler, None);
@@ -699,44 +663,43 @@ impl Drop for VoxelEngineApp {
                 if let Some(memory) = self.texture_image_memory {
                     device.free_memory(memory, None);
                 }
-                for i in 0..self.uniform_buffers.len() {
-                    device.destroy_buffer(self.uniform_buffers[i], None);
-                    device.free_memory(self.uniform_buffers_memory[i], None);
+                if let Some(sampler) = self.font_sampler {
+                    device.destroy_sampler(sampler, None);
                 }
-                // YENİ: Image View'lardan önce Render Pass silinir
+                if let Some(view) = self.font_image_view {
+                    device.destroy_image_view(view, None);
+                }
+                if let Some(image) = self.font_image {
+                    device.destroy_image(image, None);
+                }
+                if let Some(memory) = self.font_image_memory {
+                    device.free_memory(memory, None);
+                }
                 if let Some(render_pass) = &self.render_pass {
                     device.destroy_render_pass(*render_pass, None);
-                    println!("Render Pass bellekten temizlendi.");
-                }
-                for &image_view in &self.swapchain_image_views {
-                    device.destroy_image_view(image_view, None);
-                }
-                if !self.swapchain_image_views.is_empty() {
-                    println!("Image View'lar bellekten temizlendi.");
                 }
             }
-            // YENİ: Mantıksal cihazdan önce Swapchain sökülür
+            // Mantıksal cihazdan önce Swapchain sökülür
             if let (Some(swapchain_loader), Some(swapchain)) =
                 (&self.swapchain_loader, &self.swapchain)
             {
                 swapchain_loader.destroy_swapchain(*swapchain, None);
-                println!("Swapchain bellekten temizlendi.");
             }
 
             if let Some(device) = &self.device {
                 device.destroy_device(None);
-                println!("Mantıksal Cihaz bellekten temizlendi.");
             }
 
-            // YENİ: Instance'dan hemen önce Surface'ı siliyoruz
+            // Instance'dan hemen önce Surface'ı siliyoruz
             if let (Some(surface_loader), Some(surface)) = (&self.surface_loader, &self.surface) {
                 surface_loader.destroy_surface(*surface, None);
-                println!("Vulkan Surface köprüsü yıkıldı.");
             }
 
             if let Some(instance) = &self.instance {
                 instance.destroy_instance(None);
-                println!("Vulkan Instance bellekten temizlendi.");
+            }
+            if self.instance.is_some() {
+                println!("Vulkan kaynakları temizlendi.");
             }
         }
     }

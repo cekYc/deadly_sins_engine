@@ -8,6 +8,8 @@ pub enum GameState {
     Playing,
     PauseMenu,
     Loading,
+    /// Grafik/oyun ayarları (ana menüden veya duraklatma menüsünden açılır)
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

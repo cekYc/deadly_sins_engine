@@ -59,6 +59,12 @@ impl MegabufferAllocator {
         }
     }
 
+    /// Şu anda tahsisli bayt sayısı.
+    pub fn used_bytes(&self) -> u64 {
+        let free: u64 = self.free_blocks.iter().map(|b| b.size as u64).sum();
+        (self.capacity as u64).saturating_sub(free)
+    }
+
     pub fn reset(&mut self) {
         self.free_blocks.clear();
         self.free_blocks.push(FreeBlock { offset: 0, size: self.capacity });

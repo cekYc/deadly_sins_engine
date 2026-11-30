@@ -120,6 +120,30 @@ pub const MECHANICAL_GENERATOR_ID: u32 = 166;
 pub const COPPER_CABLE_ID: u32 = 167;
 pub const ELECTRIC_LAMP_ID: u32 = 168;
 
+// --- Atlas hücreleri 172+ (otomasyon blokları ve öğütülmüş ürünler) ---
+// src/shaders/ui.frag::get_tex_id ve tools/assets/items_atlas.py ile aynı.
+pub const TEX_BONE: u16 = 172;
+pub const TEX_BONE_MEAL: u16 = 173;
+pub const TEX_FLOUR: u16 = 174;
+pub const TEX_COAL_DUST: u16 = 175;
+pub const TEX_CRUSHED_COPPER: u16 = 176;
+pub const TEX_CRUSHED_IRON: u16 = 177;
+pub const TEX_PIPE: u16 = 178;
+pub const TEX_LAMP_OFF: u16 = 179;
+/// Yanan lamba: dünya shader'ında kendi ışığını saçar (emissive).
+pub const TEX_LAMP_ON: u16 = 180;
+pub const TEX_CABLE: u16 = 181;
+pub const TEX_GENERATOR_TOP: u16 = 182;
+pub const TEX_GENERATOR_SIDE: u16 = 183;
+pub const TEX_CRUSHER_TOP: u16 = 184;
+pub const TEX_CRUSHER_SIDE: u16 = 185;
+pub const TEX_SAW_TOP: u16 = 186;
+pub const TEX_SAW_SIDE: u16 = 187;
+pub const TEX_CONVEYOR_TOP: u16 = 188;
+pub const TEX_CONVEYOR_SIDE: u16 = 189;
+pub const TEX_PUMP_TOP: u16 = 190;
+pub const TEX_PUMP_SIDE: u16 = 191;
+
 pub const WOODEN_SHAFT_CAPACITY: f32 = 32.0;
 pub const IRON_SHAFT_CAPACITY: f32 = 96.0;
 pub const SMALL_WOODEN_GEAR_CAPACITY: f32 = 24.0;
@@ -317,8 +341,9 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[146] = item("Harita", 171);                           // elde tutunca kuşbakışı harita
 
     // --- v0.2.4 Elektrik & Mekanik Çağı: şaftlar ve dişliler ---
-    // Atlas genişletilmez: ahşap parçalar kütük/kalas, demir parçalar örs
-    // yüzeylerini yeniden kullanır.
+    // Ahşap parçalar kütük/kalas, demir parçalar örs yüzeylerini kullanır;
+    // makineler, boru, kablo, lamba ve öğütülmüş ürünlerin kendi hücreleri
+    // vardır (atlas 172-191, tools/assets ile üretilir).
     b[WOODEN_SHAFT_ID as usize] = dynamic_column("Ahşap Şaft", 5, 4, 1.0);
     b[IRON_SHAFT_ID as usize] = dynamic_column("Demir Şaft", 118, 120, 2.5);
     b[SMALL_WOODEN_GEAR_ID as usize] = dynamic_column("Küçük Ahşap Dişli", 5, 24, 1.0);
@@ -329,22 +354,24 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[WINDMILL_BLADE_ID as usize] =
         dynamic_column("Yel Değirmeni Kanadı", 24, 24, 0.8);
     b[MECHANICAL_CRUSHER_ID as usize] =
-        column("Mekanik Kırıcı", 118, 120, 3.0, false);
+        column("Mekanik Kırıcı", TEX_CRUSHER_TOP, TEX_CRUSHER_SIDE, 3.0, false);
     b[MECHANICAL_SAW_ID as usize] =
-        column("Mekanik Testere", 101, 120, 2.5, false);
-    b[CRUSHED_COPPER_ORE_ID as usize] = item("Kırılmış Bakır Cevheri", 87);
-    b[CRUSHED_IRON_ORE_ID as usize] = item("Kırılmış Demir Cevheri", 88);
-    b[BONE_ID as usize] = item("Kemik", 45);
-    b[BONE_MEAL_ID as usize] = item("Kemik Tozu", 6);
-    b[FLOUR_ID as usize] = item("Un", 6);
-    b[COAL_DUST_ID as usize] = item("Kömür Tozu", 86);
-    b[CONVEYOR_BELT_ID as usize] = column("Konveyör Bandı", 120, 121, 2.0, false);
-    b[MECHANICAL_PUMP_ID as usize] = column("Mekanik Pompa", 115, 120, 2.5, false);
-    b[PIPE_ID as usize] = uniform("Bakır Boru", 87, 1.5, false);
+        column("Mekanik Testere", TEX_SAW_TOP, TEX_SAW_SIDE, 2.5, false);
+    b[CRUSHED_COPPER_ORE_ID as usize] = item("Kırılmış Bakır Cevheri", TEX_CRUSHED_COPPER);
+    b[CRUSHED_IRON_ORE_ID as usize] = item("Kırılmış Demir Cevheri", TEX_CRUSHED_IRON);
+    b[BONE_ID as usize] = item("Kemik", TEX_BONE);
+    b[BONE_MEAL_ID as usize] = item("Kemik Tozu", TEX_BONE_MEAL);
+    b[FLOUR_ID as usize] = item("Un", TEX_FLOUR);
+    b[COAL_DUST_ID as usize] = item("Kömür Tozu", TEX_COAL_DUST);
+    b[CONVEYOR_BELT_ID as usize] =
+        column("Konveyör Bandı", TEX_CONVEYOR_TOP, TEX_CONVEYOR_SIDE, 2.0, false);
+    b[MECHANICAL_PUMP_ID as usize] =
+        column("Mekanik Pompa", TEX_PUMP_TOP, TEX_PUMP_SIDE, 2.5, false);
+    b[PIPE_ID as usize] = uniform("Bakır Boru", TEX_PIPE, 1.5, false);
     b[MECHANICAL_GENERATOR_ID as usize] =
-        column("Mekanik Jeneratör", 118, 87, 3.0, false);
-    b[COPPER_CABLE_ID as usize] = dynamic_column("Bakır Kablo", 87, 87, 1.0);
-    b[ELECTRIC_LAMP_ID as usize] = uniform("Elektrik Lambası", 87, 0.8, true);
+        column("Mekanik Jeneratör", TEX_GENERATOR_TOP, TEX_GENERATOR_SIDE, 3.0, false);
+    b[COPPER_CABLE_ID as usize] = dynamic_column("Bakır Kablo", TEX_CABLE, TEX_CABLE, 1.0);
+    b[ELECTRIC_LAMP_ID as usize] = uniform("Elektrik Lambası", TEX_LAMP_OFF, 0.8, true);
 
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
@@ -784,7 +811,7 @@ pub fn face_tex(id: u32, orient: u32, face_id: u8) -> u16 {
             if id == 90 && face_id == 0 {
                 if orient & 1 == 1 { 123 } else { 122 }
             } else if id == ELECTRIC_LAMP_ID && orient & 1 == 1 {
-                10
+                TEX_LAMP_ON
             } else {
                 d.faces[face_id as usize]
             }

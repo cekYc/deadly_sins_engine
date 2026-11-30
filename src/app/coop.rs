@@ -148,6 +148,7 @@ impl VoxelEngineApp {
         self.chunk_allocations.clear();
         if let Some(va) = &mut self.vertex_allocator { va.reset(); }
         if let Some(ia) = &mut self.index_allocator { ia.reset(); }
+        self.reset_streaming_for_new_world();
         self.cached_opaque_index_count = 0;
         self.cached_transparent_index_count = 0;
         self.is_noclip = false;

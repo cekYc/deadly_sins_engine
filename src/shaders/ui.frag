@@ -202,33 +202,36 @@ float get_tex_id(float block_id, int face) {
         return 4.0;
     }
     if (b == 154) return 24.0;
-    if (b == 155) {
-        if (face == 0) return 118.0;
-        return 120.0;
+    if (b == 155) {                            // Mekanik kırıcı
+        if (face == 0) return 184.0;
+        return 185.0;
     }
-    if (b == 156) {
-        if (face == 0) return 101.0;
-        return 120.0;
+    if (b == 156) {                            // Mekanik testere
+        if (face == 0) return 186.0;
+        return 187.0;
     }
-    if (b == 157) return 87.0;
-    if (b == 158) return 88.0;
-    if (b == 159) return 71.0;
-    if (b == 160 || b == 161) return 6.0;
-    if (b == 162) return 86.0;
-    if (b == 163) {
-        if (face == 0) return 120.0;
-        return 121.0;
+    // Öğütülmüş ürünler + kemik (atlas 172-177)
+    if (b == 157) return 176.0;               // Kırılmış bakır cevheri
+    if (b == 158) return 177.0;               // Kırılmış demir cevheri
+    if (b == 159) return 172.0;               // Kemik
+    if (b == 160) return 173.0;               // Kemik tozu
+    if (b == 161) return 174.0;               // Un
+    if (b == 162) return 175.0;               // Kömür tozu
+    if (b == 163) {                            // Konveyör bandı
+        if (face == 0) return 188.0;
+        return 189.0;
     }
-    if (b == 164) {
-        if (face == 0) return 115.0;
-        return 120.0;
+    if (b == 164) {                            // Mekanik pompa
+        if (face == 0) return 190.0;
+        return 191.0;
     }
-    if (b == 165) return 87.0;
-    if (b == 166) {
-        if (face == 0) return 118.0;
-        return 87.0;
+    if (b == 165) return 178.0;               // Bakır boru
+    if (b == 166) {                            // Mekanik jeneratör
+        if (face == 0) return 182.0;
+        return 183.0;
     }
-    if (b == 167 || b == 168) return 87.0;
+    if (b == 167) return 181.0;               // Bakır kablo
+    if (b == 168) return 179.0;               // Elektrik lambası
     if (b == 110) return 24.0;
     if (b == 111) return 25.0;
     if (b == 112) return 26.0;
@@ -249,7 +252,8 @@ bool is_flat(float block_id) {
         || (b >= 55 && b <= 88) // v0.2.2 eşyaları, aletler, zırh, kapı ikonları
         || (b >= 91 && b <= 93) || (b >= 95 && b <= 99) || (b >= 107 && b <= 109)
         || (b >= 121 && b <= 136) // v0.2.3 ekin/yiyecek/kova/kürek/çapa/etler
-        || b == 145 || b == 146;  // v0.2.4 dürbün + harita
+        || b == 145 || b == 146   // v0.2.4 dürbün + harita
+        || (b >= 157 && b <= 162); // kırılmış cevherler, kemik, kemik tozu, un, kömür tozu
 }
 
 
