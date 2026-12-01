@@ -65,6 +65,8 @@ cargo run --release
 | <kbd>E</kbd> | Envanteri Aç / Kapat |
 | **Shift + Sol Tık** (envanter) | Yığını hızlı taşı (hotbar ↔ çanta, sandık, fırın, zırh); üretim sonucunda hepsini üret |
 | **Sağ Tık** (envanter) | Tek tek al / bırak (yaratıcı katalog: bir adet) |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd> <kbd>Delete</kbd> (dünya listesi) | Dünya seç, oyna, sil (silmeden önce onay sorulur); çift tık da açar |
+| <kbd>Enter</kbd> (ölüm ekranı) | Yeniden doğ |
 | <kbd>T</kbd> | Co-op Sohbetini Aç |
 | <kbd>ESC</kbd> | Menüyü Aç / Oyunu Duraklat / Co-op Paylaş / Ayarlar |
 | <kbd>V</kbd> | Noclip (Duvarlardan geçme) Modunu Aç / Kapat |
@@ -85,6 +87,7 @@ Ana menüden veya duraklatma menüsünden **AYARLAR** ile açılır (sol tık: `
 | **FPS Sınırı** | Sınırsız, 30, 60, 75, 120, 144, 165, 240. |
 | **FPS Göstergesi** | Sol üstte renk kodlu FPS, kare süresi ve %1 düşük FPS. |
 | **Görüş Açısı, Müzik, Efekt Sesi** | FOV (60–110°), müzik aç/kapat, efekt ses seviyesi. |
+| **Fare Hassasiyeti** | Fareyle bakma hızı (%20–%300, varsayılan %100). |
 
 ## 🎨 Doku ve Ses Üretimi
 

@@ -17,6 +17,9 @@ pub const MAX_RENDER_DISTANCE: i32 = 24;
 /// Dikey görüş mesafesi sınırları (oyuncunun altı/üstü, chunk).
 pub const MIN_VERTICAL_DISTANCE: i32 = 2;
 pub const MAX_VERTICAL_DISTANCE: i32 = 12;
+/// Fare hassasiyeti aralığı (yüzde).
+pub const MIN_MOUSE_SENSITIVITY: u32 = 20;
+pub const MAX_MOUSE_SENSITIVITY: u32 = 300;
 
 /// Seçilebilir FPS sınırları (0 = sınırsız).
 pub const FPS_LIMITS: [u32; 8] = [0, 30, 60, 75, 120, 144, 165, 240];
@@ -112,6 +115,8 @@ pub struct Settings {
     pub music: bool,
     /// Efekt ses seviyesi (0-100).
     pub sfx_volume: u32,
+    /// Fare hassasiyeti (yüzde; 100 = eski sabit değer).
+    pub mouse_sensitivity: u32,
 }
 
 impl Default for Settings {
@@ -127,6 +132,7 @@ impl Default for Settings {
             fov: 90.0,
             music: true,
             sfx_volume: 80,
+            mouse_sensitivity: 100,
         }
     }
 }
@@ -184,6 +190,11 @@ impl Settings {
                         settings.sfx_volume = v;
                     }
                 }
+                "fare_hassasiyeti" => {
+                    if let Ok(v) = value.parse::<u32>() {
+                        settings.mouse_sensitivity = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -203,6 +214,12 @@ impl Settings {
         }
         self.fov = self.fov.clamp(60.0, 110.0).round();
         self.sfx_volume = self.sfx_volume.min(100);
+        self.mouse_sensitivity = self.mouse_sensitivity.clamp(MIN_MOUSE_SENSITIVITY, MAX_MOUSE_SENSITIVITY);
+    }
+
+    /// Fare hareketinin piksel başına derece karşılığı.
+    pub fn look_sensitivity(&self) -> f32 {
+        0.1 * self.mouse_sensitivity as f32 / 100.0
     }
 
     pub fn serialize(&self) -> String {
@@ -217,6 +234,7 @@ impl Settings {
         let _ = writeln!(out, "gorus_acisi={}", self.fov as i32);
         let _ = writeln!(out, "muzik={}", if self.music { "acik" } else { "kapali" });
         let _ = writeln!(out, "efekt_sesi={}", self.sfx_volume);
+        let _ = writeln!(out, "fare_hassasiyeti={}", self.mouse_sensitivity);
         out
     }
 
@@ -321,6 +339,17 @@ mod tests {
         assert_eq!(s.vertical_distance, MIN_VERTICAL_DISTANCE);
         assert!(!s.vsync); // geçersiz değer → varsayılan
         assert_eq!(s.fps_limit, 15);
+    }
+
+    #[test]
+    fn mouse_sensitivity_is_saved_and_clamped() {
+        let mut s = Settings::default();
+        assert_eq!(s.mouse_sensitivity, 100);
+        assert!((s.look_sensitivity() - 0.1).abs() < 1e-6, "varsayılan eski sabit hız");
+        s.mouse_sensitivity = 150;
+        assert_eq!(Settings::parse(&s.serialize()).mouse_sensitivity, 150);
+        assert_eq!(Settings::parse("fare_hassasiyeti=5000").mouse_sensitivity, MAX_MOUSE_SENSITIVITY);
+        assert_eq!(Settings::parse("fare_hassasiyeti=1").mouse_sensitivity, MIN_MOUSE_SENSITIVITY);
     }
 
     #[test]

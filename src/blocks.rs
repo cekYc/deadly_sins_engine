@@ -830,15 +830,20 @@ pub fn get_block_hardness(block_type: u32) -> f32 {
 
 /// Taş/maden blokları uygun tier'da kazma ister: demir cevheri en az bakır
 /// kazma, obsidyen en az demir kazma ile hasat edilir.
-pub fn can_harvest_block(tool_id: u32, block_type: u32) -> bool {
-    let need = match block_type {
+/// Bloğun düşmesi için gereken en düşük kazma seviyesi (0 = elle bile düşer).
+pub fn required_pickaxe_tier(block_type: u32) -> u32 {
+    match block_type {
         2 | 13 | 16 | 17 | 137 => 1, // taş, kireçtaşı, kömür, bakır, bazalt → kazma
         18 | IRON_SHAFT_ID | IRON_GEAR_ID | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID
         | CONVEYOR_BELT_ID | MECHANICAL_PUMP_ID | MECHANICAL_GENERATOR_ID
         | COPPER_CABLE_ID => 2,
         19 => 3,                     // obsidyen → en az demir kazma
         _ => 0,
-    };
+    }
+}
+
+pub fn can_harvest_block(tool_id: u32, block_type: u32) -> bool {
+    let need = required_pickaxe_tier(block_type);
     need == 0 || pickaxe_tier(tool_id) >= need
 }
 

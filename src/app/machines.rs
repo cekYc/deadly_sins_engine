@@ -34,8 +34,8 @@ impl VoxelEngineApp {
             self.spawn_drop_data(pos.x, pos.y, pos.z, item.block_id, item.count, item.data);
         }
         if self.open_machine_pos == Some(pos) {
-            self.open_machine_pos = None;
-            self.inventory.is_open = false;
+            // panel kapanır; imleçteki/mattaki eşyalar çantaya döner
+            self.close_inventory();
         }
     }
 
@@ -134,7 +134,9 @@ impl VoxelEngineApp {
             if let Some(player) = self.camera_pos {
                 let foot_z = player.z - 1.7;
                 if overlaps_saw(player.x, player.y, foot_z, 0.30, 1.8, pos) {
-                    self.player_state.take_damage(SAW_DAMAGE);
+                    if self.player_state.take_damage(SAW_DAMAGE) {
+                        self.last_damage = super::death::DamageCause::Saw;
+                    }
                 }
             }
         }

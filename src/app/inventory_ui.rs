@@ -967,7 +967,10 @@ impl VoxelEngineApp {
     /// (sandık/fırın/makine) kapanır, imleç yeniden kilitlenir.
     pub(crate) fn close_inventory(&mut self) {
         self.inventory.is_open = false;
-        self.inventory.return_crafting_to_inventory();
+        // Envanter doluysa sığmayanlar oyuncunun önüne düşer (kaybolmaz)
+        for stack in self.inventory.return_crafting_to_inventory() {
+            self.drop_stack_from_player(stack);
+        }
         self.open_chest_pos = None;
         self.open_furnace_pos = None;
         self.open_machine_pos = None;
@@ -977,6 +980,36 @@ impl VoxelEngineApp {
             let _ = window.set_cursor_grab(winit::window::CursorGrabMode::Confined);
             window.set_cursor_visible(false);
         }
+    }
+
+    /// Yığını oyuncunun önüne fırlatır (Q ile atma gibi). Yaratıcı modda eşyalar
+    /// sınırsız olduğundan sığmayan yığın yalnızca silinir.
+    pub(crate) fn drop_stack_from_player(&mut self, stack: ItemStack) {
+        if stack.block_id == 0 || stack.count == 0 || self.game_mode == GameMode::Creative {
+            return;
+        }
+        let (Some(cam), Some(front)) = (self.camera_pos, self.camera_front) else { return };
+        let len = (front.x * front.x + front.y * front.y).sqrt();
+        let (fx, fy) = if len > 0.001 { (front.x / len, front.y / len) } else { (1.0, 0.0) };
+        let (mut x, mut y) = (cam.x + fx * 0.6, cam.y + fy * 0.6);
+        let z = cam.z - 0.3;
+        if !self.item_cell_passable(x.floor() as i32, y.floor() as i32, (z + 0.1).floor() as i32) {
+            x = cam.x;
+            y = cam.y;
+        }
+        self.dropped_items.push(crate::physics::DroppedItem {
+            id: 0,
+            x,
+            y,
+            z,
+            vx: fx * 3.0,
+            vy: fy * 3.0,
+            vz: 1.5,
+            block_id: stack.block_id,
+            count: stack.count,
+            data: stack.data,
+            age: -1.0, // hemen geri toplanmasın
+        });
     }
 
     /// Envanter açıkken fare tıklaması.
@@ -1154,6 +1187,24 @@ mod tests {
         app.close_inventory();
         assert!(!app.inventory.is_open);
         assert!(app.inventory.dragged_item.is_none() && app.inventory.crafting_mat[0].is_none());
+    }
+
+    #[test]
+    fn closing_with_full_inventory_drops_leftovers_in_front_of_player() {
+        let mut app = VoxelEngineApp::default();
+        app.game_mode = GameMode::Survival;
+        app.camera_pos = Some(cgmath::Point3::new(0.5, 0.5, 70.0));
+        app.camera_front = Some(cgmath::Vector3::new(1.0, 0.0, 0.0));
+        for cell in app.inventory.slots.iter_mut().chain(app.inventory.main.iter_mut()) {
+            *cell = Some(ItemStack { block_id: 3, count: 128, data: 0 });
+        }
+        app.inventory.is_open = true;
+        app.inventory.crafting_mat[2] = Some(ItemStack { block_id: 59, count: 3, data: 80 });
+        app.close_inventory();
+        assert_eq!(app.dropped_items.len(), 1, "sığmayan yığın yere düşmeli");
+        let d = &app.dropped_items[0];
+        assert_eq!((d.block_id, d.count, d.data), (59, 3, 80), "kalite verisi korunur");
+        assert!(d.age < 0.0, "hemen geri toplanmamalı");
     }
 
     #[test]

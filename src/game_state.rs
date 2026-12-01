@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameState {
     MainMenu,
     WorldSelect,
@@ -12,7 +12,7 @@ pub enum GameState {
     Settings,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameMode {
     Survival,
     Creative,
@@ -54,10 +54,10 @@ impl Season {
 
     pub fn name(self) -> &'static str {
         match self {
-            Season::Spring => "Ilkbahar",
+            Season::Spring => "İlkbahar",
             Season::Summer => "Yaz",
             Season::Autumn => "Sonbahar",
-            Season::Winter => "Kis",
+            Season::Winter => "Kış",
         }
     }
 

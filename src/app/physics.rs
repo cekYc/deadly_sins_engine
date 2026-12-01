@@ -2,11 +2,12 @@
 //  Oyuncu fiziği: AABB çarpışma + update_physics — app/mod.rs'ten ayrıldı.
 // ============================================================================
 use super::VoxelEngineApp;
+use super::notify::NoticeKind;
+use super::death::DamageCause;
 use cgmath::{Point3, Vector3};
 use cgmath::InnerSpace;
 use winit::keyboard::KeyCode;
 use crate::game_state::GameMode;
-use crate::physics::DroppedItem;
 
 fn conveyor_velocity(orient: u32, rpm: f32, direction: i8) -> Option<(f32, f32)> {
     if !rpm.is_finite() || rpm <= 0.01 || direction == 0 {
@@ -107,54 +108,10 @@ impl VoxelEngineApp {
             self.player_state.oxygen = 20.0;
         }
 
-        if self.player_state.is_dead() {
-            println!("💀 Oyuncu öldü! Yeniden doğuluyor...");
-            // Eşyaları öldüğün yere düşür, sonra envanteri boşalt
-            if let Some(death_pos) = self.camera_pos {
-                let mut to_drop: Vec<(u32, u32, u32)> = Vec::new();
-                for slot in self.inventory.slots.iter().chain(self.inventory.main.iter()) {
-                    if let Some(item) = slot {
-                        to_drop.push((item.block_id, item.count, item.data));
-                    }
-                }
-                // Giyili zırh da düşer
-                for slot in self.inventory.armor.iter() {
-                    if let Some(item) = slot {
-                        to_drop.push((item.block_id, item.count, item.data));
-                    }
-                }
-                for (i, (bid, cnt, data)) in to_drop.into_iter().enumerate() {
-                    let ang = i as f32 * 1.3;
-                    self.dropped_items.push(DroppedItem {
-                        id: 0,
-                        x: death_pos.x + ang.cos() * 0.5,
-                        y: death_pos.y + ang.sin() * 0.5,
-                        z: death_pos.z - 0.5,
-                        vx: ang.cos() * 1.5,
-                        vy: ang.sin() * 1.5,
-                        vz: 2.0,
-                        block_id: bid,
-                        count: cnt,
-                        data,
-                        age: 0.0,
-                    });
-                }
-                self.inventory.slots = [None; 10];
-                self.inventory.main = [None; 30];
-                self.inventory.armor = [None; 4];
-            }
-            self.player_state.health = 20.0;
-            self.player_state.hunger = 100.0;
-            self.player_state.oxygen = 20.0;
-            self.player_state.body_temperature = 37.0;
-            // Sütun yüklüyse gerçek zemine otur (ağaç tepesi dahil) —
-            // yaprak/kanopi içinde yeniden doğmayı engeller
-            let mut sp = self.find_spawn();
-            sp.z = self.settle_spawn_z(sp.x.floor() as i32, sp.y.floor() as i32, sp.z);
-            self.camera_pos = Some(sp);
-            self.yaw = 0.0;
-            self.pitch = 0.0;
-            self.sync_camera_front();
+        // Can bitti: eşyalar düşer, ölüm ekranı açılır (death.rs); oyuncu
+        // "Yeniden Doğ" diyene kadar bekler
+        if self.death.is_none() && self.player_state.is_dead() {
+            self.begin_death();
         }
 
         if self.player_state.damage_cooldown > 0.0 {
@@ -279,7 +236,9 @@ impl VoxelEngineApp {
             let feet = (cam_pos.z - 1.75).floor() as i32;
             if self.get_block_at(fx, fy, feet) == 138 || self.get_block_at(fx, fy, feet + 1) == 138 {
                 if self.game_mode != GameMode::Creative {
-                    self.player_state.take_damage(3.0);
+                    if self.player_state.take_damage(3.0) {
+                        self.last_damage = DamageCause::Lava;
+                    }
                 }
             }
         }
@@ -289,7 +248,9 @@ impl VoxelEngineApp {
             if self.player_state.oxygen <= 0.0 {
                 self.player_state.oxygen = 0.0;
                 if self.player_state.damage_cooldown <= 0.0 {
-                    self.player_state.take_damage(1.0);
+                    if self.player_state.take_damage(1.0) {
+                        self.last_damage = DamageCause::Drowning;
+                    }
                     self.player_state.damage_cooldown = 1.0;
                 }
             }
@@ -491,7 +452,9 @@ impl VoxelEngineApp {
                     if self.player_velocity.z < -22.0 {
                         let damage = ((self.player_velocity.z.abs() - 22.0) * 0.8) as f32;
                         let reduced = self.absorb_damage_with_armor(damage);
-                        self.player_state.take_damage(reduced);
+                        if self.player_state.take_damage(reduced) {
+                            self.last_damage = DamageCause::Fall;
+                        }
                     }
                 }
                 self.player_velocity.z = 0.0; // Düşmeyi durdur
@@ -531,12 +494,16 @@ impl VoxelEngineApp {
         // Hipotermi (Donma)
         if self.player_state.body_temperature < 32.0 {
             // Eğer vücut sıcaklığı 32.0'in altındaysa saniyede 1 can hasar alır
-            self.player_state.take_damage(1.0); // take_damage içerisindeki 1.0 saniye cooldown devrede
+            if self.player_state.take_damage(1.0) { // 1 sn bekleme take_damage içinde
+                self.last_damage = DamageCause::Cold;
+            }
         }
         // Hipertermi (Isı Çarpması)
         else if self.player_state.body_temperature > 41.0 {
             // Lav yanı, çok yüksek ısı
-            self.player_state.take_damage(1.0);
+            if self.player_state.take_damage(1.0) {
+                self.last_damage = DamageCause::Heat;
+            }
         }
 
         // 9. Metabolizma (Açlık ve Yorgunluk)
@@ -553,7 +520,9 @@ impl VoxelEngineApp {
         
         if self.player_state.hunger < 0.0 {
             self.player_state.hunger = 0.0;
-            self.player_state.take_damage(0.5); // Açlıktan saniyede 0.5 hasar
+            if self.player_state.take_damage(0.5) { // Açlıktan saniyede 0.5 hasar
+                self.last_damage = DamageCause::Starvation;
+            }
         } else if self.player_state.hunger > 90.0 && self.player_state.health < self.player_state.max_health {
             // Tokluk durumunda can yenilenir
             self.player_state.health += 0.5 * delta_time;
@@ -727,8 +696,8 @@ impl VoxelEngineApp {
                         }
                     }
                 }
-                // Toplama (0.4 sn gecikme sonrası, yaklaşınca)
-                if self.dropped_items[di].age > 0.4 {
+                // Toplama (0.4 sn gecikme sonrası, yaklaşınca; ölüyken toplanmaz)
+                if self.death.is_none() && self.dropped_items[di].age > 0.4 {
                     let it = &self.dropped_items[di];
                     let dx = pick_x - it.x;
                     let dy = pick_y - it.y;
@@ -737,9 +706,14 @@ impl VoxelEngineApp {
                         let bid = it.block_id;
                         let cnt = it.count;
                         let data = it.data;
-                        self.inventory.add_item_data(bid, cnt, data);
-                        self.dropped_items.remove(di);
-                        continue;
+                        let left = self.inventory.add_item_data(bid, cnt, data);
+                        if left == 0 {
+                            self.dropped_items.remove(di);
+                            continue;
+                        }
+                        // Envanter dolu: sığmayan kısım yerde kalır (eskiden siliniyordu)
+                        self.dropped_items[di].count = left;
+                        self.notify_sticky(NoticeKind::Warning, "Envanter dolu: eşya yerde kaldı");
                     }
                 }
                 di += 1;

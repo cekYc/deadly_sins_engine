@@ -27,8 +27,18 @@ void main() {
     vec4 final_color = vec4(0.0);
     vec2 center = ubo.screen_res.xy / 2.0;
 
-    // Eğer menüdeysek arka planı toprak dokusuyla kapla
     float game_state = ubo.player_stats_2.z;
+    vec2 q = fragTexCoord - 0.5;
+    float aspect = ubo.screen_res.x / max(ubo.screen_res.y, 1.0);
+    float vignette = smoothstep(0.2, 0.75, length(q * vec2(aspect, 1.0)) * 0.8);
+
+    // Duraklatma menüsü: dünya arkada, karartılmış ve kenarları gölgeli
+    if (game_state > 1.5 && game_state < 2.5) {
+        outColor = vec4(0.012, 0.016, 0.028, 0.62 + 0.25 * vignette);
+        return;
+    }
+
+    // Diğer menüler: koyulaştırılmış toprak dokusu + kenar gölgesi
     if (game_state > 0.5) {
         float tex_index = 2.0; // Toprak (Dirt)
         float tile_size = 64.0;
@@ -38,20 +48,17 @@ void main() {
         atlas_uv.x = (mod(tex_index, 16.0) + tile_uv.x) / 16.0;
         atlas_uv.y = (floor(tex_index / 16.0) + tile_uv.y) / 16.0;
 
-        vec4 bg_color = texture(texSampler, atlas_uv);
-
-        // Yazıların okunabilmesi için dokuyu koyulaştır
-        bg_color.rgb *= 0.35;
-
-        outColor = vec4(bg_color.rgb, 1.0);
+        vec3 bg = texture(texSampler, atlas_uv).rgb;
+        // Panellerin öne çıkması için koyu, ortası hafif aydınlık
+        bg *= 0.24 * (1.0 - 0.55 * vignette);
+        bg = mix(bg, vec3(0.010, 0.012, 0.020), 0.3);
+        outColor = vec4(bg, 1.0);
         return;
     }
 
     // Envanter açıkken dünya hafif mavimsi bir karartma + kenar gölgesiyle geri çekilir;
     // pencerenin kendisi arayüz köşeleriyle bunun üstüne çizilir.
     if (ubo.player_stats_2.w > 0.5) {
-        vec2 q = fragTexCoord - 0.5;
-        float vignette = smoothstep(0.2, 0.75, length(q * vec2(ubo.screen_res.x / ubo.screen_res.y, 1.0)) * 0.8);
         outColor = vec4(0.012, 0.016, 0.028, 0.64 + 0.22 * vignette);
         return;
     }

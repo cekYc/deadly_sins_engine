@@ -3,6 +3,7 @@
 //  blok tick'leri — app/mod.rs'ten ayrıldı.
 // ============================================================================
 use super::VoxelEngineApp;
+use super::notify::NoticeKind;
 use cgmath::Vector3;
 use crate::vulkan::types::Vertex;
 use crate::physics::CollapseGroup;
@@ -204,7 +205,6 @@ impl VoxelEngineApp {
         if let Some(audio) = &self.audio_engine {
             audio.play_sound("sounds/break.ogg");
         }
-        println!("💥 KÜRESEL BLOK KIRILDI -> Global X:{}, Y:{}, Z:{}", map_x, map_y, map_z);
         let hash = (map_x.wrapping_mul(73856093) ^ map_y.wrapping_mul(19349663) ^ map_z.wrapping_mul(83492791)) as u32;
         
         let tool_id = self.inventory.get_selected_block_id();
@@ -226,9 +226,7 @@ impl VoxelEngineApp {
                         }
                     }
                     if self.open_chest_pos == Some((map_x, map_y, map_z)) {
-                        self.inventory.is_open = false;
-                        self.inventory.return_crafting_to_inventory();
-                        self.open_chest_pos = None;
+                        self.close_inventory();
                     }
                     // Kırılan sandığın kapak animasyonunu anında durdur
                     if self.chest_anim_pos == Some((map_x, map_y, map_z)) {
@@ -322,13 +320,23 @@ impl VoxelEngineApp {
                 }
             }
         } else {
-            println!("Blok kırıldı ama uygun alet kullanılmadığı için hiçbir şey düşmedi!");
+            let need = crate::blocks::required_pickaxe_tier(block_type);
+            let tool = match need {
+                1 => "Çakmak Taşı Kazma",
+                2 => "Bakır Kazma",
+                _ => "Demir Kazma",
+            };
+            self.notify(
+                NoticeKind::Warning,
+                format!("{} için en az {} gerekli (hiçbir şey düşmedi)", crate::blocks::def(block_type).name, tool),
+            );
         }
 
         // Alet blok kırınca aşınır (creative hariç; alet olmayan eşyalar etkilenmez)
         if self.game_mode != GameMode::Creative {
+            let tool_name = crate::blocks::def(self.inventory.get_selected_block_id()).name;
             if self.inventory.wear_selected() {
-                println!("💔 Aletin kırıldı!");
+                self.notify(NoticeKind::Danger, format!("{tool_name} kırıldı!"));
                 if let Some(audio) = &self.audio_engine {
                     audio.play_sound("sounds/break.ogg");
                 }

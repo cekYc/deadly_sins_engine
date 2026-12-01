@@ -104,8 +104,8 @@ impl VoxelEngineApp {
                     }
                 }
                 if self.open_furnace_pos == Some(pos) {
-                    self.open_furnace_pos = None;
-                    self.inventory.is_open = false;
+                    // panel kapanır; imleçteki/mattaki eşyalar çantaya döner
+                    self.close_inventory();
                 }
                 continue;
             }

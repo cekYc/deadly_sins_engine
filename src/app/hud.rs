@@ -12,7 +12,10 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::game_state::{GameMode, GameState};
-use crate::settings::{ChunkSpeed, MAX_RENDER_DISTANCE, MAX_VERTICAL_DISTANCE, MIN_RENDER_DISTANCE, MIN_VERTICAL_DISTANCE};
+use crate::settings::{
+    ChunkSpeed, MAX_MOUSE_SENSITIVITY, MAX_RENDER_DISTANCE, MAX_VERTICAL_DISTANCE, MIN_MOUSE_SENSITIVITY,
+    MIN_RENDER_DISTANCE, MIN_VERTICAL_DISTANCE,
+};
 use crate::vulkan::types::{TextVertex, UniformBufferObject};
 
 use super::VoxelEngineApp;
@@ -50,8 +53,11 @@ pub(crate) fn push_char(verts: &mut Vec<TextVertex>, c: char, x: f32, y: f32, si
     let idx = glyph_index(c);
     let u = (idx % 16) as f32 * (32.0 / 512.0);
     let v = (idx / 16) as f32 * (32.0 / 512.0);
-    let uw = 32.0 / 512.0;
-    let vh = 32.0 / 512.0;
+    // Doğrusal süzmede komşu hücredeki glif sızmasın diye yarım texel içeriden
+    let e = 0.5 / 512.0;
+    let (u, v) = (u + e, v + e);
+    let uw = 32.0 / 512.0 - 2.0 * e;
+    let vh = 32.0 / 512.0 - 2.0 * e;
     let params = [0.0; 4]; // mod 0: font glifi
     let v0 = TextVertex { pos_uv: [x, y, u, v], color, params };
     let v1 = TextVertex { pos_uv: [x + size, y, u + uw, v], color, params };
@@ -90,10 +96,6 @@ pub(crate) fn bold_width(s: &str, size: f32) -> f32 {
     s.chars().count() as f32 * size * 0.5 + (size * 0.035).max(1.0).round()
 }
 
-pub(crate) fn text_width(s: &str, size: f32) -> f32 {
-    s.chars().count() as f32 * size * GLYPH_ADVANCE
-}
-
 /// Düz renkli dikdörtgen (mod 2).
 pub(crate) fn push_rect(verts: &mut Vec<TextVertex>, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
     let params = [2.0, 0.0, 0.0, 0.0];
@@ -104,16 +106,6 @@ pub(crate) fn push_rect(verts: &mut Vec<TextVertex>, x: f32, y: f32, w: f32, h: 
     verts.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
 }
 
-/// Gölgeli yazı: önce koyu gölge (sağ-alt), sonra asıl renk.
-pub(crate) fn push_text_shadowed(verts: &mut Vec<TextVertex>, s: &str, x: f32, y: f32, size: f32, color: [f32; 4]) {
-    let off = (size * 0.07).max(1.0).round();
-    push_string(verts, s, x + off, y + off, size, [0.0, 0.0, 0.0, 0.85 * color[3]]);
-    push_string(verts, s, x, y, size, color);
-}
-
-pub(crate) fn push_text_centered(verts: &mut Vec<TextVertex>, s: &str, cx: f32, y: f32, size: f32, color: [f32; 4]) {
-    push_text_shadowed(verts, s, cx - text_width(s, size) / 2.0, y, size, color);
-}
 
 // ----------------------------------------------------------------------------
 //  Menü yerleşimi (çizim ve tıklama aynı hesaplamayı kullanır)
@@ -135,24 +127,6 @@ pub(crate) fn hud_scale(extent: vk::Extent2D) -> f32 {
         .max(1.0)
 }
 
-pub(crate) fn main_menu_title_y(extent: vk::Extent2D) -> f32 {
-    extent.height as f32 / 2.0 - 110.0 * menu_scale(extent)
-}
-
-/// Ana menü / duraklatma menüsü düğmesinin yazı üst kenarı.
-pub(crate) fn menu_button_y(extent: vk::Extent2D, index: usize) -> f32 {
-    let m = menu_scale(extent);
-    extent.height as f32 / 2.0 - 45.0 * m + index as f32 * 38.0 * m
-}
-
-/// Fare yüksekliği hangi menü düğmesinin üstünde?
-pub(crate) fn menu_button_at(extent: vk::Extent2D, mouse_y: f32, count: usize) -> Option<usize> {
-    let m = menu_scale(extent);
-    (0..count).find(|&i| {
-        let y = menu_button_y(extent, i);
-        mouse_y >= y - 4.0 * m && mouse_y < y + 26.0 * m
-    })
-}
 
 // ----------------------------------------------------------------------------
 //  Ayarlar menüsü
@@ -167,12 +141,13 @@ pub(crate) enum SettingRow {
     FpsLimit,
     ShowFps,
     Fov,
+    MouseSensitivity,
     Music,
     SfxVolume,
     Back,
 }
 
-pub(crate) const SETTING_ROWS: [SettingRow; 10] = [
+pub(crate) const SETTING_ROWS: [SettingRow; 11] = [
     SettingRow::RenderDistance,
     SettingRow::VerticalDistance,
     SettingRow::ChunkSpeed,
@@ -180,6 +155,7 @@ pub(crate) const SETTING_ROWS: [SettingRow; 10] = [
     SettingRow::FpsLimit,
     SettingRow::ShowFps,
     SettingRow::Fov,
+    SettingRow::MouseSensitivity,
     SettingRow::Music,
     SettingRow::SfxVolume,
     SettingRow::Back,
@@ -302,19 +278,47 @@ impl VoxelEngineApp {
         self.game_state = self.settings_return;
     }
 
-    fn setting_label(&self, row: SettingRow) -> String {
-        let s = &self.settings;
+    fn setting_name(row: SettingRow) -> &'static str {
         match row {
-            SettingRow::RenderDistance => format!("GÖRÜŞ MESAFESİ: {} CHUNK", s.render_distance),
-            SettingRow::VerticalDistance => format!("DİKEY MESAFE: {} CHUNK", s.vertical_distance),
-            SettingRow::ChunkSpeed => format!("CHUNK YÜKLEME HIZI: {}", s.chunk_speed.label()),
-            SettingRow::VSync => format!("VSYNC: {}", on_off(s.vsync)),
-            SettingRow::FpsLimit => format!("FPS SINIRI: {}", s.fps_limit_label()),
-            SettingRow::ShowFps => format!("FPS GÖSTERGESİ: {}", on_off(s.show_fps)),
-            SettingRow::Fov => format!("GÖRÜŞ AÇISI: {}°", s.fov as i32),
-            SettingRow::Music => format!("MÜZİK: {}", on_off(s.music)),
-            SettingRow::SfxVolume => format!("EFEKT SESİ: %{}", s.sfx_volume),
-            SettingRow::Back => "[ GERİ ]".to_string(),
+            SettingRow::RenderDistance => "Görüş mesafesi",
+            SettingRow::VerticalDistance => "Dikey mesafe",
+            SettingRow::ChunkSpeed => "Chunk yükleme hızı",
+            SettingRow::VSync => "VSync",
+            SettingRow::FpsLimit => "FPS sınırı",
+            SettingRow::ShowFps => "FPS göstergesi",
+            SettingRow::Fov => "Görüş açısı",
+            SettingRow::MouseSensitivity => "Fare hassasiyeti",
+            SettingRow::Music => "Müzik",
+            SettingRow::SfxVolume => "Efekt sesi",
+            SettingRow::Back => "GERİ",
+        }
+    }
+
+    /// Değer metni ve (kaydırıcı satırları için) 0..1 doluluk.
+    fn setting_value(&self, row: SettingRow) -> (String, Option<f32>) {
+        let s = &self.settings;
+        let frac = |v: f32, lo: f32, hi: f32| Some(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+        match row {
+            SettingRow::RenderDistance => (
+                format!("{} chunk", s.render_distance),
+                frac(s.render_distance as f32, MIN_RENDER_DISTANCE as f32, MAX_RENDER_DISTANCE as f32),
+            ),
+            SettingRow::VerticalDistance => (
+                format!("{} chunk", s.vertical_distance),
+                frac(s.vertical_distance as f32, MIN_VERTICAL_DISTANCE as f32, MAX_VERTICAL_DISTANCE as f32),
+            ),
+            SettingRow::ChunkSpeed => (s.chunk_speed.label().to_string(), None),
+            SettingRow::VSync => (on_off(s.vsync).to_string(), None),
+            SettingRow::FpsLimit => (s.fps_limit_label(), None),
+            SettingRow::ShowFps => (on_off(s.show_fps).to_string(), None),
+            SettingRow::Fov => (format!("{}°", s.fov as i32), frac(s.fov, 60.0, 110.0)),
+            SettingRow::MouseSensitivity => (
+                format!("%{}", s.mouse_sensitivity),
+                frac(s.mouse_sensitivity as f32, MIN_MOUSE_SENSITIVITY as f32, MAX_MOUSE_SENSITIVITY as f32),
+            ),
+            SettingRow::Music => (on_off(s.music).to_string(), None),
+            SettingRow::SfxVolume => (format!("%{}", s.sfx_volume), frac(s.sfx_volume as f32, 0.0, 100.0)),
+            SettingRow::Back => (String::new(), None),
         }
     }
 
@@ -327,6 +331,7 @@ impl VoxelEngineApp {
             SettingRow::FpsLimit => "İsteğe bağlı üst sınır. SINIRSIZ = ekran kartının verebildiği kadar.",
             SettingRow::ShowFps => "Sol üstte FPS, kare süresi ve %1 düşük FPS. F3: ayrıntılı panel.",
             SettingRow::Fov => "Dikey görüş açısı (derece).",
+            SettingRow::MouseSensitivity => "Fareyle etrafa bakma hızı. %100 = varsayılan.",
             SettingRow::Music => "Arka plan müziği (oyunda M tuşu da açar/kapatır).",
             SettingRow::SfxVolume => "Kırma, koyma, adım ve diğer efektlerin ses seviyesi.",
             SettingRow::Back => "Ayarlar otomatik kaydedilir (ayarlar.txt).",
@@ -367,6 +372,10 @@ impl VoxelEngineApp {
             SettingRow::Fov => {
                 self.settings.fov = (self.settings.fov + 5.0 * step as f32).clamp(60.0, 110.0);
                 self.fov_current = self.settings.fov;
+            }
+            SettingRow::MouseSensitivity => {
+                self.settings.mouse_sensitivity = (self.settings.mouse_sensitivity as i32 + 10 * step)
+                    .clamp(MIN_MOUSE_SENSITIVITY as i32, MAX_MOUSE_SENSITIVITY as i32) as u32;
             }
             SettingRow::Music => {
                 self.settings.music = !self.settings.music;
@@ -432,54 +441,126 @@ impl VoxelEngineApp {
     }
 
     fn push_settings_menu(&mut self, verts: &mut Vec<TextVertex>, extent: vk::Extent2D) {
+        use super::ui_draw::{rounded_outline, rounded_rect, Rect};
         let m = menu_scale(extent);
-        let cx = extent.width as f32 / 2.0;
         let w = extent.width as f32;
-        push_text_centered(verts, "AYARLAR", cx, settings_title_y(extent), 24.0 * m, [1.0, 1.0, 1.0, 1.0]);
+        let cx = w / 2.0;
+        // Satır geometrisi tıklamayla aynı (settings_row_y / settings_row_at)
+        let panel_w = (w - 24.0 * m).min(420.0 * m);
+        let x0 = cx - panel_w / 2.0;
+        let title_y = settings_title_y(extent);
+        let hint_y = settings_row_y(extent, SETTING_ROWS.len()) + 6.0 * m;
+        let card = Rect::new(x0 - 10.0 * m, (title_y - 6.0 * m).max(0.0), panel_w + 20.0 * m, hint_y + 26.0 * m - (title_y - 6.0 * m).max(0.0));
+        super::menu_ui::draw_panel(verts, card, m);
+        let title = "AYARLAR";
+        let ts = 16.0 * m;
+        push_text_bold(verts, title, cx - bold_width(title, ts) / 2.0, title_y + 14.0 * m - ts * 0.53, ts, [0.92, 0.94, 0.98, 1.0]);
 
-        let size = 14.0 * m;
-        let panel_w = (w * 0.86).min(560.0 * m);
+        let green = [0.20, 0.72, 0.30, 1.0];
+        let dim = [0.36, 0.40, 0.48, 1.0];
         for (i, row) in SETTING_ROWS.iter().enumerate() {
             let y = settings_row_y(extent, i);
+            let r = Rect::new(x0, y - 3.0 * m, panel_w, 22.0 * m);
             let selected = i == self.settings_selection;
-            if selected {
-                push_rect(verts, cx - panel_w / 2.0, y - 2.0 * m, panel_w, 20.0 * m, [1.0, 1.0, 1.0, 0.10]);
+            let cy = r.y + r.h / 2.0;
+            if *row == SettingRow::Back {
+                let b = Rect::new(cx - 60.0 * m, r.y, 120.0 * m, r.h);
+                let (t, bt) = if selected {
+                    ([0.10, 0.115, 0.155, 0.96], [0.065, 0.075, 0.10, 0.96])
+                } else {
+                    ([0.055, 0.062, 0.085, 0.92], [0.035, 0.040, 0.056, 0.94])
+                };
+                rounded_rect(verts, b, 6.0 * m, t, bt);
+                rounded_outline(verts, b, 6.0 * m, if selected { (1.5 * m).round() } else { 1.0 }, if selected { [0.55, 0.60, 0.70, 1.0] } else { [1.0, 1.0, 1.0, 0.10] });
+                let s = 9.0 * m;
+                push_text_bold(verts, "GERİ", cx - bold_width("GERİ", s) / 2.0, cy - s * 0.53, s, [0.92, 0.94, 0.98, 1.0]);
+                continue;
             }
-            let label = self.setting_label(*row);
-            let color = if selected { [1.0, 1.0, 0.35, 1.0] } else { [0.92, 0.92, 0.92, 1.0] };
-            push_text_centered(verts, &label, cx, y, size, color);
-            if *row != SettingRow::Back {
-                let arrow_color = if selected { [1.0, 1.0, 0.35, 1.0] } else { [0.6, 0.6, 0.6, 1.0] };
-                push_text_shadowed(verts, "<", cx - panel_w / 2.0 + 6.0 * m, y, size, arrow_color);
-                push_text_shadowed(verts, ">", cx + panel_w / 2.0 - 6.0 * m - text_width(">", size), y, size, arrow_color);
+            let (top, bottom) = if selected {
+                ([0.20, 0.72, 0.30, 0.16], [0.20, 0.72, 0.30, 0.10])
+            } else {
+                ([1.0, 1.0, 1.0, 0.035], [1.0, 1.0, 1.0, 0.02])
+            };
+            rounded_rect(verts, r, 5.0 * m, top, bottom);
+            if selected {
+                rounded_outline(verts, r, 5.0 * m, (1.5 * m).round(), [0.20, 0.72, 0.30, 0.85]);
+            }
+            let size = 8.5 * m;
+            let arrow_col = if selected { [0.92, 0.94, 0.98, 1.0] } else { dim };
+            push_text_bold(verts, "<", r.x + 7.0 * m, cy - size * 0.53, size, arrow_col);
+            push_text_bold(verts, ">", r.right() - 7.0 * m - bold_width(">", size), cy - size * 0.53, size, arrow_col);
+            let name = Self::setting_name(*row);
+            push_text_bold(verts, name, r.x + 20.0 * m, cy - size * 0.53, size, if selected { [0.92, 0.94, 0.98, 1.0] } else { [0.62, 0.66, 0.74, 1.0] });
+            let (value, fill) = self.setting_value(*row);
+            let value_col = match value.as_str() {
+                "AÇIK" => green,
+                "KAPALI" => [1.0, 0.30, 0.22, 1.0],
+                _ => [0.92, 0.94, 0.98, 1.0],
+            };
+            let vx = r.right() - 20.0 * m - bold_width(&value, size);
+            push_text_bold(verts, &value, vx, cy - size * 0.53, size, value_col);
+            if let Some(f) = fill {
+                // değer sütununun solunda, tüm satırlarda aynı hizada kaydırıcı
+                let value_col_w = 52.0 * m;
+                let track = Rect::new(r.right() - 20.0 * m - value_col_w - 10.0 * m - 80.0 * m, cy - 1.5 * m, 80.0 * m, 3.0 * m);
+                rounded_rect(verts, track, track.h / 2.0, [1.0, 1.0, 1.0, 0.10], [1.0, 1.0, 1.0, 0.10]);
+                if f > 0.0 {
+                    let fr = Rect::new(track.x, track.y, track.w * f, track.h);
+                    rounded_rect(verts, fr, track.h / 2.0, green, green);
+                }
+                let knob = Rect::new(track.x + track.w * f - 3.5 * m, cy - 3.5 * m, 7.0 * m, 7.0 * m);
+                rounded_rect(verts, knob, 3.5 * m, [0.92, 0.94, 0.98, 1.0], [0.80, 0.83, 0.88, 1.0]);
             }
         }
-        let hint_y = settings_row_y(extent, SETTING_ROWS.len()) + 6.0 * m;
         let hint = self.setting_hint(SETTING_ROWS[self.settings_selection]);
-        let hint_size = (8.5 * m).max(10.0);
-        let max_w = w - 16.0 * m;
-        let hint_size = if text_width(hint, hint_size) > max_w { max_w / (hint.chars().count() as f32 * GLYPH_ADVANCE) } else { hint_size };
-        push_text_centered(verts, hint, cx, hint_y, hint_size, [0.75, 0.85, 1.0, 1.0]);
-        let keys = "SOL TIK: < AZALT | > ARTIR    SAĞ TIK: AZALT    OK TUŞLARI + ESC";
-        let keys_size = (7.5 * m).max(9.0).min(max_w / (keys.chars().count() as f32 * GLYPH_ADVANCE));
-        push_text_centered(verts, keys, cx, hint_y + 14.0 * m, keys_size, [0.6, 0.6, 0.6, 1.0]);
+        let max_w = panel_w;
+        let hint_size = (7.5 * m).min(max_w / (hint.chars().count() as f32 * 0.5));
+        push_text_bold(verts, hint, cx - bold_width(hint, hint_size) / 2.0, hint_y + 4.0 * m - hint_size * 0.53, hint_size, [0.45, 0.65, 1.0, 1.0]);
+        let keys = "Sol tık: < azalt  > artır    Sağ tık: azalt    Ok tuşları, Enter, Esc";
+        let keys_size = (6.5 * m).min(max_w / (keys.chars().count() as f32 * 0.5));
+        push_text_bold(verts, keys, cx - bold_width(keys, keys_size) / 2.0, hint_y + 16.0 * m - keys_size * 0.53, keys_size, dim);
     }
 
     fn push_loading_screen(&self, verts: &mut Vec<TextVertex>, extent: vk::Extent2D) {
+        use super::ui_draw::{rounded_rect, Rect};
         let m = menu_scale(extent);
         let cx = extent.width as f32 / 2.0;
         let cy = extent.height as f32 / 2.0;
-        push_text_centered(verts, "DÜNYA YÜKLENİYOR...", cx, cy - 30.0 * m, 20.0 * m, [1.0, 1.0, 1.0, 1.0]);
+        let title = "DÜNYA YÜKLENİYOR";
+        let ts = 16.0 * m;
+        push_text_bold(verts, title, cx - bold_width(title, ts) / 2.0, cy - 30.0 * m - ts * 0.53, ts, [0.92, 0.94, 0.98, 1.0]);
+        if !self.world_name.is_empty() {
+            let s = 8.0 * m;
+            let name = self.world_name.as_str();
+            push_text_bold(verts, name, cx - bold_width(name, s) / 2.0, cy - 15.0 * m - s * 0.53, s, [0.62, 0.66, 0.74, 1.0]);
+        }
         let (done, target) = self.loading_progress();
         let progress = if target == 0 { 0.0 } else { (done as f32 / target as f32).clamp(0.0, 1.0) };
-        let bar_w = 220.0 * m;
-        let bar_h = 8.0 * m;
-        let x = cx - bar_w / 2.0;
-        let y = cy + 2.0 * m;
-        push_rect(verts, x - m, y - m, bar_w + 2.0 * m, bar_h + 2.0 * m, [0.0, 0.0, 0.0, 0.7]);
-        push_rect(verts, x, y, bar_w * progress, bar_h, [0.45, 0.85, 0.45, 1.0]);
+        let bar = Rect::new(cx - 120.0 * m, cy, 240.0 * m, 6.0 * m);
+        rounded_rect(verts, bar, bar.h / 2.0, [1.0, 1.0, 1.0, 0.10], [1.0, 1.0, 1.0, 0.10]);
+        if progress > 0.0 {
+            let fill = Rect::new(bar.x, bar.y, (bar.w * progress).max(bar.h), bar.h);
+            rounded_rect(verts, fill, bar.h / 2.0, [0.30, 0.85, 0.40, 1.0], [0.14, 0.52, 0.20, 1.0]);
+        }
         let pct = format!("%{}", (progress * 100.0).round() as i32);
-        push_text_centered(verts, &pct, cx, y + bar_h + 6.0 * m, 11.0 * m, [0.85, 0.85, 0.85, 1.0]);
+        let ps = 8.0 * m;
+        push_text_bold(verts, &pct, cx - bold_width(&pct, ps) / 2.0, cy + 16.0 * m - ps * 0.53, ps, [0.92, 0.94, 0.98, 1.0]);
+        // Yüklenirken dönen ipuçları
+        const TIPS: [&str; 8] = [
+            "Shift + tık eşyaları hotbar, çanta ve sandık arasında hızlıca taşır.",
+            "Üretim sonucuna Shift + tıklarsan malzeme bitene kadar üretir.",
+            "1-9 tuşları hotbar seçer; envanterde fare altındaki eşyayı o yuvaya koyar.",
+            "Fırında yakıt kadar sıcaklık da önemli: ideal bandın dışında kalite düşer.",
+            "Işık Taşı çevresindeki lanetli toprağı yavaşça temizler.",
+            "Ölünce eşyaların öldüğün yere düşer; ölüm ekranı koordinatı gösterir.",
+            "Kışın ekinler büyümez; ilkbaharda en hızlı büyürler.",
+            "Yaratıcı envanterde arama kutusu Türkçe harf duyarsızdır (kilic = kılıç).",
+        ];
+        let secs = self.start_time.map_or(0, |t| t.elapsed().as_secs());
+        let tip = format!("İpucu: {}", TIPS[(secs / 4) as usize % TIPS.len()]);
+        let max_w = extent.width as f32 - 24.0 * m;
+        let tip_size = (7.0 * m).min(max_w / (tip.chars().count() as f32 * 0.5));
+        push_text_bold(verts, &tip, cx - bold_width(&tip, tip_size) / 2.0, extent.height as f32 - 22.0 * m - tip_size * 0.53, tip_size, [0.45, 0.65, 1.0, 1.0]);
     }
 
     /// Sol üstteki okunabilir FPS göstergesi: büyük kalın FPS sayısı (renk
@@ -795,159 +876,30 @@ impl VoxelEngineApp {
 
             // Hotbar ya da açık envanter penceresi (inventory_ui.rs) — en üstte çizilir
             self.push_inventory_ui(&mut text_vertices, current_extent);
+            // Ölüm ekranı (death.rs + menu_ui.rs)
+            if self.death.is_some() {
+                self.push_menu_ui(&mut text_vertices, current_extent);
+            }
         } else if self.game_state == GameState::Loading {
             self.push_loading_screen(&mut text_vertices, current_extent);
-        } else if self.game_state == GameState::MainMenu {
-            let cx = current_extent.width as f32 / 2.0;
-            let m = menu_scale(current_extent);
-            let title = "PROJECT M - Alpha v0.2.3";
-            let title_size = 24.0 * m * 1.15;
-            push_text_centered(&mut text_vertices, title, cx, main_menu_title_y(current_extent), title_size, [1.0, 0.2, 0.2, 1.0]);
-            let labels = [
-                ("[ TEK OYUNCULU ]".to_string(), [1.0, 1.0, 1.0, 1.0]),
-                ("[ ÇOK OYUNCU - KATIL ]".to_string(), [0.4, 0.8, 1.0, 1.0]),
-                (format!("[ İSİM: {} ]", self.nickname), [1.0, 0.85, 0.4, 1.0]),
-                ("[ AYARLAR ]".to_string(), [0.75, 0.95, 0.75, 1.0]),
-                ("[ OYUNDAN ÇIK ]".to_string(), [1.0, 1.0, 1.0, 1.0]),
-            ];
-            let hovered = menu_button_at(current_extent, self.mouse_pos.1 as f32, labels.len());
-            for (i, (label, color)) in labels.iter().enumerate() {
-                let y = menu_button_y(current_extent, i);
-                let color = if hovered == Some(i) { [1.0, 1.0, 0.35, 1.0] } else { *color };
-                push_text_centered(&mut text_vertices, label, cx, y, 20.0 * m, color);
-            }
-
-        } else if self.game_state == GameState::WorldSelect {
-            let cx = current_extent.width as f32 / 2.0;
-            let size = 16.0 * ui_scale;
-            let mut cy = 50.0 * ui_scale;
-
-            let title = "DUNYALAR";
-            push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
-            cy += 60.0 * ui_scale;
-
-            for (i, w) in self.worlds_list.iter().enumerate() {
-                let mut color = [0.8, 0.8, 0.8, 1.0];
-                if i == self.menu_selection { color = [1.0, 1.0, 0.2, 1.0]; }
-                let text = format!("{} ({:?})", w.name, w.mode);
-                push_string(&mut text_vertices, &text, cx - (text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, color);
-                cy += 30.0 * ui_scale;
-            }
-
-            cy += 20.0 * ui_scale;
-            if self.worlds_list.is_empty() {
-                let text = "Hic dunya yok!";
-                push_string(&mut text_vertices, text, cx - (text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.5, 0.5, 0.5, 1.0]);
-                cy += 30.0 * ui_scale;
-            } else {
-                let btn_load = "[ SECILENI YUKLE ]";
-                push_string(&mut text_vertices, btn_load, cx - (btn_load.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.4, 1.0, 0.4, 1.0]);
-                cy += 30.0 * ui_scale;
-                let btn_del = "[ SECILENI SIL ]";
-                push_string(&mut text_vertices, btn_del, cx - (btn_del.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 0.4, 0.4, 1.0]);
-                cy += 30.0 * ui_scale;
-            }
-
-            cy += 20.0 * ui_scale;
-            let btn_new = "[ YENI DUNYA OLUSTUR ]";
-            push_string(&mut text_vertices, btn_new, cx - (btn_new.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
-            cy += 30.0 * ui_scale;
-            let btn_back = "[ GERI ]";
-            push_string(&mut text_vertices, btn_back, cx - (btn_back.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
-
-        } else if self.game_state == GameState::WorldCreate {
-            let cx = current_extent.width as f32 / 2.0;
-            let size = 16.0 * ui_scale;
-            let mut cy = 100.0 * ui_scale;
-
-            let title = "YENI DUNYA OLUSTUR";
-            push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
-            cy += 80.0 * ui_scale;
-
-            let input_text = format!("DUNYA ADI: {}", self.input_buffer);
-            push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
-            cy += 60.0 * ui_scale;
-
-            let mode_str = match self.game_mode { GameMode::Survival => "HAYATTA KALMA", GameMode::Creative => "YARATICILIK" };
-            let mode_text = format!("[ MOD: {} ]", mode_str);
-            push_string(&mut text_vertices, &mode_text, cx - (mode_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.4, 0.8, 1.0, 1.0]);
-            cy += 60.0 * ui_scale;
-
-            let btn_create = "[ OLUSTUR VE BASLA ]";
-            push_string(&mut text_vertices, btn_create, cx - (btn_create.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.4, 1.0, 0.4, 1.0]);
-            cy += 40.0 * ui_scale;
-            let btn_back = "[ IPTAL ]";
-            push_string(&mut text_vertices, btn_back, cx - (btn_back.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 1.0, 1.0]);
-        } else if self.game_state == GameState::JoinInput {
-            let cx = current_extent.width as f32 / 2.0;
-            let size = 16.0 * ui_scale;
-            let mut cy = 120.0 * ui_scale;
-            let title = "COK OYUNCUYA KATIL (LAN)";
-            push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
-            cy += 70.0 * ui_scale;
-            let input_text = format!("IP: {}", self.input_buffer);
-            push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
-            cy += 50.0 * ui_scale;
-            let hint1 = "Host'un ayni agdaki IP'sini yaz (orn. 192.168.1.5)";
-            push_string(&mut text_vertices, hint1, cx - (hint1.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.8, 0.6, 1.0]);
-            cy += 30.0 * ui_scale;
-            let hint2 = "Host bu IP'yi DUNYAYI PAYLAS ekraninda gorur";
-            push_string(&mut text_vertices, hint2, cx - (hint2.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.55, 0.7, 0.9, 1.0]);
-            cy += 30.0 * ui_scale;
-            let hint = "ENTER = baglan    ESC = geri";
-            push_string(&mut text_vertices, hint, cx - (hint.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.6, 0.6, 1.0]);
-        } else if self.game_state == GameState::NicknameInput {
-            let cx = current_extent.width as f32 / 2.0;
-            let size = 16.0 * ui_scale;
-            let mut cy = 140.0 * ui_scale;
-            let title = "OYUNCU ADI";
-            push_string(&mut text_vertices, title, cx - (title.chars().count() as f32 * size * 0.55) / 2.0, cy, size * 1.5, [1.0, 1.0, 1.0, 1.0]);
-            cy += 80.0 * ui_scale;
-            let input_text = format!("AD: {}", self.input_buffer);
-            push_string(&mut text_vertices, &input_text, cx - (input_text.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [1.0, 1.0, 0.2, 1.0]);
-            cy += 60.0 * ui_scale;
-            let hint = "ENTER = kaydet    ESC = iptal";
-            push_string(&mut text_vertices, hint, cx - (hint.chars().count() as f32 * size * 0.55) / 2.0, cy, size, [0.6, 0.6, 0.6, 1.0]);
-        } else if self.game_state == GameState::PauseMenu {
-            let cx = current_extent.width as f32 / 2.0;
-            let m = menu_scale(current_extent);
-            push_text_centered(&mut text_vertices, "DURAKLATILDI", cx, main_menu_title_y(current_extent), 30.0 * m, [1.0, 1.0, 1.0, 1.0]);
-
-            // Co-op DÜNYA PAYLAŞ butonu (LAN host). Aktifken durum etiketine döner;
-            // paylaşılacak LAN adresi butonların altında ayrı satırda gösterilir.
-            let is_hosting = self.net.as_ref().map_or(false, |n| n.is_host);
-            let lan_text = if is_hosting { "[ ÇOK OYUNCU AÇIK (LAN) ]" } else { "[ DÜNYAYI PAYLAŞ (LAN) ]" };
-            let lan_color = if self.net.is_some() { [0.4, 0.8, 1.0, 1.0] } else { [1.0, 1.0, 0.4, 1.0] };
-            let labels = [
-                ("[ OYUNA DÖN ]", [0.4, 1.0, 0.4, 1.0]),
-                (lan_text, lan_color),
-                ("[ AYARLAR ]", [0.75, 0.95, 0.75, 1.0]),
-                ("[ KAYDET VE MENÜYE DÖN ]", [1.0, 0.4, 0.4, 1.0]),
-            ];
-            let hovered = menu_button_at(current_extent, self.mouse_pos.1 as f32, labels.len());
-            for (i, (label, color)) in labels.iter().enumerate() {
-                let y = menu_button_y(current_extent, i);
-                let color = if hovered == Some(i) { [1.0, 1.0, 0.35, 1.0] } else { *color };
-                push_text_centered(&mut text_vertices, label, cx, y, 20.0 * m, color);
-            }
-
-            // Host isek: arkadaşların KATIL ekranına yazacağı LAN adresini buton
-            // bloğunun ALTINDA göster (aynı ağ = sunucusuz, sıfır kurulum).
-            if is_hosting {
-                let mut iy = menu_button_y(current_extent, labels.len()) + 4.0 * m;
-                push_text_centered(&mut text_vertices, "AYNI AĞDAKİ ARKADAŞIN KATIL EKRANINA YAZSIN:", cx, iy, 11.0 * m, [0.85, 0.85, 0.85, 1.0]);
-                iy += 14.0 * m;
-                let addr = match &self.coop_lan_ip {
-                    Some(ip) => ip.clone(),
-                    None => "(IP bulunamadı - ipconfig ile bak)".to_string(),
-                };
-                let addr_col = if self.coop_lan_ip.is_some() { [0.6, 1.0, 0.7, 1.0] } else { [1.0, 0.7, 0.5, 1.0] };
-                push_text_centered(&mut text_vertices, &addr, cx, iy, 20.0 * m, addr_col);
-            }
+        } else if matches!(
+            self.game_state,
+            GameState::MainMenu
+                | GameState::WorldSelect
+                | GameState::WorldCreate
+                | GameState::JoinInput
+                | GameState::NicknameInput
+                | GameState::PauseMenu
+        ) {
+            // Menüler: menu_ui.rs (çizim ve tıklama aynı yerleşimden)
+            self.push_menu_ui(&mut text_vertices, current_extent);
         } else if self.game_state == GameState::Settings {
             self.push_settings_menu(&mut text_vertices, current_extent);
         }
 
+
+        // === BİLDİRİMLER (tüm ekranlarda, pencere ve menülerin üstünde) ===
+        self.push_notices(&mut text_vertices, current_extent);
 
         // === FPS GÖSTERGESİ / F3 PANELİ (en üstte çizilir) ===
         if self.show_debug_menu && self.game_state == GameState::Playing {
@@ -987,17 +939,12 @@ mod tests {
         for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (2560, 1080), (1366, 768), (800, 600)] {
             let e = vk::Extent2D { width: w, height: h };
             let m = menu_scale(e);
-            assert!(menu_button_y(e, 4) + 26.0 * m <= h as f32, "{w}x{h} main menu");
             assert!(settings_row_y(e, SETTING_ROWS.len()) + 30.0 * m <= h as f32, "{w}x{h} settings");
             assert!(settings_title_y(e) >= 0.0);
             // Tıklama alanları çakışmaz
             for i in 0..SETTING_ROWS.len() {
                 let y = settings_row_y(e, i) + 8.0 * m;
                 assert_eq!(settings_row_at(e, y), Some(i));
-            }
-            for i in 0..5 {
-                let y = menu_button_y(e, i) + 10.0 * m;
-                assert_eq!(menu_button_at(e, y, 5), Some(i));
             }
         }
     }

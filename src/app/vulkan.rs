@@ -1105,7 +1105,6 @@ impl VoxelEngineApp {
         self.mesh_sender = Some(mtx);
         self.mesh_receiver = Some(mrx);
         self.last_frame_time = Some(Instant::now());
-        self.mouse_sensitivity = 0.1;
         self.movement_speed = 5.0;
 
         // === DÜNYAYI YÜKLE (VEYA BAŞLANGIÇ CHUNK'INI ÜRET) ===

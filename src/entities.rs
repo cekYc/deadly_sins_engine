@@ -18,6 +18,19 @@ pub enum EntityType {
     Sheep,
 }
 
+/// Oyuncuya gösterilen Türkçe ad.
+pub fn display_name(t: EntityType) -> &'static str {
+    match t {
+        EntityType::Echo => "Yankı",
+        EntityType::AbyssalSnare => "Derinlik Pusu",
+        EntityType::CursedTaint => "Lanet",
+        EntityType::Chicken => "Tavuk",
+        EntityType::Pig => "Domuz",
+        EntityType::Cow => "İnek",
+        EntityType::Sheep => "Koyun",
+    }
+}
+
 /// Pasif (saldırmayan) çiftlik hayvanı mı? Bunlar yaşlanıp kaybolmaz,
 /// uzaklıkla silinmez (çiftlikler kalıcıdır) ve dünya kaydına yazılır.
 #[inline]

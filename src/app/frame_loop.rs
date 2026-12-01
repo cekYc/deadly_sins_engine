@@ -26,6 +26,7 @@ use crate::vulkan::frame::{Frustum, MAX_DYNAMIC_INDICES, MAX_DYNAMIC_VERTICES, M
 use crate::vulkan::types::{UniformBufferObject, Vertex};
 
 use super::{CameraMode, VoxelEngineApp};
+use super::notify::NoticeKind;
 
 /// Bir karede hazırlanan ve komut kaydında kullanılan çizim bilgileri.
 struct FrameDraws {
@@ -231,6 +232,9 @@ impl VoxelEngineApp {
         self.is_sneaking = self.game_state == GameState::Playing
             && self.keys_down.contains(&KeyCode::ControlLeft);
 
+        // Ekrandaki bildirimler (menülerde de)
+        self.update_notices(delta_time);
+
         // === CO-OP AĞ SENKRONU (v0.2.1) ===
         self.update_net(delta_time);
 
@@ -422,7 +426,15 @@ impl VoxelEngineApp {
             self.day_time -= 1.0;
             self.day_count += 1; // yeni gün → mevsim ilerler (v0.2.3)
             let s = crate::game_state::Season::from_day(self.day_count);
-            println!("🌅 Gün {} — {} ({}. gün)", self.day_count + 1, s.name(), crate::game_state::Season::day_in_season(self.day_count));
+            self.notify(
+                NoticeKind::Info,
+                format!(
+                    "Gün {} - {} ({}. gün)",
+                    self.day_count + 1,
+                    s.name(),
+                    crate::game_state::Season::day_in_season(self.day_count)
+                ),
+            );
         }
 
         // === BÜYÜME TICK'İ (v0.2.3): ekinler, meyve, toprak ıslaklığı ===
@@ -477,7 +489,11 @@ impl VoxelEngineApp {
                 }
                 if !self.streaming.warned_full {
                     self.streaming.warned_full = true;
-                    println!("⚠️ MEGABUFFER DOLDU! Uzak chunk'lar atlanıyor ({:?}). Görüş mesafesini düşürmeyi deneyin.", coords);
+                    println!("⚠️ MEGABUFFER DOLDU! Uzak chunk'lar atlanıyor ({:?}).", coords);
+                    self.notify(
+                        NoticeKind::Warning,
+                        "Grafik belleği doldu: uzak chunk'lar atlanıyor, görüş mesafesini düşür",
+                    );
                 }
                 self.mesh_cache.insert(coords, crate::world::mesh::ChunkMesh::default());
                 continue;
@@ -661,7 +677,16 @@ impl VoxelEngineApp {
             player_stats_2: cgmath::Vector4::new(
                 if self.game_mode == GameMode::Creative { -100.0 } else { self.player_state.body_temperature },
                 0.0,
-                if self.game_state == GameState::Playing { 0.0 } else if self.game_state == GameState::Loading { 3.0 } else { 1.0 }, // state_id
+                // state_id: 0 oyun, 1 menü (toprak arka plan), 2 dünya üstünde menü (karartma), 3 yükleme
+                if self.game_state == GameState::Playing {
+                    0.0
+                } else if self.game_state == GameState::Loading {
+                    3.0
+                } else if self.world_behind_menu() {
+                    2.0
+                } else {
+                    1.0
+                },
                 if self.inventory.is_open { 1.0 } else { 0.0 }, // is_inventory_open flag
             ),
         };
@@ -731,7 +756,7 @@ impl VoxelEngineApp {
         self.collapse_index_count = dynamic_indices;
 
         // === MODELLER (kutu-yaratıklar + oyuncu) ===
-        let model_indices = if self.game_state == GameState::Playing {
+        let model_indices = if self.game_state == GameState::Playing || self.world_behind_menu() {
             self.update_body_yaw(delta_time); // gövde yaw'ı (her kare, kelepçeli)
             let (mut m_verts, mut m_indices) = self.build_entity_models_mesh();
             match self.camera_mode {
@@ -928,7 +953,8 @@ impl VoxelEngineApp {
                 &[],
             );
 
-            let draw_world = self.game_state == GameState::Playing;
+            // Duraklatma menüsünde (ve oradan açılan ayarlarda) dünya arkada karartılmış görünür
+            let draw_world = self.game_state == GameState::Playing || self.world_behind_menu();
             let stride = std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32;
             let draw_indirect = |buffer: vk::Buffer, count: u32| {
                 if count == 0 {
@@ -997,6 +1023,12 @@ impl VoxelEngineApp {
             device.cmd_end_render_pass(cb);
             device.end_command_buffer(cb).unwrap();
         }
+    }
+
+    /// Menü açıkken dünya arkada çizilsin mi (duraklatma ve oradan açılan ayarlar)?
+    pub(crate) fn world_behind_menu(&self) -> bool {
+        self.game_state == GameState::PauseMenu
+            || (self.game_state == GameState::Settings && self.settings_return == GameState::PauseMenu)
     }
 
     /// Arayüz shader'ının boyaması gereken ekran bölgeleri.

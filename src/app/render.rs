@@ -15,7 +15,8 @@ use crate::inventory::ItemStack;
 
 use crate::physics::DroppedItem;
 
-use super::hud::menu_button_at;
+use super::menu_ui::MenuAction;
+use super::notify::NoticeKind;
 use super::{VoxelEngineApp, CameraMode};
 
 impl VoxelEngineApp {
@@ -44,42 +45,47 @@ impl VoxelEngineApp {
                         if kb_event.logical_key == Key::Named(NamedKey::Backspace) {
                             self.input_buffer.pop();
                         } else if kb_event.logical_key == Key::Named(NamedKey::Escape) {
-                            self.game_state = GameState::MainMenu;
-                            self.input_buffer.clear();
-                        } else if self.game_state == GameState::NicknameInput
-                            && kb_event.logical_key == Key::Named(NamedKey::Enter)
-                        {
-                            // Adı onayla + kaydet (boşsa "Player")
-                            let n = self.input_buffer.trim();
-                            self.nickname = if n.is_empty() { "Player".to_string() } else { n.to_string() };
-                            self.save_nickname();
-                            self.game_state = GameState::MainMenu;
-                            self.input_buffer.clear();
-                        } else if self.game_state == GameState::JoinInput
-                            && kb_event.logical_key == Key::Named(NamedKey::Enter)
-                        {
-                            // Sadece LAN: girilen host'un IP'si (port yazılmadıysa 25565 eklenir).
-                            let raw = self.input_buffer.trim().to_string();
-                            if !raw.is_empty() {
-                                let addr = if raw.contains(':') { raw } else { format!("{}:25565", raw) };
-                                self.coop_join(&addr);
+                            if self.game_state == GameState::WorldCreate {
+                                self.do_menu_action(MenuAction::CancelCreate, Some(event_loop));
+                            } else {
+                                self.do_menu_action(MenuAction::BackToMain, Some(event_loop));
                             }
-                            // Welcome gelince update_net coop_enter_host_world'ü çağırır.
+                        } else if kb_event.logical_key == Key::Named(NamedKey::Enter) {
+                            let action = match self.game_state {
+                                GameState::NicknameInput => MenuAction::SaveNickname,
+                                GameState::JoinInput => MenuAction::Connect,
+                                _ => MenuAction::CreateWorld,
+                            };
+                            self.do_menu_action(action, Some(event_loop));
                         } else if let Key::Character(c) = kb_event.logical_key.as_ref() {
                             let ok = if self.game_state == GameState::JoinInput {
                                 // LAN IP: yalnızca rakam, nokta ve iki nokta (port) yazılabilir
                                 c.chars().all(|ch| ch.is_ascii_digit() || ch == '.' || ch == ':')
                             } else {
-                                c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_')
+                                // Türkçe harfler de yazılabilir (dosya adında sorun çıkaranlar hariç)
+                                c.chars().all(super::menu_ui::is_name_char)
                             };
-                            // Nickname 16 karakterle sınırlı
-                            let cap = if self.game_state == GameState::NicknameInput { 16 } else { 100 };
-                            if ok && self.input_buffer.chars().count() < cap {
+                            let cap = match self.game_state {
+                                GameState::NicknameInput => 16,
+                                GameState::WorldCreate => 32,
+                                _ => 64,
+                            };
+                            if ok && self.input_buffer.chars().count() + c.chars().count() <= cap {
                                 self.input_buffer.push_str(c);
                             }
                         }
                     }
                     return; // Menüde diğer tuşları (WASD vs) işletme
+                }
+
+                // Dünya listesi: ok tuşları, Enter (oyna), Delete (sil), Esc (geri)
+                if self.game_state == GameState::WorldSelect {
+                    if kb_event.state.is_pressed() {
+                        if let PhysicalKey::Code(keycode) = kb_event.physical_key {
+                            self.handle_world_select_key(keycode);
+                        }
+                    }
+                    return;
                 }
 
                 // Co-op sohbet girişi: Playing'de T ile açılır; açıkken tüm yazıyı yakalar
@@ -134,6 +140,17 @@ impl VoxelEngineApp {
 
                 if self.game_state != GameState::Playing {
                     return; // Sadece oyundayken tuş girdilerini al
+                }
+
+                // Ölüm ekranı: Enter yeniden doğurur, diğer oyun tuşları kapalı
+                if self.death.is_some() {
+                    if kb_event.state.is_pressed()
+                        && !kb_event.repeat
+                        && kb_event.logical_key == Key::Named(NamedKey::Enter)
+                    {
+                        self.do_menu_action(MenuAction::Respawn, Some(event_loop));
+                    }
+                    return;
                 }
 
                 // Yaratıcı envanter arama kutusu odaktayken yazılan her şey aramaya gider
@@ -237,7 +254,8 @@ impl VoxelEngineApp {
                         if keycode == KeyCode::KeyV && !kb_event.repeat {
                             if self.game_mode == GameMode::Creative {
                                 self.is_noclip = !self.is_noclip;
-                                println!("Noclip Modu: {}", if self.is_noclip { "AÇIK" } else { "KAPALI" });
+                                let state = if self.is_noclip { "AÇIK" } else { "KAPALI" };
+                                self.notify(NoticeKind::Info, format!("Noclip (duvarlardan geçme): {state}"));
                             }
                         }
                         
@@ -245,7 +263,8 @@ impl VoxelEngineApp {
                             self.settings.music = !self.settings.music;
                             self.apply_audio_settings();
                             self.settings.save();
-                            println!("Müzik: {}", if self.settings.music { "AÇIK" } else { "KAPALI" });
+                            let state = if self.settings.music { "AÇIK" } else { "KAPALI" };
+                            self.notify(NoticeKind::Info, format!("Müzik: {state}"));
                         }
                         // Q: seçili hotbar eşyasından bir adet at (oyuncunun baktığı yöne fırlat)
                         if keycode == KeyCode::KeyQ && !kb_event.repeat
@@ -306,7 +325,11 @@ impl VoxelEngineApp {
             // Farenin sol (Kırma) ve sağ (Koyma) tıkını dinliyoruz.
             WindowEvent::MouseWheel { delta, .. } => {
                 if let winit::event::MouseScrollDelta::LineDelta(_x, y) = delta {
-                    if self.game_state != GameState::Playing || y == 0.0 {
+                    if self.game_state == GameState::WorldSelect {
+                        self.handle_menu_wheel(y);
+                        return;
+                    }
+                    if self.game_state != GameState::Playing || self.death.is_some() || y == 0.0 {
                         return;
                     }
                     if self.inventory.is_open {
@@ -345,185 +368,10 @@ impl VoxelEngineApp {
                     }
                     return;
                 }
-                if self.game_state != GameState::Playing && state.is_pressed() && button == winit::event::MouseButton::Left {
-                    let extent = self.swapchain_extent.unwrap();
-                    let ui_scale = ((extent.width as f32) / 600.0).floor().max(2.0);
-                    let _mx = self.mouse_pos.0 as f32;
-                    let my = self.mouse_pos.1 as f32;
-                    
-                    if self.game_state == GameState::MainMenu {
-                        match menu_button_at(extent, my, 5) {
-                            // TEK OYUNCULU
-                            Some(0) => {
-                                self.load_worlds_list();
-                                if self.worlds_list.is_empty() {
-                                    self.game_state = GameState::WorldCreate;
-                                } else {
-                                    self.game_state = GameState::WorldSelect;
-                                }
-                            }
-                            // ÇOK OYUNCU (KATIL)
-                            Some(1) => {
-                                self.game_state = GameState::JoinInput;
-                                self.input_buffer.clear(); // kod ya da IP yazılacak
-                            }
-                            // İSİM (nickname belirle)
-                            Some(2) => {
-                                self.game_state = GameState::NicknameInput;
-                                self.input_buffer = self.nickname.clone();
-                            }
-                            // AYARLAR
-                            Some(3) => self.open_settings(GameState::MainMenu),
-                            // ÇIKIŞ
-                            Some(4) => event_loop.exit(),
-                            _ => {}
-                        }
-                    } else if self.game_state == GameState::WorldSelect {
-                        let _cx = extent.width as f32 / 2.0;
-                        let mut btn_y = 50.0 * ui_scale + 60.0 * ui_scale;
-                        
-                        // Select world
-                        for i in 0..self.worlds_list.len() {
-                            if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
-                                self.menu_selection = i;
-                            }
-                            btn_y += 30.0 * ui_scale;
-                        }
-                        btn_y += 20.0 * ui_scale;
-                        
-                        if !self.worlds_list.is_empty() {
-                            // LOAD
-                            if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
-                                self.world_name = self.worlds_list[self.menu_selection].name.clone();
-                                self.game_mode = self.worlds_list[self.menu_selection].mode;
-                                self.world_seed = self.worlds_list[self.menu_selection].seed;
-                                self.load_world();
-                                self.game_state = GameState::Loading;
-                                if let Some(window) = &self.window {
-                                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                    window.set_cursor_visible(false);
-                                }
-                            }
-                            btn_y += 30.0 * ui_scale;
-                            // DELETE
-                            if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
-                                let name = self.worlds_list[self.menu_selection].name.clone();
-                                let _ = std::fs::remove_file(format!("worlds/{}.meta", name));
-                                let _ = std::fs::remove_file(format!("worlds/{}.bin", name));
-                                let _ = std::fs::remove_file(format!("worlds/{}.player", name));
-                                self.load_worlds_list();
-                                if self.worlds_list.is_empty() {
-                                    self.game_state = GameState::MainMenu;
-                                }
-                            }
-                            btn_y += 30.0 * ui_scale;
-                        } else {
-                            btn_y += 40.0 * ui_scale;
-                        }
-                        btn_y += 20.0 * ui_scale;
-                        
-                        // NEW WORLD
-                        if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
-                            self.game_state = GameState::WorldCreate;
-                            self.input_buffer.clear();
-                        }
-                        btn_y += 30.0 * ui_scale;
-                        
-                        // BACK
-                        if my > btn_y - 10.0 * ui_scale && my < btn_y + 20.0 * ui_scale {
-                            self.game_state = GameState::MainMenu;
-                        }
-                    } else if self.game_state == GameState::WorldCreate {
-                        let mut cy = 100.0 * ui_scale + 80.0 * ui_scale + 60.0 * ui_scale;
-                        
-                        // MODE TOGGLE
-                        if my > cy - 10.0 * ui_scale && my < cy + 20.0 * ui_scale {
-                            if self.game_mode == GameMode::Survival {
-                                self.game_mode = GameMode::Creative;
-                            } else {
-                                self.game_mode = GameMode::Survival;
-                            }
-                        }
-                        cy += 60.0 * ui_scale;
-                        
-                        // CREATE AND PLAY
-                        if my > cy - 10.0 * ui_scale && my < cy + 20.0 * ui_scale {
-                            if self.input_buffer.is_empty() {
-                                let mut idx = 1;
-                                loop {
-                                    let candidate = if idx == 1 { "dünyam".to_string() } else { format!("dünyam {}", idx) };
-                                    if !std::path::Path::new(&format!("worlds/{}.meta", candidate)).exists() {
-                                        self.input_buffer = candidate;
-                                        break;
-                                    }
-                                    idx += 1;
-                                }
-                            }
-                            
-                            // Check existing
-                            if std::path::Path::new(&format!("worlds/{}.meta", self.input_buffer)).exists() {
-                                let mut idx = 1;
-                                loop {
-                                    let candidate = format!("{} ({})", self.input_buffer, idx);
-                                    if !std::path::Path::new(&format!("worlds/{}.meta", candidate)).exists() {
-                                        self.input_buffer = candidate;
-                                        break;
-                                    }
-                                    idx += 1;
-                                }
-                            }
-                            
-                            self.world_name = self.input_buffer.clone();
-                            self.world_seed = 0; // Force generating a new seed
-                            self.save_metadata();
-                            self.chunk_cache.clear();
-                            self.mesh_cache.clear();
-                            self.load_world(); // Loads if exists, else starts empty
-                            self.game_state = GameState::Loading;
-                            if let Some(window) = &self.window {
-                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                window.set_cursor_visible(false);
-                            }
-                        }
-                        cy += 40.0 * ui_scale;
-                        
-                        // CANCEL
-                        if my > cy - 10.0 * ui_scale && my < cy + 20.0 * ui_scale {
-                            if self.worlds_list.is_empty() {
-                                self.game_state = GameState::MainMenu;
-                            } else {
-                                self.game_state = GameState::WorldSelect;
-                            }
-                        }
-                    } else if self.game_state == GameState::PauseMenu {
-                        let resume = |app: &mut Self| {
-                            app.game_state = GameState::Playing;
-                            if let Some(window) = &app.window {
-                                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                window.set_cursor_visible(false);
-                            }
-                        };
-                        match menu_button_at(extent, my, 4) {
-                            // OYUNA DÖN
-                            Some(0) => resume(self),
-                            // DÜNYAYI PAYLAŞ (LAN host)
-                            Some(1) => {
-                                if self.net.is_none() {
-                                    self.coop_host();
-                                }
-                                resume(self);
-                            }
-                            // AYARLAR
-                            Some(2) => self.open_settings(GameState::PauseMenu),
-                            // KAYDET VE ÇIK
-                            Some(3) => {
-                                self.coop_disconnect(); // bağlantıyı kapat (port serbest kalsın)
-                                self.save_world();
-                                self.save_player_data();
-                                self.game_state = GameState::MainMenu;
-                            }
-                            _ => {}
-                        }
+                // Menüler ve ölüm ekranı: menu_ui.rs (çizimle aynı yerleşim)
+                if self.game_state != GameState::Playing || self.death.is_some() {
+                    if state.is_pressed() && button == winit::event::MouseButton::Left {
+                        self.handle_menu_click(event_loop);
                     }
                     return; // Oyun girdilerine geçme
                 }
@@ -670,7 +518,7 @@ impl VoxelEngineApp {
                                             if let Some((wx, wy, wz)) = first_water {
                                                 self.fill_bucket(wx, wy, wz);
                                             } else {
-                                                println!("Kova için su kaynağı görmen gerekiyor.");
+                                                self.notify(NoticeKind::Warning, "Kovayı doldurmak için bir su kaynağına bak");
                                             }
                                             break;
                                         }
@@ -722,13 +570,13 @@ impl VoxelEngineApp {
                                                             if let Some(audio) = &self.audio_engine {
                                                                 audio.play_sound("sounds/place.ogg");
                                                             }
-                                                            println!("🔨 {} onarıldı ({}/{}).", crate::blocks::def(item.block_id).name, healed, max);
+                                                            self.notify(NoticeKind::Success, format!("{} onarıldı ({}/{})", crate::blocks::def(item.block_id).name, healed, max));
                                                         } else {
-                                                            println!("Onarım için envanterde {} gerekli.", crate::blocks::def(mat).name);
+                                                            self.notify(NoticeKind::Warning, format!("Onarım için envanterde {} gerekli", crate::blocks::def(mat).name));
                                                         }
                                                     }
                                                 } else if max > 0 {
-                                                    println!("{} zaten sağlam.", crate::blocks::def(item.block_id).name);
+                                                    self.notify(NoticeKind::Info, format!("{} zaten sağlam", crate::blocks::def(item.block_id).name));
                                                 }
                                             }
                                             break;
@@ -746,9 +594,9 @@ impl VoxelEngineApp {
                                                     if let Some(audio) = &self.audio_engine {
                                                         audio.play_sound("sounds/place.ogg");
                                                     }
-                                                    println!("🔥 Fırın tutuşturuldu!");
+                                                    self.notify(NoticeKind::Success, "Fırın tutuşturuldu");
                                                 } else {
-                                                    println!("Fırında tutuşturulacak yakıt yok (yakıt slotuna kalas/kütük/kömür koy).");
+                                                    self.notify(NoticeKind::Warning, "Fırında yakıt yok: yakıt yuvasına kalas, kütük ya da kömür koy");
                                                 }
                                             } else {
                                                 self.furnaces.entry(pos).or_default();
@@ -790,7 +638,7 @@ impl VoxelEngineApp {
                                                     let loot = self.generate_loot(map_x, map_y, map_z);
                                                     self.chest_inventories.insert(pos, loot);
                                                     self.set_orient(map_x, map_y, map_z, orient & 3); // bayrağı düşür
-                                                    println!("🪙 Ganimet sandığı keşfedildi!");
+                                                    self.notify(NoticeKind::Success, "Ganimet sandığı keşfedildi!");
                                                 } else {
                                                     self.chest_inventories.insert(pos, vec![None; 24]);
                                                 }
@@ -835,10 +683,10 @@ impl VoxelEngineApp {
                                                     if let Some(audio) = &self.audio_engine {
                                                         audio.play_sound("sounds/eat.ogg");
                                                     }
-                                                    println!("🍽️ {} yedin! +{:.0} Tokluk", crate::blocks::def(selected_block).name, gained);
+                                                    self.notify(NoticeKind::Success, format!("{} yedin (+{:.0} tokluk)", crate::blocks::def(selected_block).name, gained));
                                                 }
                                             } else {
-                                                println!("Miden tamamen dolu, daha fazla yiyemezsin!");
+                                                self.notify(NoticeKind::Warning, "Miden dolu, daha fazla yiyemezsin");
                                             }
                                         }
                                         // KAPI YERLEŞTİRME (v0.2.2): alt + üst hücre birden, yön + menteşe hesaplı
@@ -896,7 +744,7 @@ impl VoxelEngineApp {
                                                     self.player_block_edit(bx, by, bz + 1, ((selected_block + 1) & 0xFF) | (orient << 28));
                                                 }
                                             } else {
-                                                println!("Kapı için üst üste iki boş hücre ve katı zemin gerekli.");
+                                                self.notify(NoticeKind::Warning, "Kapı için üst üste iki boş hücre ve katı zemin gerekli");
                                             }
                                         }
                                         // CRAFTING VE BLOK KOYMA
@@ -1110,8 +958,6 @@ impl VoxelEngineApp {
                             if (sel == 63 || sel == 64) && first_water.is_some() {
                                 let (wx, wy, wz) = first_water.unwrap();
                                 self.fill_bucket(wx, wy, wz);
-                            } else {
-                                println!("Işın boşluğa gitti.");
                             }
                         }
                     }
@@ -1133,11 +979,14 @@ impl VoxelEngineApp {
         _device_id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
-        if self.game_state != GameState::Playing || self.inventory.is_open { return; }
+        if self.game_state != GameState::Playing || self.inventory.is_open || self.death.is_some() {
+            return;
+        }
 
         if let DeviceEvent::MouseMotion { delta } = event {
-            let x_offset = delta.0 as f32 * self.mouse_sensitivity;
-            let y_offset = delta.1 as f32 * self.mouse_sensitivity;
+            let sensitivity = self.settings.look_sensitivity();
+            let x_offset = delta.0 as f32 * sensitivity;
+            let y_offset = delta.1 as f32 * sensitivity;
 
             self.yaw -= x_offset;
             // Fareyi yukarı kaydırınca ekranın da yukarı gitmesi için eksi(-) kullanıyoruz

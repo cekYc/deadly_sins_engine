@@ -41,6 +41,9 @@ mod streaming;
 mod hud;
 mod ui_draw;
 mod inventory_ui;
+mod notify;
+mod death;
+mod menu_ui;
 mod coop;
 mod automation;
 mod automation_net;
@@ -135,6 +138,17 @@ pub struct VoxelEngineApp {
     player_names: HashMap<u32, String>,
     /// son sohbet satırları: (metin, kalan görünürlük saniyesi). Süre dolunca kaybolur.
     chat_log: Vec<(String, f32)>,
+    /// Ekranda gösterilen oyuncu bildirimleri (notify.rs)
+    notices: Vec<notify::Notice>,
+    /// Dünya listesinde kaydırma (ilk görünen satır) ve silme onayı bekleyen dünya
+    world_scroll: usize,
+    confirm_delete: Option<usize>,
+    /// Çift tıklamayla dünya açmak için son tıklanan satır
+    last_world_click: Option<(usize, Instant)>,
+    /// Ölüm ekranı açıksa ölüm bilgisi (death.rs)
+    death: Option<death::DeathInfo>,
+    /// Oyuncuya en son uygulanan hasarın kaynağı (ölüm ekranında gösterilir)
+    last_damage: death::DamageCause,
     /// sohbet giriş kutusu açık mı (Playing'de T ile açılır; input_buffer'ı kullanır)
     chat_open: bool,
     /// sohbet giriş kutusu boştayken oto-kapanma sayacı (saniye; yazınca sıfırlanır)
@@ -204,7 +218,6 @@ pub struct VoxelEngineApp {
     /// Bu karede nişangahın hedeflediği blok (x, y, z, tür).
     targeted_block: Option<(i32, i32, i32, u32)>,
     last_frame_time: Option<Instant>,
-    mouse_sensitivity: f32,
     movement_speed: f32,
     player_state: PlayerState,
     mesh_dirty: bool,
@@ -402,6 +415,12 @@ impl Default for VoxelEngineApp {
                 .unwrap_or_else(|| "Player".to_string()),
             player_names: HashMap::new(),
             chat_log: Vec::new(),
+            notices: Vec::new(),
+            world_scroll: 0,
+            confirm_delete: None,
+            last_world_click: None,
+            death: None,
+            last_damage: death::DamageCause::Unknown,
             chat_open: false,
             chat_idle: 0.0,
             next_drop_id: 1,
@@ -459,7 +478,6 @@ impl Default for VoxelEngineApp {
             breaking_timer: 0.0,
             targeted_block: None,
             last_frame_time: None,
-            mouse_sensitivity: 0.0,
             movement_speed: 0.0,
             player_state: PlayerState::default(),
             mesh_dirty: true,

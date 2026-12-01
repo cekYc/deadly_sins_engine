@@ -4,6 +4,7 @@
 //  oyuncu/blok mesajlarını diğer oyunculara yeniden yayınlar.
 // ============================================================================
 use super::VoxelEngineApp;
+use super::notify::NoticeKind;
 use crate::net::{Net, NetMessage};
 use crate::game_state::{GameMode, GameState};
 use crate::entities::Entity;
@@ -71,7 +72,7 @@ impl VoxelEngineApp {
     /// Bu dünyayı host'la (port 25565). Host = oyuncu 0.
     pub(crate) fn coop_host(&mut self) {
         if self.net.is_some() {
-            println!("⚠ Zaten bir ağ oturumu açık.");
+            self.notify(NoticeKind::Warning, "Zaten açık bir çok oyunculu oturum var");
             return;
         }
         match Net::host(25565, self.world_seed) {
@@ -84,11 +85,15 @@ impl VoxelEngineApp {
                 // LAN IP'yi HEMEN belirle (ağ trafiği üretmez): aynı ağdaki arkadaşlar
                 // bunu yazarak sunucusuz, sıfır kurulumla katılır.
                 self.coop_lan_ip = crate::net::local_ipv4();
-                if let Some(ip) = &self.coop_lan_ip {
-                    println!("🏠 Aynı ağdaki arkadaşların KATIL → {ip} ile bağlanabilir.");
+                match self.coop_lan_ip.clone() {
+                    Some(ip) => self.notify(
+                        NoticeKind::Success,
+                        format!("Dünya paylaşıldı: arkadaşların KATIL ekranına {ip} yazsın"),
+                    ),
+                    None => self.notify(NoticeKind::Success, "Dünya LAN'da paylaşıldı (port 25565)"),
                 }
             }
-            Err(e) => println!("❌ Host başlatılamadı: {e}"),
+            Err(e) => self.notify(NoticeKind::Danger, format!("Paylaşım başlatılamadı: {e}")),
         }
     }
 
@@ -97,16 +102,16 @@ impl VoxelEngineApp {
     /// her kare yoklayıp başarılıysa self.net'i kurar.
     pub(crate) fn coop_join(&mut self, addr: &str) {
         if self.net.is_some() || self.pending_join.is_some() {
-            println!("⚠ Zaten bir ağ oturumu/denemesi açık.");
+            self.notify(NoticeKind::Warning, "Zaten bir bağlantı ya da bağlanma denemesi var");
             return;
         }
-        let addr = addr.to_string();
+        let target = addr.to_string();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(Net::join(&addr).map_err(|e| e.to_string()));
+            let _ = tx.send(Net::join(&target).map_err(|e| e.to_string()));
         });
         self.pending_join = Some(rx);
-        println!("🌐 Bağlanılıyor... (Welcome bekleniyor)");
+        self.notify(NoticeKind::Info, format!("{addr} adresine bağlanılıyor..."));
     }
 
     /// Welcome alınca (client): host'un dünyasına geç — aynı seed ile yeniden üretilir,
@@ -206,6 +211,7 @@ impl VoxelEngineApp {
     /// Co-op oturumunu kapat (dünyadan çıkınca): sunucuyu/bağlantıyı düzgün durdurur,
     /// böylece port serbest kalır ve thread'ler biter.
     pub(crate) fn coop_disconnect(&mut self) {
+        let had_session = self.net.is_some();
         // Joiner (client) isek envanteri co-op dosyasına kaydet (rejoin'de geri gelsin).
         // Host kendi dünyasının .player'ına normal kaydeder.
         if self.net.as_ref().map_or(false, |n| !n.is_host) {
@@ -227,7 +233,9 @@ impl VoxelEngineApp {
         self.player_names.clear();
         self.chat_log.clear();
         self.chat_open = false;
-        println!("🔌 Co-op oturumu kapatıldı.");
+        if had_session {
+            self.notify(NoticeKind::Info, "Çok oyunculu oturum kapatıldı");
+        }
     }
 
     /// İstenen adı mevcut adlara karşı benzersizleştirir: aynı isim varsa sonuna
@@ -458,7 +466,7 @@ impl VoxelEngineApp {
                     self.pending_join = None;
                 }
                 Ok(Err(e)) => {
-                    println!("❌ Bağlanılamadı: {e}");
+                    self.notify(NoticeKind::Danger, format!("Bağlanılamadı: {e}"));
                     self.pending_join = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {} // hâlâ bağlanıyor
@@ -505,7 +513,7 @@ impl VoxelEngineApp {
         }
         // Client: host bağlantısı koptuysa ana menüye dön
         if host_lost && !is_host {
-            println!("⚠ Host bağlantısı koptu — ana menüye dönülüyor.");
+            self.notify(NoticeKind::Danger, "Host ile bağlantı koptu, ana menüye dönüldü");
             self.coop_disconnect();
             self.game_state = GameState::MainMenu;
             if let Some(window) = &self.window {
@@ -521,6 +529,7 @@ impl VoxelEngineApp {
                 NetMessage::Welcome { player_id, seed } => {
                     self.my_net_id = player_id;
                     println!("✅ Sunucuya katıldın — oyuncu id {player_id}.");
+                    self.notify(NoticeKind::Success, "Oyuna katıldın, dünya yükleniyor");
                     // Adımızı host'a bildir (host benzersizleştirip roster yayar)
                     if let Some(net) = &self.net {
                         net.send_all(&NetMessage::PlayerInfo { id: player_id, name: self.nickname.clone() });
@@ -530,7 +539,7 @@ impl VoxelEngineApp {
                 }
                 NetMessage::Hello { name } => {
                     if is_host {
-                        println!("👋 '{name}' katıldı. (bağlı: {})", self.net.as_ref().map_or(0, |n| n.peer_count()));
+                        self.notify(NoticeKind::Info, format!("{name} oyuna katıldı"));
                     }
                 }
                 NetMessage::PlayerUpdate { id, x, y, z, yaw, pitch, arm_swing, sneak } => {

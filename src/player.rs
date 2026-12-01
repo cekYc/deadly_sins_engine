@@ -26,11 +26,15 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
-    pub fn take_damage(&mut self, amount: f32) {
+    /// Hasar uygular; bekleme süresi nedeniyle uygulanmadıysa false döner.
+    pub fn take_damage(&mut self, amount: f32) -> bool {
         if self.damage_cooldown <= 0.0 {
             self.health -= amount;
             if self.health < 0.0 { self.health = 0.0; }
             self.damage_cooldown = 1.0; // 1 saniye hasar alınmaz
+            true
+        } else {
+            false
         }
     }
     

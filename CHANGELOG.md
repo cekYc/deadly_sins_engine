@@ -37,7 +37,22 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Yeni hotbar:** Yarı saydam panel, seçili yuvada vurgulu çerçeve, kısayol numaraları; seçili eşyanın adı kısa süre hap şeklinde görünür.
 * Yerleşim tek bir yerde hesaplanır; çizim ve tıklama aynı yuva dikdörtgenlerini kullanır (her çözünürlükte hizalı, testli).
 
+### Oyun İçi Bildirimler, Ölüm Ekranı ve Yeni Menüler
+* **Oyun içi bildirimler:** Oyuncuya yönelik mesajlar (yemek yedin, alet kırıldı, onarım için malzeme gerekli, fırın tutuşturuldu, kapı yeri uygun değil, hayvan etkileşimleri, yeni gün ve mevsim, müzik/noclip, co-op'ta bağlanılıyor / bağlanılamadı / bağlantı koptu / oyuncu katıldı...) eskiden yalnızca konsola yazılıyordu. Artık ekranın üst ortasında türüne göre renkli, kendiliğinden sönen kartlar olarak görünüyor; menülerde de. Aynı mesaj art arda gelirse sayaç artar ("x3").
+* **Ölüm ekranı:** Can bitince "Öldün" ekranı açılıyor: ölüm nedeni (lav, boğulma, yüksekten düşme, donma, ısı çarpması, açlık, saldırı, mekanik testere), eşyaların düştüğü koordinat, **Yeniden Doğ** ve **Ana Menüye Dön**. Ölürken açık envanterdeki imleç ve üretim matı eşyaları da yere düşüyor (kaybolmuyor); ölüyken eşyalar toplanmıyor, hareket ve bakış kapalı.
+* **Yeni ana menü ve duraklatma menüsü:** Envanterle aynı tasarım dili (yuvarlatılmış panel ve düğmeler, üstüne gelince vurgu). Duraklatma menüsünde dünya arkada karartılmış olarak görünüyor; dünya adı, gün ve mevsim yazıyor.
+* **Dünya listesi:** Her dünya için mod, tohum ve oluşturulma tarihi; çok dünya olunca fare tekerleği ve kaydırma çubuğu; çift tıkla açma; ok tuşları / Enter / Delete / Esc. **Silmeden önce onay soruluyor** (eskiden "SİL"e tek tık dünyayı geri dönüşsüz siliyordu); yedek dosyaları da birlikte siliniyor.
+* **Dünya oluşturma, katılma ve isim ekranları:** Yazı alanı, mod seçimi (Hayatta Kalma / Yaratıcı) ve açıklaması, Enter ile onay; dünya ve oyuncu adlarına artık Türkçe harf yazılabiliyor.
+* **Ayarlar ve yükleme ekranı:** Ayarlar panel içinde; sayısal ayarlarda kaydırıcı, açık/kapalı değerler renkli. Yükleme ekranında dünya adı, ilerleme çubuğu ve dönen oyun ipuçları.
+* **Fare hassasiyeti ayarı** (%20–%300).
+
 ### Düzeltilen Hatalar
+* Envanter doluyken yerdeki eşyaya yaklaşınca eşya siliniyordu; artık yerde kalıyor ve "Envanter dolu" uyarısı çıkıyor.
+* Envanter doluyken kapatınca üretim matındaki ve imleçteki eşyalar kayboluyordu; artık oyuncunun önüne düşüyor. Sandık, fırın ya da makine kırılınca açık panel kapanırken de aynı şekilde korunuyor.
+* Envanter doluyken ağaçtan toplanan elma kayboluyordu; artık yere düşüyor.
+* Menülerdeki Türkçe karakterler bozuktu ("DUNYALAR", "SECILENI SIL", "Hic dunya yok"), dünya listesinde mod İngilizce yazıyordu ("Survival"); mevsim adları "Ilkbahar" / "Kis" olarak görünüyordu.
+* Her blok kırılışında ve dünya yüklemede konsola hata ayıklama satırları yazılıyordu.
+* Bazı küçük yazılarda komşu harften sızan noktalar görünüyordu.
 * Envanterde elde eşya varken başka bir eşyaya sağ tıklamak elde tutulan yığını siliyordu; artık yer değiştiriyorlar.
 * Envanter açıkken kaydedilen oyunda imleçteki ve üretim matındaki eşyalar kayboluyordu.
 * Bazı eşya adları kısaltmaydı ("ÇBalta", "MeşeYBasamak"); artık tam adlarıyla görünüyor.

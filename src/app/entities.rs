@@ -2,6 +2,7 @@
 //  Varlık (Entity) yönetimi + kutu-model render — app/mod.rs'ten ayrıldı.
 // ============================================================================
 use super::VoxelEngineApp;
+use super::notify::NoticeKind;
 use crate::entities::{Entity, EntityType, EntityHit};
 use crate::game_state::GameMode;
 use crate::vulkan::types::Vertex;
@@ -201,7 +202,7 @@ impl VoxelEngineApp {
             let mut baby = Entity::new(id, t, x, y, z);
             baby.is_baby = true;
             baby.baby_timer = crate::entities::BABY_GROW_TIME;
-            println!("🐣 Yavru doğdu! ({:?})", t);
+            self.notify(NoticeKind::Success, format!("Yavru {} doğdu!", crate::entities::display_name(t).to_lowercase()));
             self.entities.push(baby);
         }
 
@@ -301,7 +302,7 @@ impl VoxelEngineApp {
                 if let Some(audio) = &self.audio_engine {
                     audio.play_sound("sounds/break.ogg");
                 }
-                println!("✂️ Koyun kırkıldı (+{} yün).", n);
+                self.notify(NoticeKind::Success, format!("Koyun kırkıldı (+{n} yün)"));
                 return true;
             }
             return false; // makasla başka hayvana bakılıyorsa blok akışına düşsün
@@ -315,7 +316,7 @@ impl VoxelEngineApp {
                 if self.game_mode != GameMode::Creative {
                     self.inventory.consume_selected();
                 }
-                println!("🍼 Yavru beslendi (daha hızlı büyüyecek).");
+                self.notify(NoticeKind::Info, "Yavru beslendi, daha hızlı büyüyecek");
                 return true;
             }
             if e.love_timer <= 0.0 && e.breed_cd <= 0.0 {
@@ -326,9 +327,9 @@ impl VoxelEngineApp {
                 if let Some(audio) = &self.audio_engine {
                     audio.play_sound("sounds/eat.ogg");
                 }
-                println!("❤️ Hayvan üreme modunda — yakında aynı türden aşık bir eş arıyor.");
+                self.notify(NoticeKind::Success, format!("{} üreme modunda: yakında aynı türden bir eş arıyor", crate::entities::display_name(t)));
             } else {
-                println!("Hayvan şu an yem istemiyor.");
+                self.notify(NoticeKind::Warning, format!("{} şu an yem istemiyor", crate::entities::display_name(t)));
             }
             return true;
         }
@@ -366,7 +367,9 @@ impl VoxelEngineApp {
     pub(crate) fn apply_local_entity_hit(&mut self, damage: f32, knockback: [f32; 3]) {
         if damage > 0.0 && self.game_mode != GameMode::Creative {
             let reduced = self.absorb_damage_with_armor(damage);
-            self.player_state.take_damage(reduced);
+            if self.player_state.take_damage(reduced) {
+                self.last_damage = super::death::DamageCause::Attack;
+            }
         }
         // Yatay itme input tarafından ezilmesin diye knockback_velocity'ye gider.
         self.knockback_velocity.x += knockback[0];

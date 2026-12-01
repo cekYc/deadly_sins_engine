@@ -13,6 +13,7 @@
 // ============================================================================
 
 use super::VoxelEngineApp;
+use super::notify::NoticeKind;
 use crate::game_state::Season;
 
 /// Büyüme tick aralığı (sn) ve chunk başına örnek sayısı.
@@ -208,11 +209,14 @@ impl VoxelEngineApp {
             return false; // meyvesi zaten toplanmış
         }
         self.set_state_broadcast(x, y, z, 7, orient | 1);
-        self.inventory.add_item(42, 1); // elma
+        if self.inventory.add_item(42, 1) > 0 {
+            // Envanter dolu: elma yaprağın altına düşer
+            self.spawn_drop(x, y, z, 42, 1);
+        }
         if let Some(audio) = &self.audio_engine {
             audio.play_sound("sounds/eat.ogg");
         }
-        println!("🍎 Ağaçtan elma topladın.");
+        self.notify(NoticeKind::Success, "Ağaçtan elma topladın");
         true
     }
 
@@ -264,7 +268,7 @@ impl VoxelEngineApp {
         let left = if item.data == 0 { max } else { item.data };
         if left <= 1 {
             self.inventory.slots[sel] = None;
-            println!("💔 Kova delindi!");
+            self.notify(NoticeKind::Danger, "Kova delindi!");
         } else {
             self.inventory.slots[sel] = Some(crate::inventory::ItemStack {
                 block_id: empty,

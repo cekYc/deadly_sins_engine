@@ -179,13 +179,6 @@ impl VoxelEngineApp {
                     }
                 }
 
-                if cx == -8 && cy == 4 && cz == 1 {
-                    let lx = (-115i32).rem_euclid(16);
-                    let ly = 68i32.rem_euclid(16);
-                    let lz = 30i32.rem_euclid(16);
-                    let idx = (lz * 256) + (ly * 16) + lx;
-                    println!("DEBUG: Chunk(-8, 4, 1) loaded. Block({}, {}, {}) heat = {}", lx, ly, lz, (data[idx as usize] >> 16) & 0xFF);
-                }
                 let coords = (cx, cy, cz);
                 self.chunk_cache.insert(coords, data);
                 // Eski .bin biçiminden gelen her chunk unload sırasında korunmalıdır.
@@ -248,10 +241,10 @@ impl VoxelEngineApp {
         let temp_path = format!("{file_path}.tmp");
         // Envanter açıkken kaydedilirse imleçteki ve üretim matındaki eşyalar da
         // çantaya dönmüş haliyle yazılır (kayıtta eşya kaybolmasın).
-        let inventory = {
+        let (inventory, overflow) = {
             let mut inv = self.inventory;
-            inv.return_crafting_to_inventory();
-            inv
+            let overflow = inv.return_crafting_to_inventory();
+            (inv, overflow)
         };
         if let Ok(mut file) = std::fs::File::create(&temp_path) {
             let p = self.camera_pos.unwrap_or(cgmath::Point3::new(0.0, 100.0, 0.0));
@@ -297,6 +290,10 @@ impl VoxelEngineApp {
             // Yere düşmüş eşyalar: drop=x,y,z,block_id,count,data
             for it in self.dropped_items.iter() {
                 writeln!(file, "drop={},{},{},{},{},{}", it.x, it.y, it.z, it.block_id, it.count, it.data).unwrap();
+            }
+            // Envanter doluyken imleçte/matta kalıp çantaya sığmayanlar oyuncunun yanına düşer
+            for it in overflow.iter() {
+                writeln!(file, "drop={},{},{},{},{},{}", p.x, p.y, p.z - 1.0, it.block_id, it.count, it.data).unwrap();
             }
             // Keşfedilmiş harita chunk'ları (v0.2.4): exp=cx,cy,renk
             for (&(cx, cy), &color) in self.explored.iter() {

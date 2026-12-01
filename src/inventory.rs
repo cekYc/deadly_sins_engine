@@ -191,26 +191,33 @@ impl Inventory {
         }
     }
 
-    // Üretim matındaki ve elde tutulan eşyaları envantere geri koyar (mat depolama olarak kullanılamasın).
-    pub fn return_crafting_to_inventory(&mut self) {
-        for i in 0..self.crafting_mat.len() {
-            if let Some(item) = self.crafting_mat[i].take() {
-                self.add_item_data(item.block_id, item.count, item.data);
+    /// Üretim matındaki ve elde tutulan eşyaları envantere geri koyar (mat depolama
+    /// olarak kullanılamasın). Envanterde yer kalmazsa sığmayanlar döner — çağıran
+    /// onları yere düşürür (eskiden sessizce kayboluyorlardı).
+    #[must_use = "sığmayan eşyalar yere düşürülmeli"]
+    pub fn return_crafting_to_inventory(&mut self) -> Vec<ItemStack> {
+        let mut leftovers = Vec::new();
+        let returning: Vec<ItemStack> =
+            self.crafting_mat.iter_mut().filter_map(|c| c.take()).chain(self.dragged_item.take()).collect();
+        for item in returning {
+            let left = self.add_item_data(item.block_id, item.count, item.data);
+            if left > 0 {
+                leftovers.push(ItemStack { count: left, ..item });
             }
         }
-        if let Some(item) = self.dragged_item.take() {
-            self.add_item_data(item.block_id, item.count, item.data);
-        }
+        leftovers
     }
 
-    pub fn add_item(&mut self, block_id: u32, count: u32) {
-        self.add_item_data(block_id, count, 0);
+    /// Envantere ekler; yer kalmadığı için eklenemeyen adet döner.
+    pub fn add_item(&mut self, block_id: u32, count: u32) -> u32 {
+        self.add_item_data(block_id, count, 0)
     }
 
     /// data taşıyan ekleme: yalnızca aynı id VE aynı data yığılır
     /// (farklı dayanıklılık/kalite yığılmaz, aşınanlar hiç yığılmaz).
-    pub fn add_item_data(&mut self, block_id: u32, count: u32, data: u32) {
-        if block_id == 0 { return; }
+    /// Yer kalmadığı için eklenemeyen adet döner (0 = hepsi eklendi).
+    pub fn add_item_data(&mut self, block_id: u32, count: u32, data: u32) -> u32 {
+        if block_id == 0 { return 0; }
 
         let limit = ItemStack::stack_limit(block_id);
         let mut remaining = count;
@@ -223,7 +230,7 @@ impl Inventory {
                         let space = limit - item.count;
                         if remaining <= space {
                             item.count += remaining;
-                            return;
+                            return 0;
                         } else {
                             item.count = limit;
                             remaining -= space;
@@ -238,13 +245,14 @@ impl Inventory {
             if slot.is_none() {
                 if remaining <= limit {
                     *slot = Some(ItemStack { block_id, count: remaining, data });
-                    return;
+                    return 0;
                 } else {
                     *slot = Some(ItemStack { block_id, count: limit, data });
                     remaining -= limit;
                 }
             }
         }
+        remaining
     }
 
     /// Seçili aleti 1 puan aşındırır (aşınmayan eşyalarda etkisiz).
@@ -1112,6 +1120,25 @@ mod tests {
         full.click_slot(SlotRef::CraftResult(idx), ClickKind::ShiftLeft, &mut ContainerRefs::default());
         assert_eq!(full.crafting_mat[0], stack(4, 2), "yer yoksa malzeme harcanmamalı");
         assert!(full.dragged_item.is_none());
+    }
+
+    #[test]
+    fn full_inventory_reports_overflow_instead_of_deleting() {
+        let mut inv = Inventory::new();
+        for cell in inv.slots.iter_mut().chain(inv.main.iter_mut()) {
+            *cell = stack(3, 128);
+        }
+        assert_eq!(inv.add_item_data(5, 7, 0), 7, "yer yoksa hepsi geri döner");
+        inv.main[4] = stack(5, 125);
+        assert_eq!(inv.add_item_data(5, 7, 0), 4, "kısmen sığar, kalan döner");
+        assert_eq!(inv.main[4], stack(5, 128));
+
+        // Kapatırken mattaki ve imleçteki eşyalar sığmazsa geri döner (kaybolmaz)
+        inv.crafting_mat[0] = stack(4, 2);
+        inv.dragged_item = stack(8, 1);
+        let left = inv.return_crafting_to_inventory();
+        assert_eq!(left, vec![ItemStack { block_id: 4, count: 2, data: 0 }, ItemStack { block_id: 8, count: 1, data: 0 }]);
+        assert!(inv.crafting_mat[0].is_none() && inv.dragged_item.is_none());
     }
 
     #[test]
