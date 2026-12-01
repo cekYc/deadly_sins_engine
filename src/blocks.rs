@@ -125,6 +125,11 @@ pub const DRY_GRASS_ID: u32 = 169;
 pub const PODZOL_ID: u32 = 170;
 /// Çöl kumunun altındaki kaya.
 pub const SANDSTONE_ID: u32 = 171;
+/// Yeraltı kayaç cepleri.
+pub const GRANITE_ID: u32 = 172;
+pub const ANDESITE_ID: u32 = 173;
+/// Derinlerin (z < ~0) ana kayacı.
+pub const SLATE_ID: u32 = 174;
 
 // --- Atlas hücreleri 172+ (otomasyon blokları ve öğütülmüş ürünler) ---
 // src/shaders/ui.frag::get_tex_id ve tools/assets/items_atlas.py ile aynı.
@@ -383,6 +388,9 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[DRY_GRASS_ID as usize] = tbs("Kuru Çimen", 192, 2, 193, 0.5, false);
     b[PODZOL_ID as usize] = tbs("Çam Toprağı", 194, 2, 195, 0.5, false);
     b[SANDSTONE_ID as usize] = tbs("Kumtaşı", 196, 196, 197, 1.0, false);
+    b[GRANITE_ID as usize] = uniform("Granit", 198, 1.6, false);
+    b[ANDESITE_ID as usize] = uniform("Andezit", 199, 1.6, false);
+    b[SLATE_ID as usize] = uniform("Koyu Kayrak", 200, 2.2, false);
 
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
@@ -849,7 +857,7 @@ pub fn get_block_hardness(block_type: u32) -> f32 {
 /// Bloğun düşmesi için gereken en düşük kazma seviyesi (0 = elle bile düşer).
 pub fn required_pickaxe_tier(block_type: u32) -> u32 {
     match block_type {
-        2 | 13 | 16 | 17 | 137 | SANDSTONE_ID => 1, // taş, kireçtaşı, kömür, bakır, bazalt, kumtaşı → kazma
+        2 | 13 | 16 | 17 | 137 | SANDSTONE_ID | GRANITE_ID | ANDESITE_ID | SLATE_ID => 1, // taş türleri, kömür, bakır → kazma
         18 | IRON_SHAFT_ID | IRON_GEAR_ID | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID
         | CONVEYOR_BELT_ID | MECHANICAL_PUMP_ID | MECHANICAL_GENERATOR_ID
         | COPPER_CABLE_ID => 2,
@@ -885,7 +893,8 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
         }
     } else if is_pick {
         match block_type {
-            2 | 13 | 16..=22 | 89 | 137 | SANDSTONE_ID | IRON_SHAFT_ID | IRON_GEAR_ID
+            2 | 13 | 16..=22 | 89 | 137 | SANDSTONE_ID | GRANITE_ID | ANDESITE_ID | SLATE_ID | IRON_SHAFT_ID
+            | IRON_GEAR_ID
             | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID | CONVEYOR_BELT_ID
             | MECHANICAL_PUMP_ID | PIPE_ID | MECHANICAL_GENERATOR_ID
             | COPPER_CABLE_ID | ELECTRIC_LAMP_ID => tier_speed,
@@ -912,7 +921,7 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     // Taş/maden ve uygun kazma yoksa 10 kat yavaş kır
     if matches!(
         block_type,
-        2 | 13 | 16 | 17 | 18 | 19 | SANDSTONE_ID | IRON_SHAFT_ID | IRON_GEAR_ID
+        2 | 13 | 16 | 17 | 18 | 19 | SANDSTONE_ID | GRANITE_ID | ANDESITE_ID | SLATE_ID | IRON_SHAFT_ID | IRON_GEAR_ID
     ) && pickaxe_tier(tool_id) == 0 {
         return 0.1;
     }

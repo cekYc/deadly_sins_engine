@@ -190,7 +190,7 @@ impl Column {
 }
 
 #[inline]
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+pub fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -202,7 +202,7 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 
 /// Normalize edilmiş çok oktavlı gürültü (~[-1, 1], dağılımı ölçekle ayarlanır).
 #[inline]
-fn fbm2(noise: &Perlin, x: f64, y: f64, octaves: u32, freq: f64) -> f64 {
+pub fn fbm2(noise: &Perlin, x: f64, y: f64, octaves: u32, freq: f64) -> f64 {
     let mut sum = 0.0;
     let mut amp = 1.0;
     let mut norm = 0.0;
@@ -217,7 +217,7 @@ fn fbm2(noise: &Perlin, x: f64, y: f64, octaves: u32, freq: f64) -> f64 {
 }
 
 #[inline]
-fn fbm3(noise: &Perlin, x: f64, y: f64, z: f64, octaves: u32) -> f64 {
+pub fn fbm3(noise: &Perlin, x: f64, y: f64, z: f64, octaves: u32) -> f64 {
     let mut sum = 0.0;
     let mut amp = 1.0;
     let mut norm = 0.0;
@@ -294,6 +294,13 @@ pub struct WorldGen {
     /// Mağara ve kayaç katmanı gürültüleri (caves.rs).
     pub cave: Perlin,
     pub strata: Perlin,
+    pub cave_a: Perlin,
+    pub cave_b: Perlin,
+    pub cave_width: Perlin,
+    pub cheese: Perlin,
+    pub entrance: Perlin,
+    pub ravine: Perlin,
+    pub ravine_gate: Perlin,
 }
 
 impl WorldGen {
@@ -317,6 +324,13 @@ impl WorldGen {
             patches: p(14),
             cave: p(15),
             strata: p(16),
+            cave_a: p(17),
+            cave_b: p(18),
+            cave_width: p(19),
+            cheese: p(20),
+            entrance: p(21),
+            ravine: p(22),
+            ravine_gate: p(23),
         }
     }
 
@@ -610,6 +624,8 @@ pub struct ChunkColumns {
     pub cx: i32,
     pub cy: i32,
     pub cols: Vec<Column>,
+    /// Sütunun 3×3 komşuluğundaki en alçak yüzey (su kıyısında mağara mühürü).
+    pub min_near_surface: Vec<f32>,
     tops: RefCell<Option<[i32; 256]>>,
 }
 
@@ -624,6 +640,7 @@ impl ChunkColumns {
         }
         let at = |lx: i32, ly: i32| &raw[((ly + 1) * 18 + lx + 1) as usize];
         let mut cols = Vec::with_capacity(256);
+        let mut min_near_surface = Vec::with_capacity(256);
         for ly in 0..16 {
             for lx in 0..16 {
                 let mut c = *at(lx, ly);
@@ -631,9 +648,16 @@ impl ChunkColumns {
                 let dy = (at(lx, ly + 1).surface - at(lx, ly - 1).surface).abs();
                 c.slope = dx.max(dy) * 0.5;
                 cols.push(c);
+                let mut m = f32::MAX;
+                for oy in -1..=1 {
+                    for ox in -1..=1 {
+                        m = m.min(at(lx + ox, ly + oy).surface);
+                    }
+                }
+                min_near_surface.push(m);
             }
         }
-        ChunkColumns { cx, cy, cols, tops: RefCell::new(None) }
+        ChunkColumns { cx, cy, cols, min_near_surface, tops: RefCell::new(None) }
     }
 
     #[inline]
@@ -702,6 +726,26 @@ pub fn chunk_columns(wg: &Rc<WorldGen>, cx: i32, cy: i32) -> Rc<ChunkColumns> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ölçüm: 3B fbm yüzdelikleri (mağara eşikleri için).
+    #[test]
+    #[ignore]
+    fn print_noise3_quantiles() {
+        let g = WorldGen::new(777);
+        for oct in [1u32, 2] {
+            let mut v = Vec::new();
+            for i in 0..60_000 {
+                let (x, y, z) = ((i % 40) as f64 * 3.7, ((i / 40) % 40) as f64 * 4.1, (i / 1600) as f64 * 2.9);
+                v.push(fbm3(&g.cave_a, x, y, z, oct));
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let q = |p: f64| v[((v.len() - 1) as f64 * p) as usize];
+            println!(
+                "3d {oct}oct: q05 {:.3} q25 {:.3} q50 {:.3} q75 {:.3} q95 {:.3} q98 {:.3} q99 {:.3}",
+                q(0.05), q(0.25), q(0.5), q(0.75), q(0.95), q(0.98), q(0.99)
+            );
+        }
+    }
 
     /// Ölçüm: ham fbm alanlarının yüzdelikleri (eşik seçimi için).
     #[test]

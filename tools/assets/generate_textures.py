@@ -31,7 +31,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 OUT_DIR = os.path.join(ROOT, "textures")
 
 # Oyun kodunun kullandığı tüm hücreler üretilmeli (0..191 + biyom blokları).
-REQUIRED = set(range(0, 192)) | set(range(192, 198))
+REQUIRED = set(range(0, 192)) | set(range(192, 201))
 
 
 def build_block_atlas():

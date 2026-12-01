@@ -66,6 +66,17 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Eski dünyalar:** Tüm dünyalar yeni üreticiye geçiyor. Değiştirilmemiş chunk'lar yeni araziyle üretiliyor; kaydedilmiş (oyuncunun değiştirdiği) chunk'lar olduğu gibi kalıyor, bu yüzden aralarında sınır görünebilir. Kayıtlı konum yeni arazinin içinde kalırsa oyuncu üstteki ilk boş yere çıkarılıyor; keşif haritası yeni araziye göre baştan keşfediliyor.
 * Chunk üretimi chunk başına ~0,3 ms (sütun bilgileri aynı sütundaki katmanlar arasında paylaşılıyor, 3B gürültü 4 bloklık ızgarada hesaplanıyor).
 
+### Yeni Dünya Üreticisi: Mağaralar ve Cevherler
+* **Tünel ağları:** Mağaralar artık tek bir gürültünün delikleri değil; iki 3B gürültünün kesişim eğrileri boyunca uzanan, birbirine bağlanan ve kıvrılan tüneller. Genişlikleri yer yer değişiyor; yüzeye yalnızca belirli giriş bölgelerinde açılıyorlar (her yer delik deşik değil).
+* **Büyük salonlar:** Derinde geniş mağara salonları; aşağı indikçe daha sık.
+* **Yarıklar:** Nadir bölgelerde yüzeyden ~44 blok derine inen, aşağı doğru daralan dar çatlaklar.
+* **Yeraltı gölleri ve lav cepleri:** Kubbeli mağara ceplerinde düz yüzeyli göller; derindekilerin bir kısmı lav gölü. Çanağın altı ve yanları taş kabukla mühürlü, yanından tünel geçse bile sıvı boşluğa taşmıyor.
+* **Lav denizi:** z ≤ -100'deki bütün mağara boşlukları lavla dolu; en derin mağaralar turuncu ışıkla aydınlanıyor.
+* **Su altı güvenliği:** Deniz, nehir ve göl kıyısının altında mağara tavanı en az 7 blok kalın kalıyor; mağaralar suyun altını oyup suyu askıda bırakmıyor.
+* **Yeni kayaçlar:** Derinlerde (z ≲ -6, dalgalı sınırla) **Koyu Kayrak**; her derinlikte **Granit** ve **Andezit** cepleri; kireçtaşı bandı korunuyor. Hepsi kazmayla kazılıyor ve kendini düşürüyor.
+* **Cevher damarları:** Cevherler artık tek tek serpilmiş bloklar değil, birkaç bloktan oluşan damarlar; sıklıkları derinliğe göre değişiyor: kömür sığda (en çok z≈70), bakır orta derinlikte (z≈30), demir derinde (z≈-24, yüzeye yakın az), obsidyen en dipte (z < -60).
+* Derin mağara tavanlarında seyrek **Işık Taşı**: karanlık mağaralarda yön bulmayı kolaylaştırıyor ve yeni ışık motoruyla etrafını aydınlatıyor.
+
 ### Düzeltilen Hatalar
 * Envanter doluyken yerdeki eşyaya yaklaşınca eşya siliniyordu; artık yerde kalıyor ve "Envanter dolu" uyarısı çıkıyor.
 * Envanter doluyken kapatınca üretim matındaki ve imleçteki eşyalar kayboluyordu; artık oyuncunun önüne düşüyor. Sandık, fırın ya da makine kırılınca açık panel kapanırken de aynı şekilde korunuyor.

@@ -1,5 +1,5 @@
-use noise::NoiseFn;
 
+use crate::world::caves;
 use crate::world::worldgen::{chunk_columns, is_solid, world_gen, Biome, Column, DensityGrid, WorldGen, SEA_LEVEL};
 
 // ---------------------------------------------------------------------------
@@ -411,20 +411,6 @@ fn solid_block(wg: &WorldGen, col: &Column, x: i32, y: i32, z: i32, depth: i32, 
     }
 }
 
-/// Mağara bu hücreyi oyuyor mu? (yüzeye açılan girişler dahil)
-fn cave_carves(wg: &WorldGen, col: &Column, x: i32, y: i32, z: i32, top: i32) -> bool {
-    let cave_depth = top - z;
-    if cave_depth < 0 {
-        return false;
-    }
-    let cv = wg.cave.get([x as f64 * 0.05, y as f64 * 0.05, z as f64 * 0.05]);
-    if col.surface < 67.0 {
-        cave_depth >= 6 && cv > 0.3
-    } else {
-        (cave_depth >= 3 && cv > 0.3) || (cv > 0.5 && col.biome != Biome::Volcano)
-    }
-}
-
 /// Ağaç yoğunluğu (‰) ve türü (gövde bloğu) — biyoma göre.
 fn tree_kind(seed: u32, biome: Biome, gx: i32, gy: i32) -> (u32, u32) {
     let sub = feature_hash(seed, gx, gy, 0, 0x7E11) % 100;
@@ -509,49 +495,11 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
         }
     }
 
-    // === KAYAÇ KATMANLARI, CEVHERLER VE MAĞARALAR ===
-    for ly in 0..16i32 {
-        for lx in 0..16i32 {
-            let (gx, gy) = (chunk_x * 16 + lx, chunk_y * 16 + ly);
-            let col = cols.at(lx, ly);
-            let top = tops[(ly * 16 + lx) as usize];
-            for lz in 0..16i32 {
-                let gz = z0 + lz;
-                let idx = ((lz << 8) | (ly << 4) | lx) as usize;
-                let mut b = data[idx] & 0xFF;
-                if b == 0 || b == WATER || b == ICE || b == LAVA {
-                    continue;
-                }
-                if b == STONE {
-                    if gz > 40 && gz < 60 {
-                        let lime = wg.strata.get([gx as f64 * 0.02, gy as f64 * 0.02, gz as f64 * 0.2]);
-                        if lime > 0.4 {
-                            b = 13; // kireçtaşı
-                        }
-                    }
-                    if gz < top - 2 {
-                        let ore = feature_hash(seed, gx, gy, gz, 0x04E5) % 1000;
-                        if ore < 4 && gz < 24 {
-                            b = 19; // obsidyen (derin)
-                        } else if ore < 12 {
-                            b = 18; // demir
-                        } else if ore < 26 {
-                            b = 17; // bakır
-                        } else if ore < 56 {
-                            b = 16; // kömür
-                        }
-                    }
-                }
-                // Mağaralar: yüzeyin altında; su altında taban kalın kalır
-                if cave_carves(&wg, col, gx, gy, gz, top) {
-                    b = 0;
-                }
-                let keep = data[idx] & 0x00FF_0000;
-                let support = if b != 0 { 15u32 << 24 } else { 0 };
-                data[idx] = b | keep | support;
-            }
-        }
-    }
+    // === KAYAÇLAR, CEVHERLER, MAĞARALAR (src/world/caves.rs) ===
+    let chunk3 = (chunk_x, chunk_y, chunk_z);
+    caves::place_rocks_and_ores(&wg, seed, chunk3, &mut data);
+    caves::carve(&wg, seed, &cols, &tops, chunk3, &mut data);
+    caves::decorate(seed, chunk3, &tops, &mut data);
 
     // === DÜNYA TABANI: kırılmaz lonsdaleit, üstünde pürüzlü geçiş ===
     const WORLD_BOTTOM: i32 = -128;
@@ -590,7 +538,10 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
             }
             let (gx, gy) = (chunk_x * 16 + lx, chunk_y * 16 + ly);
             let ground = solid_block(&wg, col, gx, gy, top, 0, false);
-            if !crate::blocks::is_grass_block(ground) || cave_carves(&wg, col, gx, gy, top, top) {
+            let k = (ly * 16 + lx) as usize;
+            if !crate::blocks::is_grass_block(ground)
+                || caves::is_carved_at(&wg, col, cols.min_near_surface[k], gx, gy, top, top)
+            {
                 continue;
             }
             let idx = (((pz - z0) << 8) | (ly << 4) | lx) as usize;
@@ -667,7 +618,8 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
                 continue;
             }
             let ground = solid_block(&wg, &col, tgx, tgy, tz, 0, false);
-            if (!crate::blocks::is_grass_block(ground) && ground != SNOW) || cave_carves(&wg, &col, tgx, tgy, tz, tz) {
+            let near = if inside { cols.min_near_surface[(ty * 16 + tx) as usize] } else { caves::min_near_surface(&wg, tgx, tgy) };
+            if (!crate::blocks::is_grass_block(ground) && ground != SNOW) || caves::is_carved_at(&wg, &col, near, tgx, tgy, tz, tz) {
                 continue;
             }
             // Kanopi bu chunk'ın z aralığına değmiyorsa atla
@@ -912,7 +864,7 @@ mod tests {
                 let (lx, ly) = ((i % 16) as i32, (i / 16) as i32);
                 let (gx, gy) = (cx * 16 + lx, cy * 16 + ly);
                 let b = data[(((t - cz * 16) << 8) | (ly << 4) | lx) as usize] & 0xFF;
-                let carved = cave_carves(&wg, &wg.column(gx, gy), gx, gy, t, t);
+                let carved = caves::is_carved_at(&wg, &wg.column(gx, gy), caves::min_near_surface(&wg, gx, gy), gx, gy, t, t);
                 assert!(carved || (b != 0 && b != WATER), "tepe ({cx},{cy}) #{i} z={t} dolu olmalı, blok {b}");
             }
         }

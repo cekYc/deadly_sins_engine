@@ -108,3 +108,50 @@ def sandstone_top(i):
 @tile(197)
 def sandstone_side(i):
     return rgba(sandstone_rgb(19700, True))
+
+
+# ============================================================================
+#  YERALTI KAYAÇLARI (mağaralar ve cevherler aşaması)
+# ============================================================================
+
+@tile(198)
+def granite(i):
+    """Granit: pembe-turuncu zemin üzerinde koyu ve açık mineral benekleri."""
+    n = tile_noise(T, 4, 19800, octaves=4)
+    rgb = ramp(n, [(0.0, c("#8a5a4a")), (0.5, c("#a87563")), (1.0, c("#c0907c"))])
+    w1, w2, idx = worley(T, 40, 19801)
+    rng = np.random.default_rng(19802)
+    kind = rng.random(40)[idx]
+    grain = np.clip(1.0 - w1 / 2.2, 0, 1)
+    rgb = np.where(((kind < 0.25) & (grain > 0.35))[..., None], mix(rgb, c("#3e3532"), 0.75), rgb)
+    rgb = np.where(((kind > 0.82) & (grain > 0.4))[..., None], mix(rgb, c("#eadad0"), 0.7), rgb)
+    rgb = shade(rgb, emboss(n * 4, 1.0) * 0.14)
+    return rgba(rgb)
+
+
+@tile(199)
+def andesite(i):
+    """Andezit: düzgün gri, ince açık-koyu kristal noktaları."""
+    n = tile_noise(T, 4, 19900, octaves=5, persistence=0.55)
+    rgb = ramp(n, [(0.0, c("#6e7072")), (0.5, c("#86888a")), (1.0, c("#9fa1a2"))])
+    sp = white(T, 19901)
+    rgb = shade(rgb, np.where(sp > 0.94, 0.22, 0.0) + np.where(sp < 0.05, -0.25, 0.0))
+    w1, w2, _ = worley(T, 6, 19902)
+    rgb = shade(rgb, -0.12 * np.clip(1.0 - (w2 - w1) / 1.1, 0, 1) ** 2)
+    rgb = shade(rgb, emboss(n * 4, 1.0) * 0.12)
+    return rgba(rgb)
+
+
+@tile(200)
+def slate(i):
+    """Koyu kayrak: derinlerin koyu, yatay yapraklanmalı taşı."""
+    n = tile_noise(T, 4, 20000, octaves=4)
+    yy, xx = np.mgrid[0:T, 0:T]
+    rgb = ramp(n, [(0.0, c("#2c2e33")), (0.5, c("#3b3e44")), (1.0, c("#4c5058"))])
+    wave = 1.0 * np.sin(xx * 2 * math.pi / 32 * 2 + 1.3)
+    cleave = ((yy + wave) % 5) < 1.0
+    rgb = np.where(cleave[..., None], shade(rgb, -0.2), rgb)
+    chip = (white(T, 20001) > 0.9) & ~cleave
+    rgb = np.where(chip[..., None], shade(rgb, 0.16), rgb)
+    rgb = shade(rgb, emboss(n * 3, 1.0) * 0.15)
+    return rgba(rgb)
