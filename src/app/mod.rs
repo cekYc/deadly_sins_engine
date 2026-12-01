@@ -38,6 +38,7 @@ mod vulkan;
 mod render;
 mod frame_loop;
 mod streaming;
+mod lighting;
 mod hud;
 mod ui_draw;
 mod inventory_ui;
@@ -270,6 +271,11 @@ pub struct VoxelEngineApp {
     pending_meshes: streaming::PendingMeshes,
     /// Chunk akışı (görüş mesafesine göre üretim/örme/tutma) durumu.
     streaming: streaming::StreamingState,
+    /// Yüklü chunk'ların ışık özeti (sütun tepeleri + parmak izi), bkz. lighting.rs.
+    chunk_light: HashMap<(i32, i32, i32), lighting::ChunkLightInfo>,
+    /// Üreticinin chunk sütunu başına yüzey yükseklikleri (gökyüzü maskesi için).
+    generated_tops: HashMap<(i32, i32), Box<[i16; 256]>>,
+    generated_tops_seed: u32,
     /// Grafik/oyun ayarları (ayarlar.txt).
     pub settings: Settings,
     /// Ayarlar menüsünden dönülecek ekran ve seçili satır.
@@ -520,6 +526,9 @@ impl Default for VoxelEngineApp {
             mesh_epoch: 1,
             pending_meshes: streaming::PendingMeshes::default(),
             streaming: streaming::StreamingState::default(),
+            chunk_light: HashMap::new(),
+            generated_tops: HashMap::new(),
+            generated_tops_seed: 0,
             settings: Settings::load(),
             settings_return: GameState::MainMenu,
             settings_selection: 0,

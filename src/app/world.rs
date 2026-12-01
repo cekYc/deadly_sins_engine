@@ -5,7 +5,7 @@
 use super::VoxelEngineApp;
 use super::notify::NoticeKind;
 use cgmath::Vector3;
-use crate::vulkan::types::Vertex;
+use crate::vulkan::types::{legacy_light, Vertex};
 use crate::physics::CollapseGroup;
 use crate::physics::DroppedItem;
 use crate::game_state::GameMode;
@@ -37,6 +37,7 @@ impl VoxelEngineApp {
     /// Görüş alanından çıkan chunk'ı kaldırır; yalnızca kalıcı olanların verisini saklar.
     pub(crate) fn unload_chunk_data(&mut self, coords: (i32, i32, i32)) {
         self.deactivate_mechanical_chunk(coords);
+        self.forget_chunk_light(coords);
         let Some(data) = self.chunk_cache.remove(&coords) else {
             return;
         };
@@ -57,64 +58,6 @@ impl VoxelEngineApp {
         true
     }
 
-    pub(crate) fn initialize_sunlight(&mut self) {
-        println!("🌞 Güneş ışıkları başlatılıyor...");
-        let mut columns = std::collections::HashSet::new();
-        for &(cx, cy, _) in self.chunk_cache.keys() {
-            columns.insert((cx, cy));
-        }
-
-        let mut queue = std::collections::VecDeque::new();
-
-        for &(cx, cy) in &columns {
-            for lx in 0..16 {
-                for ly in 0..16 {
-                    let world_x = cx * 16 + lx;
-                    let world_y = cy * 16 + ly;
-                    let mut hit_opaque = false;
-                    
-                    // Z'yi yukarıdan aşağıya tara
-                    for world_z in (-128i32..384i32).rev() {
-                        let chunk_z = world_z.div_euclid(16);
-                        let local_z = world_z.rem_euclid(16);
-                        
-                        if let Some(data) = self.chunk_cache.get_mut(&(cx, cy, chunk_z)) {
-                            let idx = (local_z * 256) + (ly * 16) + lx;
-                            let b = data[idx as usize] & 0xFF;
-                            let is_transparent = crate::blocks::light_transparent(b);
-                            
-                            if is_transparent && !hit_opaque {
-                                data[idx as usize] = (data[idx as usize] & 0xFFFFF0FF) | (15 << 8);
-                                queue.push_back((world_x, world_y, world_z, 15));
-                            } else {
-                                hit_opaque = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        
-        // Yatay yayılım (Sadece 1 adım BFS ile tünel ağızlarını hafif aydınlat)
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0)]; // Sadece yatay
-        while let Some((x, y, z, light)) = queue.pop_front() {
-            if light <= 14 { continue; } // Sadece çok hızlı, 1 birimlik sızma yapalım şimdilik
-            for &(dx, dy, dz) in &dirs {
-                let nx = x + dx;
-                let ny = y + dy;
-                let nz = z + dz;
-                let n_light = self.get_sunlight(nx, ny, nz);
-                if n_light < light - 1 {
-                    let b = self.get_block_at(nx, ny, nz);
-                    let is_transparent = crate::blocks::light_transparent(b);
-                    if is_transparent {
-                        self.set_sunlight(nx, ny, nz, light - 1);
-                    }
-                }
-            }
-        }
-        println!("🌞 Güneş ışıkları tamamlandı.");
-    }
     // Mesh kaldırırken aynı zamanda Megabuffer'daki yerini de serbest bırakmalıyız
     pub(crate) fn remove_mesh(&mut self, coords: (i32, i32, i32)) {
         self.mesh_cache.remove(&coords);
@@ -396,17 +339,8 @@ impl VoxelEngineApp {
             }
         }
 
+        // Işık: chunk yeniden örülürken yeni ışık motoru hesaplar (app/lighting.rs)
         self.light_sources.remove(&(map_x, map_y, map_z));
-        self.remove_torchlight(map_x, map_y, map_z);
-        self.remove_sunlight(map_x, map_y, map_z);
-        
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
-        for &(dx, dy, dz) in &dirs {
-            let t_val = self.get_torchlight(map_x + dx, map_y + dy, map_z + dz);
-            if t_val > 0 { self.propagate_torchlight(map_x + dx, map_y + dy, map_z + dz, t_val); }
-            let s_val = self.get_sunlight(map_x + dx, map_y + dy, map_z + dz);
-            if s_val > 0 { self.propagate_sunlight(map_x + dx, map_y + dy, map_z + dz, s_val); }
-        }
 
         self.invalidate_mesh_cache_for_block(chunk_x, chunk_y, chunk_z, local_x, local_y, local_z);
         self.queue_surrounding_blocks(map_x, map_y, map_z);
@@ -538,19 +472,6 @@ impl VoxelEngineApp {
         }
     }
 
-    pub fn set_torchlight(&mut self, world_x: i32, world_y: i32, world_z: i32, light: u8) {
-        let chunk_x = world_x.div_euclid(16);
-        let chunk_y = world_y.div_euclid(16);
-        let chunk_z = world_z.div_euclid(16);
-        let local_x = world_x.rem_euclid(16);
-        let local_y = world_y.rem_euclid(16);
-        let local_z = world_z.rem_euclid(16);
-
-        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
-            let block_index = (local_z * 256) + (local_y * 16) + local_x;
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFF0FFF) | ((light as u32 & 0xF) << 12);
-        }
-    }
 
     pub fn get_heat(&self, world_x: i32, world_y: i32, world_z: i32) -> u8 {
         let chunk_x = world_x.div_euclid(16);
@@ -715,8 +636,6 @@ impl VoxelEngineApp {
         }
 
         self.light_sources.remove(&(x, y, z));
-        self.remove_torchlight(x, y, z);
-        self.remove_sunlight(x, y, z);
         self.queue_surrounding_blocks(x, y, z);
 
         self.collapses.push(CollapseGroup {
@@ -766,8 +685,6 @@ impl VoxelEngineApp {
             }
             
             self.light_sources.remove(&(x, y, z));
-            self.remove_torchlight(x, y, z);
-            self.remove_sunlight(x, y, z);
             self.queue_surrounding_blocks(x, y, z);
         }
         
@@ -835,8 +752,8 @@ impl VoxelEngineApp {
         let x1 = x0 + dx;
         let y1 = y0 + dy;
 
-        let sun = (self.get_sunlight(x, y, bz) as f32).max(3.0);
-        let torch = self.get_torchlight(x, y, bz) as f32;
+        let (sun, torch) = self.dynamic_light(x, y, bz);
+        let sun = sun.max(3.0);
         let light = sun * 0.85 + torch * 16.0;
 
         for half in 0..2u32 {
@@ -846,10 +763,10 @@ impl VoxelEngineApp {
             let z0 = (bz + half as i32) as f32;
             let z1 = z0 + 1.0;
             let sidx = verts.len() as u32;
-            verts.push(Vertex { pos: [x0, y0, z1], tex_coord: [base_u, 0.0], light });
-            verts.push(Vertex { pos: [x1, y1, z1], tex_coord: [base_u + 1.0, 0.0], light });
-            verts.push(Vertex { pos: [x1, y1, z0], tex_coord: [base_u + 1.0, 1.0], light });
-            verts.push(Vertex { pos: [x0, y0, z0], tex_coord: [base_u, 1.0], light });
+            verts.push(Vertex { pos: [x0, y0, z1], tex_coord: [base_u, 0.0], light: legacy_light(light) });
+            verts.push(Vertex { pos: [x1, y1, z1], tex_coord: [base_u + 1.0, 0.0], light: legacy_light(light) });
+            verts.push(Vertex { pos: [x1, y1, z0], tex_coord: [base_u + 1.0, 1.0], light: legacy_light(light) });
+            verts.push(Vertex { pos: [x0, y0, z0], tex_coord: [base_u, 1.0], light: legacy_light(light) });
             // Çift taraflı (kapı her yönden görünür)
             inds.extend_from_slice(&[sidx, sidx + 1, sidx + 2, sidx + 2, sidx + 3, sidx]);
             inds.extend_from_slice(&[sidx, sidx + 3, sidx + 2, sidx + 2, sidx + 1, sidx]);
@@ -874,17 +791,17 @@ impl VoxelEngineApp {
 
                 // Bloğun içinden geçtiği hücrenin ışığını örnekle ki çevreyle uyumlu aydınlansın
                 let sample_z = wz.floor() as i32;
-                let sun = self.get_sunlight(collapse.base_x + dx, collapse.base_y + dy, sample_z) as f32;
-                let torch = self.get_torchlight(collapse.base_x + dx, collapse.base_y + dy, sample_z) as f32;
-                let face_light = (sun.max(1.0), torch);
-
-                // Tek başına düşen küp; 6 yüzü de çiz (komşu eleme yok)
+                let (sun, torch) = self.dynamic_light(collapse.base_x + dx, collapse.base_y + dy, sample_z);
+                // Tek başına düşen küp; 6 yüzü de çiz (komşu eleme yok).
+                // Yön gölgesi statik dünyayla aynı: üst, alt, ±Y, ±X.
+                const SHADE: [f32; 6] = [1.0, 0.5, 0.8, 0.8, 0.65, 0.65];
                 for face_id in 0..6u8 {
+                    let l = crate::world::light::light_from_levels(sun.max(1.0), torch, SHADE[face_id as usize]);
                     worker_add_face(
                         &mut vertices, &mut indices, &mut scratch_transparent,
                         b_id, wx, wy, wz, 1.0, face_id,
                         0.0, 0.0, 0.0,
-                        false, face_light, 0,
+                        false, [l; 4], 0,
                     );
                 }
             }
@@ -904,8 +821,8 @@ impl VoxelEngineApp {
         if t <= 0.0 { return (verts, indices); }
 
         // Sandığın ışığını örnekle (üstündeki hücreden)
-        let sun = (self.get_sunlight(cx, cy, cz + 1) as f32).max(4.0);
-        let torch = self.get_torchlight(cx, cy, cz + 1) as f32;
+        let (sun, torch) = self.dynamic_light(cx, cy, cz + 1);
+        let sun = sun.max(4.0);
         let light_of = |shade: f32| -> f32 { (sun * shade).min(15.0) + torch * 16.0 };
 
         let ox = cx as f32; let oy = cy as f32; let oz = cz as f32;
@@ -914,10 +831,10 @@ impl VoxelEngineApp {
         let quad = |verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, p: [[f32; 3]; 4], tex: u16, v0: f32, v1: f32, light: f32| {
             let base_u = tex as f32 * 100.0;
             let s = verts.len() as u32;
-            verts.push(Vertex { pos: p[0], tex_coord: [base_u, v0], light });
-            verts.push(Vertex { pos: p[1], tex_coord: [base_u + 1.0, v0], light });
-            verts.push(Vertex { pos: p[2], tex_coord: [base_u + 1.0, v1], light });
-            verts.push(Vertex { pos: p[3], tex_coord: [base_u, v1], light });
+            verts.push(Vertex { pos: p[0], tex_coord: [base_u, v0], light: legacy_light(light) });
+            verts.push(Vertex { pos: p[1], tex_coord: [base_u + 1.0, v0], light: legacy_light(light) });
+            verts.push(Vertex { pos: p[2], tex_coord: [base_u + 1.0, v1], light: legacy_light(light) });
+            verts.push(Vertex { pos: p[3], tex_coord: [base_u, v1], light: legacy_light(light) });
             indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
         };
 
@@ -974,8 +891,8 @@ impl VoxelEngineApp {
             let fx = it.x.floor() as i32;
             let fy = it.y.floor() as i32;
             let fz = cz.floor() as i32;
-            let sun = (self.get_sunlight(fx, fy, fz) as f32).max(4.0);
-            let torch = self.get_torchlight(fx, fy, fz) as f32;
+            let (sun, torch) = self.dynamic_light(fx, fy, fz);
+            let sun = sun.max(4.0);
             let light = sun + torch * 16.0;
 
             let r = cam_right;
@@ -984,10 +901,10 @@ impl VoxelEngineApp {
                 [cx + r.x * sx + u.x * sy, cy + r.y * sx + u.y * sy, cz + r.z * sx + u.z * sy]
             };
             let s = verts.len() as u32;
-            verts.push(Vertex { pos: pt(-half, half), tex_coord: [base_u, 0.0], light });
-            verts.push(Vertex { pos: pt(half, half), tex_coord: [base_u + 1.0, 0.0], light });
-            verts.push(Vertex { pos: pt(half, -half), tex_coord: [base_u + 1.0, 1.0], light });
-            verts.push(Vertex { pos: pt(-half, -half), tex_coord: [base_u, 1.0], light });
+            verts.push(Vertex { pos: pt(-half, half), tex_coord: [base_u, 0.0], light: legacy_light(light) });
+            verts.push(Vertex { pos: pt(half, half), tex_coord: [base_u + 1.0, 0.0], light: legacy_light(light) });
+            verts.push(Vertex { pos: pt(half, -half), tex_coord: [base_u + 1.0, 1.0], light: legacy_light(light) });
+            verts.push(Vertex { pos: pt(-half, -half), tex_coord: [base_u, 1.0], light: legacy_light(light) });
             // Çift taraflı (BACK cull'a takılmasın)
             indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
             indices.extend_from_slice(&[s, s + 3, s + 2, s + 2, s + 1, s]);
@@ -1251,19 +1168,6 @@ impl VoxelEngineApp {
         }
     }
 
-    pub fn set_sunlight(&mut self, world_x: i32, world_y: i32, world_z: i32, light: u8) {
-        let chunk_x = world_x.div_euclid(16);
-        let chunk_y = world_y.div_euclid(16);
-        let chunk_z = world_z.div_euclid(16);
-        let local_x = world_x.rem_euclid(16);
-        let local_y = world_y.rem_euclid(16);
-        let local_z = world_z.rem_euclid(16);
-
-        if let Some(chunk_data) = self.chunk_cache.get_mut(&(chunk_x, chunk_y, chunk_z)) {
-            let block_index = (local_z * 256) + (local_y * 16) + local_x;
-            chunk_data[block_index as usize] = (chunk_data[block_index as usize] & 0xFFFFF0FF) | ((light as u32 & 0xF) << 8);
-        }
-    }
 
     pub fn set_block_at(&mut self, world_x: i32, world_y: i32, world_z: i32, block_id: u32) {
         let chunk_x = world_x.div_euclid(16);
@@ -1301,87 +1205,7 @@ impl VoxelEngineApp {
         }
     }
 
-    pub fn propagate_torchlight(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_light: u8) {
-        let mut queue = std::collections::VecDeque::new();
-        self.set_torchlight(start_x, start_y, start_z, initial_light);
-        queue.push_back((start_x, start_y, start_z, initial_light));
-        
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
-        
-        while let Some((x, y, z, light)) = queue.pop_front() {
-            if light <= 1 { continue; }
-            for &(dx, dy, dz) in &dirs {
-                let nx = x + dx;
-                let ny = y + dy;
-                let nz = z + dz;
 
-                // YÜKLÜ OLMAYAN chunk'a yayılma: set_* kalıcı olmadığı için BFS
-                // orada sonlanmaz ve kuyruk katlanarak büyür (bellek patlaması).
-                if !self.chunk_cache.contains_key(&(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16))) {
-                    continue;
-                }
-
-                let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                let is_transparent = crate::blocks::light_transparent(block_id);
-
-                if is_transparent {
-                    let mut drop = 1;
-                    if block_id == 6 { drop = 2; } // Su
-
-                    if light > drop {
-                        let new_light = light - drop;
-                        let current_light = self.get_torchlight(nx, ny, nz);
-                        if new_light > current_light {
-                            self.set_torchlight(nx, ny, nz, new_light);
-                            queue.push_back((nx, ny, nz, new_light));
-                            
-                            self.invalidate_mesh_cache_for_block(
-                                nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
-                                nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
-                            );
-                            self.mesh_dirty = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn remove_torchlight(&mut self, start_x: i32, start_y: i32, start_z: i32) {
-        let mut queue = std::collections::VecDeque::new();
-        let mut refill_queue = std::collections::VecDeque::new();
-        
-        let val = self.get_torchlight(start_x, start_y, start_z);
-        queue.push_back((start_x, start_y, start_z, val));
-        self.set_torchlight(start_x, start_y, start_z, 0);
-        
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
-        
-        while let Some((x, y, z, light)) = queue.pop_front() {
-            for &(dx, dy, dz) in &dirs {
-                let nx = x + dx;
-                let ny = y + dy;
-                let nz = z + dz;
-                let neighbor_light = self.get_torchlight(nx, ny, nz);
-                
-                if neighbor_light != 0 && neighbor_light < light {
-                    self.set_torchlight(nx, ny, nz, 0);
-                    queue.push_back((nx, ny, nz, neighbor_light));
-                    self.invalidate_mesh_cache_for_block(
-                        nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
-                        nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
-                    );
-                    self.mesh_dirty = true;
-                } else if neighbor_light >= light {
-                    refill_queue.push_back((nx, ny, nz, neighbor_light));
-                }
-            }
-        }
-        
-        while let Some((x, y, z, light)) = refill_queue.pop_front() {
-            self.propagate_torchlight(x, y, z, light);
-        }
-    }
 
     pub fn propagate_heat(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_heat: u8) {
         let mut queue = std::collections::VecDeque::new();
@@ -1435,93 +1259,7 @@ impl VoxelEngineApp {
         }
     }
 
-    pub fn propagate_sunlight(&mut self, start_x: i32, start_y: i32, start_z: i32, initial_light: u8) {
-        let mut queue = std::collections::VecDeque::new();
-        self.set_sunlight(start_x, start_y, start_z, initial_light);
-        queue.push_back((start_x, start_y, start_z, initial_light));
-        
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
-        
-        while let Some((x, y, z, light)) = queue.pop_front() {
-            for &(dx, dy, dz) in &dirs {
-                let nx = x + dx;
-                let ny = y + dy;
-                let nz = z + dz;
 
-                // Yüklü olmayan chunk'a yayılma (BFS orada sonlanamaz — bellek patlar)
-                if !self.chunk_cache.contains_key(&(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16))) {
-                    continue;
-                }
-
-                let block_id = self.get_block_from_cache(nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16), nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16));
-                let is_transparent = crate::blocks::light_transparent(block_id);
-
-                if is_transparent {
-                    let mut drop = 1;
-                    if block_id == 6 { drop = 2; } // Su
-                    // Sunlight going straight down stays at 15
-                    if dz == -1 && light == 15 && block_id == 0 {
-                        drop = 0;
-                    }
-                    
-                    if light > drop {
-                        let new_light = light - drop;
-                        let current_light = self.get_sunlight(nx, ny, nz);
-                        if new_light > current_light {
-                            self.set_sunlight(nx, ny, nz, new_light);
-                            queue.push_back((nx, ny, nz, new_light));
-                            
-                            self.invalidate_mesh_cache_for_block(
-                                nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
-                                nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
-                            );
-                            self.mesh_dirty = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn remove_sunlight(&mut self, start_x: i32, start_y: i32, start_z: i32) {
-        let mut queue = std::collections::VecDeque::new();
-        let mut refill_queue = std::collections::VecDeque::new();
-        
-        let val = self.get_sunlight(start_x, start_y, start_z);
-        queue.push_back((start_x, start_y, start_z, val));
-        self.set_sunlight(start_x, start_y, start_z, 0);
-        
-        let dirs = [(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)];
-        
-        while let Some((x, y, z, light)) = queue.pop_front() {
-            for &(dx, dy, dz) in &dirs {
-                let nx = x + dx;
-                let ny = y + dy;
-                let nz = z + dz;
-                let neighbor_light = self.get_sunlight(nx, ny, nz);
-                
-                let mut drop = 1;
-                if dz == -1 && light == 15 { drop = 0; } // Downward sunlight logic for removal? Actually, removal is standard BFS.
-                
-                if neighbor_light != 0 && (neighbor_light < light || (drop == 0 && neighbor_light == 15)) {
-                    self.set_sunlight(nx, ny, nz, 0);
-                    queue.push_back((nx, ny, nz, neighbor_light));
-                    
-                    self.invalidate_mesh_cache_for_block(
-                        nx.div_euclid(16), ny.div_euclid(16), nz.div_euclid(16),
-                        nx.rem_euclid(16), ny.rem_euclid(16), nz.rem_euclid(16)
-                    );
-                    self.mesh_dirty = true;
-                } else if neighbor_light >= light {
-                    refill_queue.push_back((nx, ny, nz, neighbor_light));
-                }
-            }
-        }
-        
-        while let Some((x, y, z, light)) = refill_queue.pop_front() {
-            self.propagate_sunlight(x, y, z, light);
-        }
-    }
 
     pub(crate) fn get_block_global(&self, x: i32, y: i32, z: i32) -> u32 {
         let chunk_x = (x as f32 / 16.0).floor() as i32;

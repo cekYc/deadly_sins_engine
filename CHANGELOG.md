@@ -46,6 +46,14 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Ayarlar ve yükleme ekranı:** Ayarlar panel içinde; sayısal ayarlarda kaydırıcı, açık/kapalı değerler renkli. Yükleme ekranında dünya adı, ilerleme çubuğu ve dönen oyun ipuçları.
 * **Fare hassasiyeti ayarı** (%20–%300).
 
+### Yeni Işık Motoru
+* **Yumuşak ışık ve köşe gölgesi (ambient occlusion):** Her yüzün dört köşesi çevresindeki hücrelerin ışığını harmanlıyor; blokların birleştiği köşeler, duvar ve basamak dipleri doğal biçimde gölgeleniyor. Üst/yan/alt yön gölgesi korunuyor; ışığı farklı olan yüzler artık tek parça birleştirilmiyor (ışık geçişlerinde keskin basamak yok).
+* **Renkli blok ışığı:** Işık taşı ve yanan elektrik lambası sıcak beyaz, lav turuncu, kamp ateşi turuncu-sarı ışık saçıyor. Kırmızı, yeşil ve mavi kanallar ayrı yayıldığı için yan yana duran kaynakların renkleri karışıyor. Lav artık gerçek bir ışık kaynağı (eskiden yalnızca kendi hücresi ve hemen üstü parlıyordu).
+* **Gökyüzü ışığı baştan:** Güneş ışığı gökyüzüne açık sütunlarda kayıpsız iniyor, gölgelere, saçak altlarına ve mağara ağızlarına yandan sızıyor. Yapraklar, su ve buz ışığı her blokta biraz kısıyor: ağaç altları hafif gölgeli, derin suyun tabanı daha karanlık. Eskiden güneş ışığı yalnızca dünya yüklenirken ve yüzeyden dikey taramayla hesaplanıyor, sonradan yüklenen chunk'larda kaba bir tahminle kalıyordu.
+* **Her değişiklikte doğru ışık:** Blok kırma/koyma, lamba yakıp söndürme, co-op'ta diğer oyuncunun düzenlemesi, sıvı akışı ve chunk yüklenmesi ışığı aynı yoldan güncelliyor. Işık, chunk örülürken komşu 26 chunk'la birlikte arka plan işçisinde hesaplanıyor; bir chunk'ın ışık özellikleri değişince etkilenebilecek komşuları, bir sütunun gökyüzüne açıklığı değişince o sütunun altındaki chunk'lar yeniden aydınlatılıyor. Işık artık chunk sınırında kesilmiyor (eskiden yayılma o an yüklü olmayan komşu chunk'a hiç geçmiyor, o chunk sonradan yüklenince de karanlık kalıyordu).
+* **Daha hafif yükleme:** Dünya açılırken bütün yüklü dünyayı tarayan güneş ışığı başlatması kaldırıldı; ışık hesabı chunk başına ~1,3 ms ve oyunun ana iş parçacığını bekletmiyor.
+* Yere düşen eşyalar, yaratıklar, makine parçaları ve düşen bloklar da aynı ışığı kullanıyor; örnek noktası katı bir bloğa denk gelirse yanındaki açık hücrenin ışığı alınıyor (kapkara model yok). Gündüz genel parlaklık eski görünümle aynı tutuldu.
+
 ### Düzeltilen Hatalar
 * Envanter doluyken yerdeki eşyaya yaklaşınca eşya siliniyordu; artık yerde kalıyor ve "Envanter dolu" uyarısı çıkıyor.
 * Envanter doluyken kapatınca üretim matındaki ve imleçteki eşyalar kayboluyordu; artık oyuncunun önüne düşüyor. Sandık, fırın ya da makine kırılınca açık panel kapanırken de aynı şekilde korunuyor.

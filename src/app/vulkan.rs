@@ -541,7 +541,7 @@ impl VoxelEngineApp {
             vk::VertexInputAttributeDescription::default()
                 .binding(0)
                 .location(2)
-                .format(vk::Format::R32_SFLOAT)
+                .format(vk::Format::R8G8B8A8_UNORM)
                 .offset(20),
         ];
         let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()

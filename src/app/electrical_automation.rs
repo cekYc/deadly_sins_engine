@@ -87,7 +87,6 @@ impl VoxelEngineApp {
         if lit {
             self.powered_lamps.insert(pos);
             self.light_sources.insert((pos.x, pos.y, pos.z));
-            self.propagate_torchlight(pos.x, pos.y, pos.z, 15);
         } else {
             self.powered_lamps.remove(&pos);
             self.light_sources.remove(&(pos.x, pos.y, pos.z));
@@ -107,7 +106,6 @@ impl VoxelEngineApp {
         for pos in positions {
             self.powered_lamps.remove(&pos);
             self.light_sources.remove(&(pos.x, pos.y, pos.z));
-            self.remove_torchlight(pos.x, pos.y, pos.z);
         }
     }
 
@@ -145,13 +143,13 @@ impl VoxelEngineApp {
         if lit {
             if self.powered_lamps.insert(pos) || !was_lit {
                 self.light_sources.insert((pos.x, pos.y, pos.z));
-                self.propagate_torchlight(pos.x, pos.y, pos.z, 15);
                 self.play_automation_event_near(pos, crate::audio::AutomationSoundEvent::LampOn);
             }
         } else if self.powered_lamps.remove(&pos) || was_lit {
             self.light_sources.remove(&(pos.x, pos.y, pos.z));
-            self.remove_torchlight(pos.x, pos.y, pos.z);
         }
+        // Işık: lambanın yanma biti (yön bit 0) ışık motorunda ışımayı belirler;
+        // chunk yeniden örülürken ışık yeniden hesaplanır.
         if is_lamp {
             let chunk = pos.chunk();
             self.invalidate_mesh_cache_for_block(
@@ -208,14 +206,18 @@ mod tests {
 
         app.update_mechanical_generators();
         assert_eq!(app.get_orient(lamp.x, lamp.y, lamp.z) & 1, 1);
+        app.relight_chunk_now((0, 0, 0));
         assert_eq!(app.get_torchlight(lamp.x, lamp.y, lamp.z), 15);
+        assert_eq!(app.get_torchlight(lamp.x + 1, lamp.y, lamp.z), 14);
 
         app.mechanical_graph
             .set_source_output(source, 0.0, 0.0, 0)
             .unwrap();
         app.update_mechanical_generators();
         assert_eq!(app.get_orient(lamp.x, lamp.y, lamp.z) & 1, 0);
+        app.relight_chunk_now((0, 0, 0));
         assert_eq!(app.get_torchlight(lamp.x, lamp.y, lamp.z), 0);
+        assert_eq!(app.get_torchlight(lamp.x + 1, lamp.y, lamp.z), 0);
     }
 
     #[test]
@@ -225,7 +227,9 @@ mod tests {
         let lamp = BlockPos::new(15, 1, 1);
         app.set_block_at(lamp.x, lamp.y, lamp.z, ELECTRIC_LAMP_ID);
         app.apply_remote_lamp_state(lamp, true);
+        app.relight_chunk_now((0, 0, 0));
         assert_eq!(app.get_torchlight(15, 1, 1), 15);
+        assert_eq!(app.get_torchlight(14, 1, 1), 14);
         assert_eq!(app.get_torchlight(16, 1, 1), 0);
     }
 

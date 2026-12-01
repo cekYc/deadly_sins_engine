@@ -315,6 +315,21 @@ pub fn make_height_fn(seed: u32) -> impl Fn(i32, i32) -> i32 {
     move |gx, gy| terrain_height(&perlin, &relief, gx, gy)
 }
 
+/// Üreticinin bir chunk sütunundaki her sütun için en üst katı bloğunun z'si.
+/// Işık motoru, yüklü olmayan yüksekliklerin gökyüzünü kapatıp kapatmadığını
+/// buradan tahmin eder.
+pub fn column_tops(chunk_x: i32, chunk_y: i32, seed: u32) -> [i16; 256] {
+    let height = make_height_fn(seed);
+    let mut tops = [0i16; 256];
+    for ly in 0..16 {
+        for lx in 0..16 {
+            let h = height(chunk_x * 16 + lx, chunk_y * 16 + ly);
+            tops[(ly * 16 + lx) as usize] = h.clamp(-128, 383) as i16;
+        }
+    }
+    tops
+}
+
 pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u32; 4096] {
     let perlin = Perlin::new(seed);
     let temp_noise = Perlin::new(seed + 1);
@@ -716,27 +731,17 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
         }
     }
 
-    // GÜNEŞ IŞIĞINI (SUNLIGHT) HESAPLA
+    // İlk ışık tahmini: yüzeyin üstü gündüz ışığı. Asıl ışık chunk örülürken
+    // ışık motorunca hesaplanıp buraya yazılır (app/lighting.rs).
     for lx in 0..16 {
         for ly in 0..16 {
             let ez = heightmap[ly as usize][lx as usize];
-
             for lz in 0..16 {
                 let global_z = chunk_z * 16 + lz;
-                let block_index = (lz * 256) + (ly * 16) + lx;
-                let b = data[block_index as usize] & 0xFF;
-                let is_transparent = crate::blocks::light_transparent(b);
-                
-                // Yüzeyin üstündeki şeffaf bloklar her zaman tam güneş ışığı (15) alır
-                if is_transparent && global_z >= ez {
-                    data[block_index as usize] = (data[block_index as usize] & 0xFFFF_F0FF) | (15 << 8);
-                }
-                // LAV IŞIMASI (v0.2.4): lav hücresi + hemen üstü meşale ışığı taşır
-                // (BFS yok — komşu yüzler bu hücrelerden örneklenip turuncu parlar)
-                if b == 138 {
-                    data[block_index as usize] = (data[block_index as usize] & 0xFFFF_0FFF) | (14 << 12);
-                } else if lz > 0 && (data[(block_index - 256) as usize] & 0xFF) == 138 {
-                    data[block_index as usize] = (data[block_index as usize] & 0xFFFF_0FFF) | (12 << 12);
+                let block_index = ((lz * 256) + (ly * 16) + lx) as usize;
+                let b = data[block_index] & 0xFF;
+                if crate::blocks::light_transparent(b) && global_z >= ez {
+                    data[block_index] = (data[block_index] & 0xFFFF_F0FF) | (15 << 8);
                 }
             }
         }

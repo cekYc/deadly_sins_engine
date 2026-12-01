@@ -420,18 +420,10 @@ impl VoxelEngineApp {
             self.set_orient(x, y, z, orient);
         }
         let block = id;
-        let dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+        // Işık: değişen chunk yeniden örülürken yeni ışık motoru hesaplar
         if block == 0 {
-            // Kırıldı: ışığı temizle, komşulardan yay; desteği yeniden değerlendir (düşen bloklar)
+            // Kırıldı: desteği yeniden değerlendir (düşen bloklar)
             self.light_sources.remove(&(x, y, z));
-            self.remove_torchlight(x, y, z);
-            self.remove_sunlight(x, y, z);
-            for &(dx, dy, dz) in &dirs {
-                let t = self.get_torchlight(x + dx, y + dy, z + dz);
-                if t > 0 { self.propagate_torchlight(x + dx, y + dy, z + dz, t); }
-                let s = self.get_sunlight(x + dx, y + dy, z + dz);
-                if s > 0 { self.propagate_sunlight(x + dx, y + dy, z + dz, s); }
-            }
             self.remove_support(x, y, z);
         } else if block == crate::blocks::ELECTRIC_LAMP_ID {
             self.apply_remote_lamp_state(
@@ -442,15 +434,9 @@ impl VoxelEngineApp {
         } else if block == 9 {
             // Işık taşı kondu
             self.light_sources.insert((x, y, z));
-            self.propagate_torchlight(x, y, z, 15);
             self.evaluate_and_propagate_support(x, y, z);
         } else {
-            // Katı/diğer blok kondu: opaksa altındaki ışığı kes; desteği değerlendir
-            let transparent = crate::blocks::light_transparent(block);
-            if !transparent {
-                self.remove_torchlight(x, y, z);
-                self.remove_sunlight(x, y, z);
-            }
+            self.light_sources.remove(&(x, y, z));
             self.evaluate_and_propagate_support(x, y, z);
         }
     }

@@ -887,17 +887,12 @@ impl VoxelEngineApp {
                                                             placement_z,
                                                         );
 
+                                                        // Işık: chunk yeniden örülürken yeni ışık motoru hesaplar
                                                         if final_place_block == 9 {
                                                             self.light_sources.insert((placement_x, placement_y, placement_z));
-                                                            self.propagate_torchlight(placement_x, placement_y, placement_z, 15);
                                                             self.propagate_heat(placement_x, placement_y, placement_z, 160); // Torch emits heat
                                                         } else {
-                                                            let is_transparent = crate::blocks::light_transparent(final_place_block);
                                                             self.light_sources.remove(&(placement_x, placement_y, placement_z));
-                                                            if !is_transparent {
-                                                                self.remove_torchlight(placement_x, placement_y, placement_z);
-                                                                self.remove_sunlight(placement_x, placement_y, placement_z);
-                                                            }
                                                         }
 
                                                         // KOYMA İÇİNDEKİ CACHE TEMİZLİĞİ:

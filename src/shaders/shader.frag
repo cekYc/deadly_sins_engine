@@ -1,7 +1,7 @@
 #version 450
 
 layout(location = 0) in vec2 fragTexCoord;
-layout(location = 1) in vec2 fragLight;
+layout(location = 1) in vec4 fragLight; // [gökyüzü, blok R, G, B]
 layout(location = 2) in vec3 fragWorldPos;
 
 layout(location = 0) out vec4 outColor;
@@ -22,8 +22,8 @@ layout(binding = 0) uniform UniformBufferObject {
 } ubo;
 
 void main() {
-    // Fiziksel Güneş Objesi (light < 0.0)
-    if (fragLight.x < 0.0) {
+    // Fiziksel güneş objesi (doku koordinatında işaret)
+    if (fragTexCoord.x < -500.0) {
         outColor = vec4(1.0, 0.95, 0.6, 1.0);
         return;
     }
@@ -48,17 +48,13 @@ void main() {
     vec4 color = textureGrad(blockTextures, vec3(suv, tex_id), duv_dx, duv_dy);
     if (color.a < 0.1) discard;
 
-    float sl = fragLight.x / 15.0;
-    float tl = fragLight.y / 15.0;
-
-    vec3 lit_color_sun = color.rgb * sl * ubo.sun_intensity.x;
-    vec3 lit_color_torch = color.rgb * tl * vec3(1.0, 0.9, 0.8); // Meşale ışığı hafif sıcak
-
-    vec3 lit_color = max(lit_color_sun, lit_color_torch);
-
-    // Gündüz/Gece ortam ışığı
-    vec3 ambient = color.rgb * ubo.sun_intensity.x * 0.1;
-    lit_color = min(lit_color + ambient, vec3(1.0));
+    // Işık: gökyüzü kanalı gündüz/gece ile çarpılır, renkli blok ışığı (lav,
+    // lamba, ışık taşı) bundan bağımsızdır; ikisinin parlak olanı kazanır.
+    // Ortam ışığı gündüz %10 (eski görünümün parlaklığı) + gece için küçük bir
+    // taban: mağaralar kapkara olmaz, açık arazi eskisi kadar aydınlık kalır.
+    float sun = ubo.sun_intensity.x;
+    vec3 light = max(vec3(fragLight.x * sun), fragLight.yzw) + vec3(0.1 * sun + 0.025);
+    vec3 lit_color = min(color.rgb * light, vec3(1.0));
 
     // Kendi ışığını saçan bloklar: Işık Taşı (10), yanan lamba (180) ve Lav (162)
     if (abs(tex_id - 10.0) < 0.5 || abs(tex_id - 180.0) < 0.5) {

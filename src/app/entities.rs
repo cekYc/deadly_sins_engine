@@ -5,7 +5,7 @@ use super::VoxelEngineApp;
 use super::notify::NoticeKind;
 use crate::entities::{Entity, EntityType, EntityHit};
 use crate::game_state::GameMode;
-use crate::vulkan::types::Vertex;
+use crate::vulkan::types::{legacy_light, Vertex};
 use cgmath::Vector3;
 
 impl VoxelEngineApp {
@@ -701,8 +701,8 @@ impl VoxelEngineApp {
                     let fx = e.x.floor() as i32;
                     let fy = e.y.floor() as i32;
                     let fz = (e.z + 0.6).floor() as i32;
-                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
-                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let (sun, torch) = self.dynamic_light(fx, fy, fz);
+                    let sun = sun.max(5.0);
                     let light = sun + torch * 16.0;
                     Self::push_model(
                         &crate::models::ECHO_MODEL,
@@ -737,8 +737,8 @@ impl VoxelEngineApp {
                     let fx = e.x.floor() as i32;
                     let fy = e.y.floor() as i32;
                     let fz = (e.z + 0.5).floor() as i32;
-                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
-                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let (sun, torch) = self.dynamic_light(fx, fy, fz);
+                    let sun = sun.max(5.0);
                     let light = sun + torch * 16.0;
                     Self::push_model(
                         model,
@@ -765,8 +765,8 @@ impl VoxelEngineApp {
                     let fx = e.x.floor() as i32;
                     let fy = e.y.floor() as i32;
                     let fz = (e.z + 0.2).floor() as i32;
-                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(4.0);
-                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let (sun, torch) = self.dynamic_light(fx, fy, fz);
+                    let sun = sun.max(4.0);
                     let light = sun + torch * 16.0;
                     Self::push_model(
                         &crate::models::SNARE_MODEL,
@@ -781,8 +781,8 @@ impl VoxelEngineApp {
                     let fx = e.x.floor() as i32;
                     let fy = e.y.floor() as i32;
                     let fz = (e.z + 0.6).floor() as i32;
-                    let sun = (self.get_sunlight(fx, fy, fz) as f32).max(8.0);
-                    let torch = self.get_torchlight(fx, fy, fz) as f32;
+                    let (sun, torch) = self.dynamic_light(fx, fy, fz);
+                    let sun = sun.max(8.0);
                     let light = sun + torch * 16.0;
                     Self::push_model(
                         &crate::models::TAINT_MODEL,
@@ -801,8 +801,8 @@ impl VoxelEngineApp {
             let fx = foot[0].floor() as i32;
             let fy = foot[1].floor() as i32;
             let fz = (foot[2] + 1.0) as i32;
-            let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
-            let torch = self.get_torchlight(fx, fy, fz) as f32;
+            let (sun, torch) = self.dynamic_light(fx, fy, fz);
+            let sun = sun.max(5.0);
             let light = sun + torch * 16.0;
             Self::push_model(
                 &crate::models::PLAYER_MODEL,
@@ -875,8 +875,8 @@ impl VoxelEngineApp {
         let fx = foot[0].floor() as i32;
         let fy = foot[1].floor() as i32;
         let fz = (foot[2] + 1.0) as i32;
-        let sun = (self.get_sunlight(fx, fy, fz) as f32).max(5.0);
-        let torch = self.get_torchlight(fx, fy, fz) as f32;
+        let (sun, torch) = self.dynamic_light(fx, fy, fz);
+        let sun = sun.max(5.0);
         let light = sun + torch * 16.0;
         Self::push_model(
             &crate::models::PLAYER_MODEL,
@@ -979,14 +979,15 @@ impl VoxelEngineApp {
                 let ry = lx * s_yaw + ly * c_yaw;
                 corners[i] = [pos[0] + rx * scale, pos[1] + ry * scale, pos[2] + lz * scale];
             }
+            let vlight = legacy_light(light);
             for f in 0..6 {
                 let uv = part.faces[f]; // [u0,v0,u1,v1]
                 let c = FACE_CORNERS[f];
                 let s = verts.len() as u32;
-                verts.push(Vertex { pos: corners[c[0]], tex_coord: [uv[0], uv[3]], light });
-                verts.push(Vertex { pos: corners[c[1]], tex_coord: [uv[2], uv[3]], light });
-                verts.push(Vertex { pos: corners[c[2]], tex_coord: [uv[2], uv[1]], light });
-                verts.push(Vertex { pos: corners[c[3]], tex_coord: [uv[0], uv[1]], light });
+                verts.push(Vertex { pos: corners[c[0]], tex_coord: [uv[0], uv[3]], light: vlight });
+                verts.push(Vertex { pos: corners[c[1]], tex_coord: [uv[2], uv[3]], light: vlight });
+                verts.push(Vertex { pos: corners[c[2]], tex_coord: [uv[2], uv[1]], light: vlight });
+                verts.push(Vertex { pos: corners[c[3]], tex_coord: [uv[0], uv[1]], light: vlight });
                 indices.extend_from_slice(&[s, s + 1, s + 2, s + 2, s + 3, s]);
                 indices.extend_from_slice(&[s, s + 3, s + 2, s + 2, s + 1, s]); // çift taraflı
             }

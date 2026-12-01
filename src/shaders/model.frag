@@ -4,7 +4,7 @@
 // blok atlasının tex*100 şeması YOK. Aydınlatma + sis dünya shader'ıyla aynı.
 
 layout(location = 0) in vec2 fragTexCoord;
-layout(location = 1) in vec2 fragLight;
+layout(location = 1) in vec4 fragLight; // [gökyüzü, blok R, G, B]
 layout(location = 2) in vec3 fragWorldPos;
 
 layout(location = 0) out vec4 outColor;
@@ -26,20 +26,10 @@ void main() {
     vec4 color = texture(skinSampler, fragTexCoord);
     if (color.a < 0.1) discard;
 
-    if (fragLight.x < 0.0) {
-        outColor = color;
-        return;
-    }
-
-    float sl = fragLight.x / 15.0;
-    float tl = fragLight.y / 15.0;
-
-    vec3 lit_sun = color.rgb * sl * ubo.sun_intensity.x;
-    vec3 lit_torch = color.rgb * tl * vec3(1.0, 0.9, 0.8);
-    vec3 lit = max(lit_sun, lit_torch);
-
-    vec3 ambient = color.rgb * ubo.sun_intensity.x * 0.1;
-    lit = min(lit + ambient, vec3(1.0));
+    // Dünya shader'ıyla aynı ışık modeli (+ modeller için biraz daha taban ışığı)
+    float sun = ubo.sun_intensity.x;
+    vec3 light = max(vec3(fragLight.x * sun), fragLight.yzw) + vec3(0.1 * sun + 0.04);
+    vec3 lit = min(color.rgb * light, vec3(1.0));
 
     // Mesafe sisi (dünya shader'ıyla aynı)
     vec3 cam = -transpose(mat3(ubo.view)) * ubo.view[3].xyz;

@@ -708,7 +708,12 @@ impl VoxelEngineApp {
         let p2 = sun_center + (cam_right - cam_up_actual) * sun_size;
         let p3 = sun_center + (-cam_right - cam_up_actual) * sun_size;
         let p4 = sun_center + (-cam_right + cam_up_actual) * sun_size;
-        let sv = |p: Point3<f32>, u: f32, v: f32| Vertex { pos: [p.x, p.y, p.z], tex_coord: [u, v], light: -1.0 };
+        // Güneş: ışıktan bağımsız, doku koordinatındaki işaretle güneş rengi çizilir
+        let sv = |p: Point3<f32>, u: f32, v: f32| Vertex {
+            pos: [p.x, p.y, p.z],
+            tex_coord: [crate::vulkan::types::SUN_TEX_MARKER + u, v],
+            light: crate::world::light::FULLBRIGHT,
+        };
         let sun_vertices = [
             sv(p1, 0.0, 0.0),
             sv(p3, 1.0, 1.0),

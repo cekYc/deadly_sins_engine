@@ -190,11 +190,7 @@ impl VoxelEngineApp {
         } else {
             println!("🌱 Kayıtlı dünya yok, sıfırdan oluşturulacak.");
         }
-        // Işık Taşı Hilesi (Slot 1'e 64 adet Işık Taşı ver) (Removed because load_player_data handles inventory now)
-        
-        // Başlangıç Güneş Işığı (Sadece Yüzey)
-        self.initialize_sunlight();
-        
+        // Işık: her chunk örülürken yeni ışık motoru hesaplar (app/lighting.rs)
         self.load_player_data();
     }
 

@@ -188,6 +188,8 @@ impl VoxelEngineApp {
     /// Dünya değişti/sıfırlandı: eski işlerin sonuçları geçersiz.
     pub(crate) fn reset_streaming_for_new_world(&mut self) {
         self.mesh_epoch = self.mesh_epoch.wrapping_add(1).max(1);
+        self.chunk_light.clear();
+        self.generated_tops.clear();
         self.generating_meshes.clear();
         self.pending_meshes.clear();
         self.dirty_meshes.clear();
@@ -223,6 +225,7 @@ impl VoxelEngineApp {
         self.chunk_job_tokens.retain(|coords, _| generating.contains(coords));
         self.dirty_meshes.retain(|c| keep_mesh(c));
         self.urgent_upload_chunks.retain(|c| keep_mesh(c));
+        self.prune_light_caches(center, r + 5);
     }
 
     /// Arka plandan gelen üretilmiş chunk'ları alır.
@@ -249,19 +252,8 @@ impl VoxelEngineApp {
                 }
             }
 
-            // Zaten örülmüş komşular sınır yüzlerini yeniden hesaplasın
-            for n in [
-                (cx - 1, cy, cz),
-                (cx + 1, cy, cz),
-                (cx, cy - 1, cz),
-                (cx, cy + 1, cz),
-                (cx, cy, cz - 1),
-                (cx, cy, cz + 1),
-            ] {
-                if self.mesh_cache.contains_key(&n) {
-                    self.dirty_meshes.insert(n);
-                }
-            }
+            // Zaten örülmüş komşular sınır yüzlerini ve ışığını yeniden hesaplasın
+            self.on_chunk_arrived(coords);
         }
         self.chunk_receiver = Some(receiver);
     }
@@ -276,6 +268,11 @@ impl VoxelEngineApp {
             self.generating_meshes.remove(&coords);
             if !self.chunk_cache.contains_key(&coords) {
                 continue; // bu arada bellekten çıkarıldı
+            }
+            let mut mesh = mesh;
+            if let Some(light) = mesh.light.take() {
+                // Dinamik nesneler ışığı blok verisinden okur
+                self.apply_light_writeback(coords, &light);
             }
             self.pending_meshes.insert(coords, mesh);
         }
@@ -310,12 +307,7 @@ impl VoxelEngineApp {
             }
             if self.restore_unloaded_chunk(coords) {
                 self.mesh_dirty = true;
-                let (x, y, z) = coords;
-                for n in [(x - 1, y, z), (x + 1, y, z), (x, y - 1, z), (x, y + 1, z), (x, y, z - 1), (x, y, z + 1)] {
-                    if self.mesh_cache.contains_key(&n) {
-                        self.dirty_meshes.insert(n);
-                    }
-                }
+                self.on_chunk_arrived(coords);
                 self.streaming.gen_frontier = idx;
                 continue;
             }
@@ -337,54 +329,58 @@ impl VoxelEngineApp {
         }
     }
 
-    /// Bir chunk'ı örmek için arka plana gönderir. Komşu verisi eksikse (ve dünya
-    /// içindeyse) bekler: aksi halde kenarda fazladan yüz üretilip komşu gelince
-    /// tekrar örmek gerekirdi.
+    /// Örme için gereken komşu veriler hazır mı? Işık ve sınır yüzleri için
+    /// 26 komşunun tamamı beklenir; dünya dışındakiler ve üretim alanının
+    /// dışında kaldığı için hiç gelmeyecek olanlar beklenmez.
+    fn mesh_neighbors_ready(&self, coords: (i32, i32, i32)) -> bool {
+        let Some(center) = self.streaming.center else { return true };
+        let r = self.settings.render_distance;
+        let v = self.settings.vertical_distance;
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let n = (coords.0 + dx, coords.1 + dy, coords.2 + dz);
+                    if n == coords || !in_world(n) || self.chunk_cache.contains_key(&n) {
+                        continue;
+                    }
+                    let generated_here = horizontal_in_radius(n.0 - center.0, n.1 - center.1, r + 1)
+                        && (n.2 - center.2).abs() <= v + 1;
+                    if generated_here {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Bir chunk'ı örmek için arka plana gönderir. Komşu verisi eksikse (ve
+    /// gelecekse) bekler: aksi halde kenarda fazladan yüz ve yanlış ışık üretilip
+    /// komşu gelince tekrar örmek gerekirdi.
     fn try_dispatch_mesh(&mut self, coords: (i32, i32, i32), require_neighbors: bool) -> bool {
         let Some(center_data) = self.chunk_cache.get(&coords) else { return false };
-        let (x, y, z) = coords;
-        let neighbor_coords = [
-            (x - 1, y, z),
-            (x + 1, y, z),
-            (x, y - 1, z),
-            (x, y + 1, z),
-            (x, y, z - 1),
-            (x, y, z + 1),
-        ];
-        if !has_any_block(center_data) {
-            // Bloksuz chunk: boş mesh, işçiye gerek yok
+        let empty = !has_any_block(center_data);
+        if require_neighbors && !self.mesh_neighbors_ready(coords) {
+            return false;
+        }
+        // Işığı etkileyen bir değişiklik varsa etkilenen diğer chunk'lar da örülür
+        self.refresh_chunk_light(coords);
+        let sky = self.sky_mask_for(coords);
+        if empty && self.trivially_sky_lit(coords, &sky) {
+            // Bloksuz, gökyüzüne açık chunk: boş mesh + gündüz ışığı, işçiye gerek yok
+            self.fill_daylight(coords);
             self.dirty_meshes.remove(&coords);
             self.pending_meshes.insert(coords, ChunkMesh::default());
             return true;
         }
-        if require_neighbors
-            && neighbor_coords
-                .iter()
-                .any(|n| in_world(*n) && !self.chunk_cache.contains_key(n))
-        {
-            return false;
-        }
         let Some(sender) = self.mesh_sender.clone() else { return false };
-        let center = *center_data;
-        let get = |c: &(i32, i32, i32)| self.chunk_cache.get(c).copied();
-        let [nx, px, ny, py, nz, pz] = neighbor_coords.map(|c| get(&c));
-
-        let local_of = |pos: Option<(i32, i32, i32)>| {
-            pos.and_then(|(ax, ay, az)| {
-                (ax.div_euclid(16) == x && ay.div_euclid(16) == y && az.div_euclid(16) == z)
-                    .then(|| (ax.rem_euclid(16), ay.rem_euclid(16), az.rem_euclid(16)))
-            })
-        };
-        let open_chest_local = local_of(self.chest_anim_pos);
-        let door_anim_local = local_of(self.door_anim_pos);
-
+        // Bloksuz ama karanlık/ışık kaynağına yakın chunk: yalnızca ışığı hesaplanır
+        let input = self.build_mesh_input(coords, sky, empty);
         self.dirty_meshes.remove(&coords);
         self.generating_meshes.insert(coords);
         let epoch = self.mesh_epoch;
         rayon::spawn(move || {
-            let mesh = worker_build_chunk_mesh(
-                x, y, z, center, nx, px, ny, py, nz, pz, open_chest_local, door_anim_local,
-            );
+            let mesh = worker_build_chunk_mesh(&input);
             let _ = sender.send((coords, epoch, mesh));
         });
         true
@@ -574,11 +570,153 @@ mod tests {
     }
 
     #[test]
-    fn empty_chunk_gets_empty_mesh_without_worker() {
+    fn empty_sky_chunk_gets_empty_mesh_and_daylight_without_worker() {
         let mut app = VoxelEngineApp::default();
-        app.chunk_cache.insert((0, 0, 0), [0u32; 4096]);
-        assert!(app.try_dispatch_mesh((0, 0, 0), true));
+        app.world_seed = 12345;
+        app.chunk_cache.insert((0, 0, 20), [0u32; 4096]);
+        assert!(app.try_dispatch_mesh((0, 0, 20), true));
         assert!(app.generating_meshes.is_empty());
         assert_eq!(app.pending_meshes.len(), 1);
+        assert_eq!(app.get_sunlight(5, 5, 20 * 16 + 3), 15);
+    }
+
+    #[test]
+    fn empty_underground_chunk_still_gets_its_light_computed() {
+        let mut app = VoxelEngineApp::default();
+        app.world_seed = 12345;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.mesh_sender = Some(tx);
+        app.mesh_receiver = Some(rx);
+        let mut cave = [0u32; 4096];
+        cave[(8 << 8) | (8 << 4) | 8] = 9; // ışık taşı (bloklu chunk komşuda)
+        app.chunk_cache.insert((0, 0, -4), [0u32; 4096]);
+        app.chunk_cache.insert((1, 0, -4), cave);
+        assert!(app.try_dispatch_mesh((0, 0, -4), false));
+        assert!(app.generating_meshes.contains(&(0, 0, -4)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.generating_meshes.contains(&(0, 0, -4)) && Instant::now() < deadline {
+            app.receive_built_meshes();
+        }
+        // Işık taşı (24,8,-56) → komşu chunk'ın x=15 hücresine 15-9=6 seviye
+        assert_eq!(app.get_torchlight(15, 8, -4 * 16 + 8), 6);
+        assert_eq!(app.get_sunlight(15, 8, -4 * 16 + 8), 0);
+    }
+
+    /// Akışı (üretim + örme işçileri) gerçekten çalıştırır; dengeye gelince
+    /// her örülmüş chunk'ın blok verisindeki ışık, o anki veriyle sıfırdan
+    /// hesaplanan ışıkla aynı olmalı (eksik/geç tetiklenen yeniden aydınlatma yok).
+    fn settle_streaming(app: &mut VoxelEngineApp) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut quiet = 0;
+        while Instant::now() < deadline {
+            app.update_chunk_streaming();
+            // GPU yüklemesi yerine: bekleyen mesh'ler doğrudan hazır sayılır
+            while let Some((c, m)) = app.pending_meshes.pop_front() {
+                app.mesh_cache.insert(c, m);
+            }
+            let busy = !app.generating_chunks.is_empty()
+                || !app.generating_meshes.is_empty()
+                || !app.dirty_meshes.is_empty();
+            quiet = if busy { 0 } else { quiet + 1 };
+            if quiet > 50 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("akış dengeye gelmedi");
+    }
+
+    fn stale_light_chunks(app: &mut VoxelEngineApp) -> Vec<((i32, i32, i32), usize)> {
+        let mut stale = Vec::new();
+        let coords: Vec<_> = app.mesh_cache.iter().filter(|(_, m)| !m.vertices.is_empty()).map(|(c, _)| *c).collect();
+        for c in coords {
+            let sky = app.sky_mask_for(c);
+            let input = app.build_mesh_input(c, sky, true);
+            let fresh = crate::world::light::compute_light(&input.nb, &input.sky).packed_center();
+            let data = app.chunk_cache[&c];
+            let diff = data.iter().zip(fresh.iter()).filter(|(d, f)| ((**d >> 8) & 0xFF) as u8 != **f).count();
+            if diff > 0 {
+                stale.push((c, diff));
+            }
+        }
+        stale
+    }
+
+    fn streaming_app(seed: u32) -> VoxelEngineApp {
+        let mut app = VoxelEngineApp::default();
+        app.world_seed = seed;
+        app.settings.render_distance = 3;
+        app.settings.vertical_distance = 1;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.chunk_sender = Some(tx);
+        app.chunk_receiver = Some(rx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.mesh_sender = Some(tx);
+        app.mesh_receiver = Some(rx);
+        let h = crate::world::terrain::make_height_fn(seed)(8, 8);
+        app.camera_pos = Some(cgmath::Point3::new(8.5, 8.5, h as f32 + 2.0));
+        app
+    }
+
+    #[test]
+    fn streamed_world_light_matches_a_fresh_computation() {
+        let mut app = streaming_app(424242);
+        settle_streaming(&mut app);
+        assert!(app.mesh_cache.len() > 50);
+        let stale = stale_light_chunks(&mut app);
+        assert!(stale.is_empty(), "eski ışıkla kalan chunk'lar: {:?}", stale);
+
+        // Oyuncu yürüdü: yeni chunk'lar geldi, eskileri tutuldu
+        app.camera_pos = Some(cgmath::Point3::new(8.5 + 40.0, 8.5 + 24.0, app.camera_pos.unwrap().z));
+        settle_streaming(&mut app);
+        let stale = stale_light_chunks(&mut app);
+        assert!(stale.is_empty(), "yürüdükten sonra eski ışıkla kalan chunk'lar: {:?}", stale);
+    }
+
+    #[test]
+    fn edits_relight_every_affected_chunk() {
+        let mut app = streaming_app(424242);
+        settle_streaming(&mut app);
+        let cam = app.camera_pos.unwrap();
+        let (x, y) = (cam.x.floor() as i32, cam.y.floor() as i32);
+        let z = cam.z.floor() as i32;
+        // Başın üstüne geniş bir tavan + yanına ışık taşı + bir kuyu kaz
+        for dx in -6..=6 {
+            for dy in -6..=6 {
+                app.set_block_at(x + dx, y + dy, z + 3, 2);
+            }
+        }
+        app.set_block_at(x + 2, y, z, 9);
+        for dz in 1..12 {
+            app.set_block_at(x - 3, y - 3, z - dz, 0);
+        }
+        settle_streaming(&mut app);
+        let stale = stale_light_chunks(&mut app);
+        assert!(stale.is_empty(), "düzenlemeden sonra eski ışıkla kalan chunk'lar: {:?}", stale);
+        assert!(app.get_torchlight(x + 3, y, z) >= 13, "ışık taşının yanı aydınlık");
+        assert!(app.get_sunlight(x, y, z + 1) < 15, "tavanın altı gölgede");
+    }
+
+    #[test]
+    fn meshing_waits_for_all_neighbours_inside_the_generation_area() {
+        let mut app = VoxelEngineApp::default();
+        app.world_seed = 12345;
+        app.settings.render_distance = 4;
+        app.settings.vertical_distance = 2;
+        app.streaming.center = Some((0, 0, 4));
+        let mut stone = [0u32; 4096];
+        stone[0] = 2;
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if (dx, dy, dz) != (1, 1, 1) {
+                        app.chunk_cache.insert((dx, dy, 4 + dz), stone);
+                    }
+                }
+            }
+        }
+        assert!(!app.mesh_neighbors_ready((0, 0, 4)), "köşe komşusu (1,1,5) gelecek");
+        app.chunk_cache.insert((1, 1, 5), stone);
+        assert!(app.mesh_neighbors_ready((0, 0, 4)));
     }
 }

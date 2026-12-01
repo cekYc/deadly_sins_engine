@@ -3,7 +3,25 @@
 pub struct Vertex {
     pub pos: [f32; 3],
     pub tex_coord: [f32; 2],
-    pub light: f32,
+    /// Köşe ışığı (0-255): [gökyüzü, blok R, blok G, blok B]; yön gölgesi ve
+    /// köşe gölgesi (AO) pişirilmiş. Gökyüzü kanalı gündüz/gece shader'da çarpılır.
+    pub light: [u8; 4],
+}
+
+/// Güneş billboard'ı: doku koordinatı bu değerin altındaysa shader güneş rengi çizer.
+pub const SUN_TEX_MARKER: f32 = -1000.0;
+
+/// Eski tek sayılık ışık kodunu (gökyüzü·gölge + meşale·16; < 0 = tam parlak)
+/// yeni dört kanala çevirir — dinamik nesnelerin (yere düşen eşya, çöken blok,
+/// yaratık, makine parçası) mevcut hesapları için.
+#[inline]
+pub fn legacy_light(encoded: f32) -> [u8; 4] {
+    if !(encoded >= 0.0) {
+        return crate::world::light::FULLBRIGHT;
+    }
+    let torch = (encoded / 16.0).floor();
+    let sky = encoded - torch * 16.0;
+    crate::world::light::light_from_levels(sky.min(15.0), torch.min(15.0), 1.0)
 }
 
 #[repr(C)]

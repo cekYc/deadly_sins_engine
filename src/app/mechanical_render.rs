@@ -142,6 +142,11 @@ impl ShaftRenderInput {
         self
     }
 
+    /// (gökyüzü, blok) çifti olarak ışık (bkz. VoxelEngineApp::dynamic_light).
+    pub(crate) fn with_light_pair(self, (sunlight, torchlight): (f32, f32)) -> Self {
+        self.with_light(sunlight, torchlight)
+    }
+
     pub(crate) fn with_structure_mask(mut self, structure_mask: u8) -> Self {
         self.structure_mask = structure_mask & 0xF;
         self
@@ -310,10 +315,7 @@ impl VoxelEngineApp {
                         ShaftRenderInput::new(pos, block_id, node.axis)
                             .with_network_motion(rpm, direction, phase)
                             .with_structure_mask(structure_mask)
-                            .with_light(
-                                self.get_sunlight(pos.x, pos.y, pos.z) as f32,
-                                self.get_torchlight(pos.x, pos.y, pos.z) as f32,
-                            ),
+                            .with_light_pair(self.dynamic_light(pos.x, pos.y, pos.z)),
                     )
                 })
                 .collect();
@@ -325,10 +327,7 @@ impl VoxelEngineApp {
                 .then(|| {
                     ShaftRenderInput::new(pos, COPPER_CABLE_ID, Axis::Z)
                         .with_connection_mask(self.electrical_graph.connection_mask(pos))
-                        .with_light(
-                            self.get_sunlight(pos.x, pos.y, pos.z) as f32,
-                            self.get_torchlight(pos.x, pos.y, pos.z) as f32,
-                        )
+                        .with_light_pair(self.dynamic_light(pos.x, pos.y, pos.z))
                 })
         }));
 
@@ -343,10 +342,7 @@ impl VoxelEngineApp {
                 continue;
             }
             components.push(
-                ShaftRenderInput::new(blade, WINDMILL_BLADE_ID, Axis::Z).with_light(
-                    self.get_sunlight(blade.x, blade.y, blade.z) as f32,
-                    self.get_torchlight(blade.x, blade.y, blade.z) as f32,
-                ),
+                ShaftRenderInput::new(blade, WINDMILL_BLADE_ID, Axis::Z).with_light_pair(self.dynamic_light(blade.x, blade.y, blade.z)),
             );
         }
 
@@ -983,7 +979,7 @@ fn push_quad(
         vertices.push(Vertex {
             pos,
             tex_coord: [texture_base_u + local_uv[0], local_uv[1]],
-            light,
+            light: crate::vulkan::types::legacy_light(light),
         });
     }
     indices.extend_from_slice(&[start, start + 1, start + 2, start + 2, start + 3, start]);
@@ -1002,7 +998,7 @@ fn push_triangle(
         vertices.push(Vertex {
             pos,
             tex_coord: [texture_base_u + local_uv[0], local_uv[1]],
-            light,
+            light: crate::vulkan::types::legacy_light(light),
         });
     }
     indices.extend_from_slice(&[start, start + 1, start + 2]);

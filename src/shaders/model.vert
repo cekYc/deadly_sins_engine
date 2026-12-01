@@ -16,10 +16,10 @@ layout(binding = 0) uniform UniformBufferObject {
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec2 inTexCoord;
-layout(location = 2) in float inLight;
+layout(location = 2) in vec4 inLight; // [gökyüzü, blok R, G, B] (0-1, gölge pişirilmiş)
 
 layout(location = 0) out vec2 fragTexCoord;
-layout(location = 1) out vec2 fragLight; // sl, tl
+layout(location = 1) out vec4 fragLight;
 layout(location = 2) out vec3 fragWorldPos;
 
 void main() {
@@ -29,8 +29,5 @@ void main() {
     fragTexCoord = inTexCoord;
     fragWorldPos = worldPos.xyz;
 
-    float sl; float tl;
-    if (inLight < 0.0) { sl = -1.0; tl = -1.0; }
-    else { sl = mod(inLight, 16.0); tl = floor(inLight / 16.0); }
-    fragLight = vec2(sl, tl);
+    fragLight = inLight;
 }
