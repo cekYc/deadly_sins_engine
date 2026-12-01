@@ -19,7 +19,7 @@ pub const MAX_FRAMES_IN_FLIGHT: usize = 2;
 pub const STAGING_BYTES_PER_FRAME: u64 = 16 << 20;
 /// Kare başına en fazla dolaylı çizim komutu (opak / şeffaf ayrı).
 pub const MAX_INDIRECT_DRAWS: u64 = 65_536;
-pub const MAX_TEXT_VERTICES: u64 = 32_768;
+pub const MAX_TEXT_VERTICES: u64 = 65_536;
 pub const MAX_DYNAMIC_VERTICES: u64 = 65_536;
 pub const MAX_DYNAMIC_INDICES: u64 = 98_304;
 pub const MAX_MODEL_VERTICES: u64 = 32_768;

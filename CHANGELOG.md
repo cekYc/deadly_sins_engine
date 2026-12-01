@@ -26,7 +26,22 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Görüş mesafesine bağlı sis:** Sis, görüş mesafesinin sonunda gökyüzüne karışıyor; chunk sınırı görünmüyor.
 * **Sıfırdan yeni sesler:** Kırma, koyma, adım, su ve yemek efektleri varyasyonlu (her çalışta farklı varyasyon ve hafif perde farkı), makine sesleri ve döngüye uygun yeni ortam müziği.
 
+### Yeni Envanter Arayüzü (Hayatta Kalma & Yaratıcı)
+* **Modern pencere:** Yuvarlatılmış, gölgeli panel; vurgulu yuvalar, izometrik blok ikonları, keskin eşya ikonları, dayanıklılık çubukları ve okunaklı sayılar. Envanter açıkken dünya yumuşak bir karartma ve kenar gölgesiyle geri çekilir.
+* **Hayatta kalma düzeni:** Zırh sütunu (boş yuvada silik parça simgesi), oyuncu durumu paneli (can, tokluk, vücut sıcaklığı, toplam zırh koruması), üretim matı + sonuçlar, 3×10 çanta ve hotbar tek pencerede.
+* **Yaratıcı envanter:** Sekmeli eşya kataloğu (Tümü, Yapı, Doğa, Araç, Yemek, Mekanik, Malzeme), Türkçe karakter duyarsız arama kutusu ("kilic" → "Kılıç"), fare tekerleği / kaydırma çubuğuyla kaydırma, çöp kutusu ve Çanta sekmesi. Katalogda tık: tam yığın, sağ tık: tek tek, Shift + tık: doğrudan envantere. Oyuncunun yaratıcı envanter düzeni artık her yüklemede sıfırlanmıyor.
+* **İpuçları:** Fare bir eşyanın üstündeyken ad, kategori, dayanıklılık, tokluk, saldırı hasarı, kazma seviyesi, zırh koruması, yakıt süresi/sıcaklığı, fırın tarifi ve metal kalitesi; üretim sonuçlarında gerekli malzemeler.
+* **Eldeki eşya imleçte çizilir** (eskiden yalnızca sayısı görünüyordu).
+* **Hızlı kullanım:** Shift + tık yığını karşı bölüme taşır (hotbar ↔ çanta, sandığa/sandıktan, yakıt → fırın yakıtı, cevher → fırın girdisi, zırh → doğrudan giyilir); üretim sonucunda Shift + tık malzeme bitene kadar üretip envantere koyar. 1-9/0 tuşları hotbar seçer; envanter açıkken fare altındaki eşyayı o hotbar yuvasıyla değiştirir.
+* **Sandık, fırın ve makine panelleri** aynı tasarımda: fırında alev, pişme oku, sıcaklık göstergesi ve ideal sıcaklık bandı; makinede durum, ilerleme oku ve RPM çubuğu.
+* **Yeni hotbar:** Yarı saydam panel, seçili yuvada vurgulu çerçeve, kısayol numaraları; seçili eşyanın adı kısa süre hap şeklinde görünür.
+* Yerleşim tek bir yerde hesaplanır; çizim ve tıklama aynı yuva dikdörtgenlerini kullanır (her çözünürlükte hizalı, testli).
+
 ### Düzeltilen Hatalar
+* Envanterde elde eşya varken başka bir eşyaya sağ tıklamak elde tutulan yığını siliyordu; artık yer değiştiriyorlar.
+* Envanter açıkken kaydedilen oyunda imleçteki ve üretim matındaki eşyalar kayboluyordu.
+* Bazı eşya adları kısaltmaydı ("ÇBalta", "MeşeYBasamak"); artık tam adlarıyla görünüyor.
+* Dünya yüklenince kayıtlı bakış yönü kameraya uygulanmıyordu (ilk fare hareketinde görüntü aniden dönüyor, o ana kadar nişangah başka yöne bakıyordu); yeniden doğma ve co-op katılımında da aynı düzeltme.
 * Swapchain görüntü sayısı değişince (VSync/pencere) kare-başı dizilerin taşabilmesi riski kaldırıldı (kaynaklar artık görüntüye değil uçuştaki kareye bağlı).
 * Pencere boyutu değişince alınan görüntü sunulmadan bırakılıyor ve semafor sinyalli kalıyordu.
 * Yeni dünyaya geçerken önceki dünyadan gelen geç mesh sonuçları yeni dünyaya karışabiliyordu.

@@ -20,7 +20,7 @@
 - ⚔️ **Varlıklar (Entities) ve Savaş:** 3D kutu-modelli düşman varlıklar (The Echo, Abyssal Snare, The Cursed Taint), detaylı hitboxlar ve savaş mekanikleri. Zırh sistemi, dayanıklılık, hasar emilimi ve örs ile tamir mekanikleri.
 - 🌾 **Tarım, Hayvancılık ve Mevsimler:** Dinamik mevsim döngüsüne entegre tarım (çapa, su tahliyesi, ıslaklık, buğday, patates, domates). Dört ayaklı, üreyebilen pasif hayvanlar (İnek, Koyun, Domuz, Tavuk) ve kapsamlı bir açlık/beslenme sistemi.
 - 🔥 **Termodinamik (Isı) ve İleri Metalürji:** Dinamik ısı yayılımı, yakıt türüne ve ateş sıcaklığına göre kaliteli/kalitesiz fırınlama işlemleri. İşlenen materyallerden üretilen eşyaların başlangıç dayanıklılığının, fırın ustalığına bağlı olması.
-- 🎒 **Gelişmiş Etkileşimli Envanter & Üretim:** SDF UI teknolojisi ile Shader üzerinden pürüzsüz çizilen 30 slotluk envanter. "Üretim matı" tabanlı çalışan Exact Match algoritmalı zeki üretim (crafting) sistemi.
+- 🎒 **Modern Envanter & Üretim:** Yuvarlatılmış panelli, ipuçlu, izometrik ikonlu envanter penceresi (zırh, oyuncu durumu, üretim matı, 3×10 çanta, hotbar). Yaratıcı modda sekmeli eşya kataloğu, Türkçe arama, kaydırma ve çöp kutusu. Shift + tık ile hızlı taşıma, "Üretim matı" tabanlı Exact Match üretim sistemi.
 - 🧭 **Zengin Keşif:** Volkan, Kızıl Orman, Dev Mantar Ormanı gibi yeni biyomlar; terk edilmiş evler, tapınaklar ve yeraltı mağara şehirleri gibi prosedürel yapılar. Dürbün ve harita ile derinlemesine bir keşif hissi.
 
 ## 🚀 Son Güncellemeler (v0.2.3 - Tarım, Hayvancılık & Keşif Çağı)
@@ -60,8 +60,11 @@ cargo run --release
 | <kbd>Left Shift</kbd> | Eğilme (Sneak) / Suda Alçalma |
 | **Sol Tık** | Blok/Varlık Vurma, Eşya Birleştirme |
 | **Sağ Tık** | Blok/Eşya Koyma, Dürbün Kullanımı, Etkileşim |
-| **Fare Tekerleği**| Hotbar (Hızlı Erişim) slotları arasında geçiş |
+| **Fare Tekerleği**| Hotbar (Hızlı Erişim) slotları arasında geçiş; yaratıcı envanterde kataloğu kaydırır |
+| <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> | Hotbar yuvası seç (envanter açıkken: fare altındaki eşyayı o yuvaya taşı) |
 | <kbd>E</kbd> | Envanteri Aç / Kapat |
+| **Shift + Sol Tık** (envanter) | Yığını hızlı taşı (hotbar ↔ çanta, sandık, fırın, zırh); üretim sonucunda hepsini üret |
+| **Sağ Tık** (envanter) | Tek tek al / bırak (yaratıcı katalog: bir adet) |
 | <kbd>T</kbd> | Co-op Sohbetini Aç |
 | <kbd>ESC</kbd> | Menüyü Aç / Oyunu Duraklat / Co-op Paylaş / Ayarlar |
 | <kbd>V</kbd> | Noclip (Duvarlardan geçme) Modunu Aç / Kapat |

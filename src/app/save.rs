@@ -246,6 +246,13 @@ impl VoxelEngineApp {
         std::fs::create_dir_all("worlds").unwrap_or(());
         let file_path = format!("worlds/{}.player", self.world_name);
         let temp_path = format!("{file_path}.tmp");
+        // Envanter açıkken kaydedilirse imleçteki ve üretim matındaki eşyalar da
+        // çantaya dönmüş haliyle yazılır (kayıtta eşya kaybolmasın).
+        let inventory = {
+            let mut inv = self.inventory;
+            inv.return_crafting_to_inventory();
+            inv
+        };
         if let Ok(mut file) = std::fs::File::create(&temp_path) {
             let p = self.camera_pos.unwrap_or(cgmath::Point3::new(0.0, 100.0, 0.0));
             writeln!(file, "pos={},{},{}", p.x, p.y, p.z).unwrap();
@@ -253,7 +260,7 @@ impl VoxelEngineApp {
             writeln!(file, "stats={},{},{},{}", self.player_state.health, self.player_state.hunger, self.player_state.oxygen, self.player_state.body_temperature).unwrap();
             writeln!(file, "time={}", self.day_time).unwrap();
             writeln!(file, "day={}", self.day_count).unwrap();
-            for (i, slot) in self.inventory.slots.iter().enumerate() {
+            for (i, slot) in inventory.slots.iter().enumerate() {
                 if let Some(item) = slot {
                     writeln!(file, "inv_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
                 } else {
@@ -261,7 +268,7 @@ impl VoxelEngineApp {
                 }
             }
             // Ana envanter (30 slot)
-            for (i, slot) in self.inventory.main.iter().enumerate() {
+            for (i, slot) in inventory.main.iter().enumerate() {
                 if let Some(item) = slot {
                     writeln!(file, "main_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
                 } else {
@@ -269,7 +276,7 @@ impl VoxelEngineApp {
                 }
             }
             // Giyili zırh (4 slot)
-            for (i, slot) in self.inventory.armor.iter().enumerate() {
+            for (i, slot) in inventory.armor.iter().enumerate() {
                 if let Some(item) = slot {
                     writeln!(file, "armor_{}={},{},{}", i, item.block_id, item.count, item.data).unwrap();
                 } else {
@@ -425,9 +432,9 @@ impl VoxelEngineApp {
 
     // Yaratıcılık modunda envantere geniş bir blok paleti koyar (40 slot dolu).
     pub(crate) fn fill_creative_inventory(&mut self) {
-        let hotbar: [u32; 10] = [1, 3, 2, 21, 23, 4, 5, 8, 9, 39];
+        let hotbar: [u32; 10] = [1, 3, 2, 21, 110, 4, 5, 8, 9, 39];
         let main: [u32; 30] = [
-            33, 34, 24, 25, 7, 40, 41, 166, 167, 168,
+            33, 34, 111, 112, 7, 40, 41, 166, 167, 168,
             13, 14, 15, 16, 17, 18, 19, 152, 153, 154,
             155, 156, 163, 164, 165, 147, 148, 149, 150, 151,
         ];
@@ -717,8 +724,14 @@ impl VoxelEngineApp {
             self.is_new_world = true;
         }
 
-        // Yaratıcılık modunda her zaman geniş blok paleti ver
-        if self.game_mode == GameMode::Creative {
+        // Kayıtlı bakış yönü hemen uygulansın (ilk fare hareketini beklemesin)
+        self.sync_camera_front();
+
+        // Yaratıcılık modunda envanter boşsa başlangıç paleti ver; oyuncunun kendi
+        // düzeni korunur (eşyaların tamamı yaratıcı envanterin kataloğunda).
+        if self.game_mode == GameMode::Creative
+            && self.inventory.slots.iter().chain(self.inventory.main.iter()).all(|s| s.is_none())
+        {
             self.fill_creative_inventory();
         }
     }

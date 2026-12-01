@@ -176,6 +176,7 @@ impl VoxelEngineApp {
         self.prev_camera_pos = self.camera_pos;
         self.yaw = 0.0;
         self.pitch = 0.0;
+        self.sync_camera_front();
         self.mesh_dirty = true;
         self.game_state = GameState::Loading;
         if let Some(window) = &self.window {

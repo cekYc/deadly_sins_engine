@@ -384,15 +384,15 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[110] = uniform("Meşe Kalas", 24, 1.0, false);
     b[111] = uniform("Çam Kalas", 25, 1.0, false);
     b[112] = uniform("Huş Kalas", 26, 1.0, false);
-    b[113] = uniform("ÇBalta", 74, 0.2, true);
-    b[114] = uniform("ÇKazma", 75, 0.2, true);
+    b[113] = uniform("Çakmak Taşı Balta", 74, 0.2, true);
+    b[114] = uniform("Çakmak Taşı Kazma", 75, 0.2, true);
     // Basamaklar (yarım blok) — düz geometri worker_add_face'te ele alınır
-    b[115] = uniform("MeşeYBasamak", 24, 1.0, true);
-    b[116] = uniform("ÇamYBasamak", 25, 1.0, true);
-    b[117] = uniform("HuşYBasamak", 26, 1.0, true);
-    b[118] = uniform("MeşeDKalas", 24, 1.0, true);
-    b[119] = uniform("ÇamDKalas", 25, 1.0, true);
-    b[120] = uniform("HuşDKalas", 26, 1.0, true);
+    b[115] = uniform("Meşe Yarım Basamak", 24, 1.0, true);
+    b[116] = uniform("Çam Yarım Basamak", 25, 1.0, true);
+    b[117] = uniform("Huş Yarım Basamak", 26, 1.0, true);
+    b[118] = uniform("Meşe Dikey Kalas", 24, 1.0, true);
+    b[119] = uniform("Çam Dikey Kalas", 25, 1.0, true);
+    b[120] = uniform("Huş Dikey Kalas", 26, 1.0, true);
 
     b
 });

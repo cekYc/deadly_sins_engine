@@ -23,63 +23,54 @@ pub(crate) struct AutomationHud {
 }
 
 impl VoxelEngineApp {
+    /// Co-op istemcisi: makine yuvasına tıklama isteğini host'a gönderir
+    /// (makine envanteri host'ta tutulur). İşlendiyse true.
     pub(crate) fn handle_remote_machine_inventory_click(
         &mut self,
+        slot: crate::inventory::SlotRef,
         right_click: bool,
-        mouse_x: f32,
-        mouse_y: f32,
-        ui_scale: f32,
-        center_x: f32,
-        center_y: f32,
     ) -> bool {
+        use crate::inventory::SlotRef;
         if !self.net.as_ref().is_some_and(|net| !net.is_host) {
             return false;
         }
         let Some(pos) = self.open_machine_pos else {
             return false;
         };
-        let slot_size = 28.0 * ui_scale;
-        let inside = |x: f32, y: f32| {
-            mouse_x >= x && mouse_x <= x + slot_size && mouse_y >= y && mouse_y <= y + slot_size
-        };
-        let input_x = center_x - 2.5 * slot_size;
-        let input_y = center_y - 4.75 * slot_size;
-        let output_x = center_x + slot_size;
-        let output_y = center_y - 3.75 * slot_size;
-        let action = if inside(input_x, input_y) {
-            if let Some(mut dragged) = self.inventory.dragged_item {
-                let accepted = self.mechanical_machines.get(&pos).is_some_and(|machine| {
-                    crate::automation::machines::machine_recipe(machine.kind, dragged.block_id)
-                        .is_some()
-                });
-                if !accepted {
+        let action = match slot {
+            SlotRef::MachineInput => {
+                if let Some(mut dragged) = self.inventory.dragged_item {
+                    let accepted = self.mechanical_machines.get(&pos).is_some_and(|machine| {
+                        crate::automation::machines::machine_recipe(machine.kind, dragged.block_id)
+                            .is_some()
+                    });
+                    if !accepted {
+                        return true;
+                    }
+                    let count = if right_click { 1 } else { dragged.count };
+                    let item = NetItemStack {
+                        block_id: dragged.block_id,
+                        count,
+                        data: dragged.data,
+                    };
+                    dragged.count -= count;
+                    self.inventory.dragged_item = (dragged.count > 0).then_some(dragged);
+                    MachineInventoryAction::DepositInput(item)
+                } else {
+                    MachineInventoryAction::TakeInput {
+                        count: if right_click { 1 } else { 128 },
+                    }
+                }
+            }
+            SlotRef::MachineOutput => {
+                if self.inventory.dragged_item.is_some() {
                     return true;
                 }
-                let count = if right_click { 1 } else { dragged.count };
-                let item = NetItemStack {
-                    block_id: dragged.block_id,
-                    count,
-                    data: dragged.data,
-                };
-                dragged.count -= count;
-                self.inventory.dragged_item = (dragged.count > 0).then_some(dragged);
-                MachineInventoryAction::DepositInput(item)
-            } else {
-                MachineInventoryAction::TakeInput {
+                MachineInventoryAction::TakeOutput {
                     count: if right_click { 1 } else { 128 },
                 }
             }
-        } else if inside(output_x, output_y) {
-            if self.inventory.dragged_item.is_some() {
-                return true;
-            }
-            MachineInventoryAction::TakeOutput {
-                count: if right_click { 1 } else { 128 },
-            }
-        } else if inside(input_x, center_y - 2.75 * slot_size) {
-            return true;
-        } else {
-            return false;
+            _ => return false,
         };
         if let Some(net) = &self.net {
             net.send_all(&NetMessage::MachineInventoryRequest {

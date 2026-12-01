@@ -154,6 +154,7 @@ impl VoxelEngineApp {
             self.camera_pos = Some(sp);
             self.yaw = 0.0;
             self.pitch = 0.0;
+            self.sync_camera_front();
         }
 
         if self.player_state.damage_cooldown > 0.0 {

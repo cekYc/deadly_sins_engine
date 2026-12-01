@@ -136,9 +136,47 @@ impl VoxelEngineApp {
                     return; // Sadece oyundayken tuş girdilerini al
                 }
 
+                // Yaratıcı envanter arama kutusu odaktayken yazılan her şey aramaya gider
+                // (E envanteri kapatmasın, WASD yürütmesin). Shift izlenmeye devam eder.
+                if self.inventory_search_active() {
+                    if let PhysicalKey::Code(keycode) = kb_event.physical_key {
+                        let shift = matches!(keycode, KeyCode::ShiftLeft | KeyCode::ShiftRight);
+                        if !kb_event.state.is_pressed() {
+                            self.keys_down.remove(&keycode);
+                        } else if shift {
+                            self.keys_down.insert(keycode);
+                        }
+                    }
+                    if kb_event.state.is_pressed() {
+                        self.handle_inventory_text(&kb_event.logical_key);
+                    }
+                    return;
+                }
+
                 if let PhysicalKey::Code(keycode) = kb_event.physical_key {
                     if kb_event.state.is_pressed() {
                         self.keys_down.insert(keycode);
+
+                        // 1-9, 0: hotbar yuvası seç (envanter açıkken: fare altındaki
+                        // eşyayı o hotbar yuvasıyla değiştir)
+                        let digit = match keycode {
+                            KeyCode::Digit1 => Some(0),
+                            KeyCode::Digit2 => Some(1),
+                            KeyCode::Digit3 => Some(2),
+                            KeyCode::Digit4 => Some(3),
+                            KeyCode::Digit5 => Some(4),
+                            KeyCode::Digit6 => Some(5),
+                            KeyCode::Digit7 => Some(6),
+                            KeyCode::Digit8 => Some(7),
+                            KeyCode::Digit9 => Some(8),
+                            KeyCode::Digit0 => Some(9),
+                            _ => None,
+                        };
+                        if let Some(index) = digit {
+                            if !kb_event.repeat {
+                                self.handle_hotbar_number(index);
+                            }
+                        }
 
                         // F1: 1. şahışta gövdeyi aç/kapat
                         if keycode == KeyCode::F1 && !kb_event.repeat && self.game_state == GameState::Playing {
@@ -179,16 +217,7 @@ impl VoxelEngineApp {
 
                         if keycode == KeyCode::Escape && !kb_event.repeat {
                             if self.inventory.is_open {
-                                self.inventory.is_open = false;
-                                self.inventory.return_crafting_to_inventory(); // mat depolama olmasın
-                                self.open_chest_pos = None;
-                                self.open_furnace_pos = None;
-                                self.open_machine_pos = None;
-                                self.chest_anim_opening = false; // kapak kapanma animasyonu
-                                if let Some(window) = &self.window {
-                                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                    window.set_cursor_visible(false);
-                                }
+                                self.close_inventory(); // mat/eldeki eşya geri, kap kapanır
                             } else if self.game_state == GameState::Playing {
                                 self.game_state = GameState::PauseMenu;
                                 if let Some(window) = &self.window {
@@ -259,22 +288,10 @@ impl VoxelEngineApp {
                             }
                         }
                         if keycode == KeyCode::KeyE && !kb_event.repeat {
-                            self.inventory.is_open = !self.inventory.is_open;
-                            if !self.inventory.is_open {
-                                self.inventory.return_crafting_to_inventory(); // mat depolama olmasın
-                            }
-                            if let Some(window) = &self.window {
-                                if self.inventory.is_open {
-                                    let _ = window.set_cursor_grab(CursorGrabMode::None);
-                                    window.set_cursor_visible(true);
-                                } else {
-                                    self.open_chest_pos = None;
-                                    self.open_furnace_pos = None;
-                                    self.open_machine_pos = None;
-                                    self.chest_anim_opening = false; // kapak kapanma animasyonu
-                                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                    window.set_cursor_visible(false);
-                                }
+                            if self.inventory.is_open {
+                                self.close_inventory();
+                            } else {
+                                self.open_inventory();
                             }
                         }
                         if keycode == KeyCode::F3 && !kb_event.repeat {
@@ -289,21 +306,19 @@ impl VoxelEngineApp {
             // Farenin sol (Kırma) ve sağ (Koyma) tıkını dinliyoruz.
             WindowEvent::MouseWheel { delta, .. } => {
                 if let winit::event::MouseScrollDelta::LineDelta(_x, y) = delta {
-                    if y < 0.0 {
-                        self.inventory.selected_slot += 1;
-                        if self.inventory.selected_slot > 9 {
-                            self.inventory.selected_slot = 0;
-                        }
-                    } else if y > 0.0 {
-                        if self.inventory.selected_slot == 0 {
-                            self.inventory.selected_slot = 9;
-                        } else {
-                            self.inventory.selected_slot -= 1;
-                        }
+                    if self.game_state != GameState::Playing || y == 0.0 {
+                        return;
                     }
-
-                    let block_name = crate::blocks::def(self.inventory.get_selected_block_id()).name;
-                    println!("Seçilen Slot: {} | Blok: {} ({})", self.inventory.selected_slot, block_name, self.inventory.get_selected_block_id());
+                    if self.inventory.is_open {
+                        // Yaratıcı katalogu kaydırır; açık envanterde hotbar seçimi değişmez
+                        self.handle_inventory_wheel(y);
+                        return;
+                    }
+                    self.inventory.selected_slot = if y < 0.0 {
+                        (self.inventory.selected_slot + 1) % 10
+                    } else {
+                        (self.inventory.selected_slot + 9) % 10
+                    };
                 }
             }
 
@@ -515,54 +530,9 @@ impl VoxelEngineApp {
 
                 if self.game_state == GameState::Playing && self.inventory.is_open {
                     if state.is_pressed() {
-                        let extent = self.swapchain_extent.unwrap();
-                        let ui_scale = ((extent.width as f32) / 600.0).floor().max(2.0);
-                        let mx = self.mouse_pos.0 as f32;
-                        let my = self.mouse_pos.1 as f32;
-                        let cx = extent.width as f32 / 2.0;
-                        let cy = extent.height as f32 / 2.0;
-
-                        let remote_machine_click =
-                            if button == winit::event::MouseButton::Left {
-                                self.handle_remote_machine_inventory_click(
-                                    false, mx, my, ui_scale, cx, cy,
-                                )
-                            } else if button == winit::event::MouseButton::Right {
-                                self.handle_remote_machine_inventory_click(
-                                    true, mx, my, ui_scale, cx, cy,
-                                )
-                            } else {
-                                false
-                            };
-                        if remote_machine_click {
-                            return;
-                        }
-                        
-                        // get_mut cannot be used directly without a temporary binding because it borrows self mutably
-                        // Wait! self.inventory.handle_left_click also borrows self mutably.
-                        // We can't borrow self.chest_inventories mutably and self.inventory mutably at the same time if they are fields of self?
-                        // Yes we can, they are disjoint fields! 
-                        // Let's do it safely:
-                        
-                        let chest_ref = if let Some(pos) = self.open_chest_pos {
-                            self.chest_inventories.get_mut(&pos)
-                        } else {
-                            None
-                        };
-                        let furnace_ref = if let Some(pos) = self.open_furnace_pos {
-                            self.furnaces.get_mut(&pos)
-                        } else {
-                            None
-                        };
-                        let machine_ref = self
-                            .open_machine_pos
-                            .and_then(|pos| self.mechanical_machines.get_mut(&pos));
-
-                        if button == winit::event::MouseButton::Left {
-                            self.inventory.handle_left_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref, machine_ref);
-                        } else if button == winit::event::MouseButton::Right {
-                            self.inventory.handle_right_click(mx, my, ui_scale, cx, cy, chest_ref, furnace_ref, machine_ref);
-                        }
+                        let shift = self.keys_down.contains(&KeyCode::ShiftLeft)
+                            || self.keys_down.contains(&KeyCode::ShiftRight);
+                        self.handle_inventory_mouse(button, shift);
                     }
                     return; // Envanter açıkken oyun dünyasına tıklamayı engelle
                 }
@@ -1172,22 +1142,22 @@ impl VoxelEngineApp {
             self.yaw -= x_offset;
             // Fareyi yukarı kaydırınca ekranın da yukarı gitmesi için eksi(-) kullanıyoruz
             self.pitch -= y_offset;
-
-            // Boynumuz kırılmasın diye yukarı/aşağı bakış açısını sınırla
-            if self.pitch > 89.0 {
-                self.pitch = 89.0;
-            }
-            if self.pitch < -89.0 {
-                self.pitch = -89.0;
-            }
-
-            // Trigonometri büyüsü: Euler açılarını 3D yön vektörüne çeviriyoruz
-            let front = Vector3::new(
-                self.pitch.to_radians().cos() * self.yaw.to_radians().cos(),
-                self.pitch.to_radians().cos() * self.yaw.to_radians().sin(),
-                self.pitch.to_radians().sin(),
-            );
-            self.camera_front = Some(front.normalize());
+            self.sync_camera_front();
         }
+    }
+
+    /// Bakış yönünü yaw/pitch açılarından yeniden hesaplar (fare hareketi, dünya
+    /// yükleme, yeniden doğma). Eskiden yalnızca fare hareketinde güncellendiği için
+    /// kayıttan yüklenen bakış yönü ilk fare hareketine kadar uygulanmıyordu.
+    pub(crate) fn sync_camera_front(&mut self) {
+        // Boynumuz kırılmasın diye yukarı/aşağı bakış açısını sınırla
+        self.pitch = self.pitch.clamp(-89.0, 89.0);
+        // Euler açılarını 3D yön vektörüne çeviriyoruz
+        let front = Vector3::new(
+            self.pitch.to_radians().cos() * self.yaw.to_radians().cos(),
+            self.pitch.to_radians().cos() * self.yaw.to_radians().sin(),
+            self.pitch.to_radians().sin(),
+        );
+        self.camera_front = Some(front.normalize());
     }
 }

@@ -213,50 +213,6 @@ impl VoxelEngineApp {
         }
         false
     }
-
-    /// Fırın panelinin UBO verisi: [0] girdi, [1] yakıt, [2] çıktı, [3] durum.
-    /// [0].z = bant altı (normalize), [1].z = bant üstü (normalize, 1300°C ölçeği).
-    /// [3] = (sıcaklık/1300, pişme 0-1, ateş 0-1, panel açık mı).
-    pub(crate) fn furnace_ubo(&self) -> [cgmath::Vector4<f32>; 4] {
-        let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 4];
-        arr[3] = cgmath::Vector4::new(0.0, 0.0, 0.0, 0.0);
-        let pack = |it: Option<ItemStack>| match it {
-            Some(i) => cgmath::Vector4::new(
-                i.block_id as f32,
-                i.count as f32,
-                0.0,
-                crate::blocks::durability_fraction(i.block_id, i.data),
-            ),
-            None => cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0),
-        };
-        if let Some(pos) = self.open_furnace_pos {
-            if let Some(st) = self.furnaces.get(&pos) {
-                arr[0] = pack(st.input);
-                arr[1] = pack(st.fuel);
-                arr[2] = pack(st.output);
-                if let Some((_, lo, hi, need)) = st.input.and_then(|i| smelt_recipe(i.block_id)) {
-                    arr[0].z = lo / 1300.0;
-                    arr[1].z = hi / 1300.0;
-                    arr[3].y = (st.cook / need).min(1.0);
-                }
-                arr[3].x = (st.temp / 1300.0).clamp(0.0, 1.0);
-                arr[3].z = if st.burn_left > 0.0 { 1.0 } else { st.ignition * 0.6 };
-                arr[3].w = 1.0;
-            }
-        } else if let Some(pos) = self.open_machine_pos {
-            if let Some(machine) = self.mechanical_machines.get(&pos) {
-                arr[0] = pack(machine.input);
-                arr[2] = pack(machine.output);
-                arr[3] = cgmath::Vector4::new(
-                    (machine.rpm / 40.0).clamp(0.0, 1.0),
-                    machine.progress.clamp(0.0, 1.0),
-                    if machine.running { 1.0 } else { 0.0 },
-                    1.0,
-                );
-            }
-        }
-        arr
-    }
 }
 
 #[cfg(test)]

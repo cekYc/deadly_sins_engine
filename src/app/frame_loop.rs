@@ -652,35 +652,6 @@ impl VoxelEngineApp {
                 }
                 arr
             },
-            main_inventory: {
-                let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 30];
-                for (i, slot) in self.inventory.main.iter().enumerate() {
-                    if let Some(item) = slot {
-                        arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
-                    }
-                }
-                arr
-            },
-            crafting_area: {
-                let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 5];
-                for (i, slot) in self.inventory.crafting_mat.iter().enumerate() {
-                    if let Some(item) = slot {
-                        arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
-                    }
-                }
-                let options = self.inventory.get_craftable_options();
-                for i in 0..options.len().min(5) {
-                    arr[i].z = options[i].0 as f32;
-                }
-                arr
-            },
-            mouse_item: {
-                if let Some(item) = self.inventory.dragged_item {
-                    cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data))
-                } else {
-                    cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0)
-                }
-            },
             player_stats: cgmath::Vector4::new(
                 if self.game_mode == GameMode::Creative { -1.0 } else { self.player_state.health },
                 if self.game_mode == GameMode::Creative { -1.0 } else { self.player_state.oxygen },
@@ -689,35 +660,10 @@ impl VoxelEngineApp {
             ),
             player_stats_2: cgmath::Vector4::new(
                 if self.game_mode == GameMode::Creative { -100.0 } else { self.player_state.body_temperature },
-                if self.open_chest_pos.is_some() { 1.0 } else { 0.0 }, // y = is_chest_open
+                0.0,
                 if self.game_state == GameState::Playing { 0.0 } else if self.game_state == GameState::Loading { 3.0 } else { 1.0 }, // state_id
                 if self.inventory.is_open { 1.0 } else { 0.0 }, // is_inventory_open flag
             ),
-            chest_inventory: {
-                let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 24];
-                if let Some(pos) = self.open_chest_pos {
-                    if let Some(chest) = self.chest_inventories.get(&pos) {
-                        for (i, slot) in chest.iter().enumerate() {
-                            if i < 24 {
-                                if let Some(item) = slot {
-                                    arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
-                                }
-                            }
-                        }
-                    }
-                }
-                arr
-            },
-            armor_slots: {
-                let mut arr = [cgmath::Vector4::new(0.0, 0.0, 0.0, -1.0); 4];
-                for (i, slot) in self.inventory.armor.iter().enumerate() {
-                    if let Some(item) = slot {
-                        arr[i] = cgmath::Vector4::new(item.block_id as f32, item.count as f32, 0.0, crate::blocks::durability_fraction(item.block_id, item.data));
-                    }
-                }
-                arr
-            },
-            furnace: self.furnace_ubo(),
         };
 
         // === ÇİZİM LİSTESİ: görüş konisi elemesi ===

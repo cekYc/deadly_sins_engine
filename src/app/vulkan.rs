@@ -500,6 +500,7 @@ impl VoxelEngineApp {
             sampler_binding(2),
             sampler_binding(3),
             sampler_binding(4),
+            sampler_binding(5),
         ];
         let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         let descriptor_set_layout = unsafe {
@@ -721,6 +722,11 @@ impl VoxelEngineApp {
                 .location(1)
                 .format(vk::Format::R32G32B32A32_SFLOAT)
                 .offset(16),
+            vk::VertexInputAttributeDescription::default()
+                .binding(0)
+                .location(2)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(32),
         ];
         let text_vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&text_binding_descriptions)
@@ -903,7 +909,22 @@ impl VoxelEngineApp {
         let (font_image, font_image_memory, _, _, _) =
             upload_rgba(include_bytes!("../../textures/font.png"), "font.png");
         let font_image_view = make_view(font_image);
-        let font_sampler = unsafe { device.create_sampler(&nearest_sampler_info, None).unwrap() };
+        // Font glifleri yumuşak kenarlı çizilmiştir: küçültürken/büyütürken doğrusal süzme
+        // daha okunaklı (kırık piksel yok).
+        let linear_sampler_info = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
+            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .anisotropy_enable(false)
+            .unnormalized_coordinates(false)
+            .compare_enable(false)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST);
+        let font_sampler = unsafe { device.create_sampler(&linear_sampler_info, None).unwrap() };
+        // Arayüz ikonları (binding 5): aynı blok atlası, doğrusal örnekleyiciyle;
+        // text.frag tam sayı olmayan büyütmede "keskin çift-doğrusal" örnekler.
+        let ui_atlas_sampler = unsafe { device.create_sampler(&linear_sampler_info, None).unwrap() };
 
         let (skin_image, skin_image_memory, _, _, _) =
             upload_rgba(include_bytes!("../../textures/models.png"), "models.png");
@@ -918,7 +939,7 @@ impl VoxelEngineApp {
                 .descriptor_count(frames_n),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(frames_n * 4),
+                .descriptor_count(frames_n * 5),
         ];
         let descriptor_pool = unsafe {
             device
@@ -976,6 +997,7 @@ impl VoxelEngineApp {
             let font_info = image_info(font_image_view, font_sampler);
             let skin_info = image_info(skin_image_view, skin_sampler);
             let array_info = image_info(block_array.view, block_array.sampler);
+            let ui_atlas_info = image_info(texture_image_view, ui_atlas_sampler);
             fn write<'a>(set: vk::DescriptorSet, binding: u32, infos: &'a [vk::DescriptorImageInfo; 1]) -> vk::WriteDescriptorSet<'a> {
                 vk::WriteDescriptorSet::default()
                     .dst_set(set)
@@ -995,6 +1017,7 @@ impl VoxelEngineApp {
                 write(descriptor_sets[i], 2, &font_info),
                 write(descriptor_sets[i], 3, &skin_info),
                 write(descriptor_sets[i], 4, &array_info),
+                write(descriptor_sets[i], 5, &ui_atlas_info),
             ];
             unsafe { device.update_descriptor_sets(&writes, &[]) };
             frames.push(frame);
@@ -1035,6 +1058,7 @@ impl VoxelEngineApp {
         self.font_image_memory = Some(font_image_memory);
         self.font_image_view = Some(font_image_view);
         self.font_sampler = Some(font_sampler);
+        self.ui_atlas_sampler = Some(ui_atlas_sampler);
         self.model_skin_image = Some(skin_image);
         self.model_skin_image_memory = Some(skin_image_memory);
         self.model_skin_image_view = Some(skin_image_view);

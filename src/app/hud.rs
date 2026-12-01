@@ -23,8 +23,6 @@ use super::VoxelEngineApp;
 
 /// Eşit aralıklı fontta karakter genişliği (yazı boyutuna oranla).
 pub(crate) const GLYPH_ADVANCE: f32 = 0.55;
-/// Font atlasında düz beyaz hücre (255): renkli dikdörtgenler için.
-const SOLID_CELL_UV: f32 = (15.0 * 32.0 + 16.0) / 512.0;
 
 fn glyph_index(c: char) -> u32 {
     let code = c as u32;
@@ -54,10 +52,11 @@ pub(crate) fn push_char(verts: &mut Vec<TextVertex>, c: char, x: f32, y: f32, si
     let v = (idx / 16) as f32 * (32.0 / 512.0);
     let uw = 32.0 / 512.0;
     let vh = 32.0 / 512.0;
-    let v0 = TextVertex { pos_uv: [x, y, u, v], color };
-    let v1 = TextVertex { pos_uv: [x + size, y, u + uw, v], color };
-    let v2 = TextVertex { pos_uv: [x, y + size, u, v + vh], color };
-    let v3 = TextVertex { pos_uv: [x + size, y + size, u + uw, v + vh], color };
+    let params = [0.0; 4]; // mod 0: font glifi
+    let v0 = TextVertex { pos_uv: [x, y, u, v], color, params };
+    let v1 = TextVertex { pos_uv: [x + size, y, u + uw, v], color, params };
+    let v2 = TextVertex { pos_uv: [x, y + size, u, v + vh], color, params };
+    let v3 = TextVertex { pos_uv: [x + size, y + size, u + uw, v + vh], color, params };
     verts.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
 }
 
@@ -76,7 +75,7 @@ fn push_string_spaced(verts: &mut Vec<TextVertex>, s: &str, mut x: f32, y: f32, 
 
 /// Gösterge yazısı: sıkı aralıklı, kalın (yatayda 2 kez) ve gölgeli — her
 /// zeminde (kar, gökyüzü, karanlık mağara) okunur.
-fn push_text_bold(verts: &mut Vec<TextVertex>, s: &str, x: f32, y: f32, size: f32, color: [f32; 4]) {
+pub(crate) fn push_text_bold(verts: &mut Vec<TextVertex>, s: &str, x: f32, y: f32, size: f32, color: [f32; 4]) {
     let advance = 0.5;
     let off = (size * 0.06).max(1.0).round();
     let bold = (size * 0.035).max(1.0).round();
@@ -87,7 +86,7 @@ fn push_text_bold(verts: &mut Vec<TextVertex>, s: &str, x: f32, y: f32, size: f3
     push_string_spaced(verts, s, x + bold, y, size, advance, color);
 }
 
-fn bold_width(s: &str, size: f32) -> f32 {
+pub(crate) fn bold_width(s: &str, size: f32) -> f32 {
     s.chars().count() as f32 * size * 0.5 + (size * 0.035).max(1.0).round()
 }
 
@@ -95,13 +94,13 @@ pub(crate) fn text_width(s: &str, size: f32) -> f32 {
     s.chars().count() as f32 * size * GLYPH_ADVANCE
 }
 
-/// Düz renkli dikdörtgen (fontun düz beyaz hücresinden örneklenir).
+/// Düz renkli dikdörtgen (mod 2).
 pub(crate) fn push_rect(verts: &mut Vec<TextVertex>, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
-    let uv = SOLID_CELL_UV;
-    let v0 = TextVertex { pos_uv: [x, y, uv, uv], color };
-    let v1 = TextVertex { pos_uv: [x + w, y, uv, uv], color };
-    let v2 = TextVertex { pos_uv: [x, y + h, uv, uv], color };
-    let v3 = TextVertex { pos_uv: [x + w, y + h, uv, uv], color };
+    let params = [2.0, 0.0, 0.0, 0.0];
+    let v0 = TextVertex { pos_uv: [x, y, 0.0, 0.0], color, params };
+    let v1 = TextVertex { pos_uv: [x + w, y, 0.0, 0.0], color, params };
+    let v2 = TextVertex { pos_uv: [x, y + h, 0.0, 0.0], color, params };
+    let v3 = TextVertex { pos_uv: [x + w, y + h, 0.0, 0.0], color, params };
     verts.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
 }
 
@@ -662,12 +661,10 @@ impl VoxelEngineApp {
         let mut text_vertices = Vec::new();
         let ui_scale = ((current_extent.width as f32) / 600.0).floor().max(2.0);
         let slot_size = 28.0 * ui_scale;
-        let hotbar_width = slot_size * 10.0;
-        let start_x = (current_extent.width as f32 - hotbar_width) / 2.0;
+        // hotbar üst kenarı (inventory_ui.rs ve ui.frag ile aynı ölçü)
         let start_y = current_extent.height as f32 - slot_size - 10.0 * ui_scale;
 
         // === HARİTA OVERLAY (v0.2.4): harita elde tutulunca kuşbakışı görünüm ===
-        // ('ÿ' = font atlasındaki solid beyaz hücre 255 → renkli kare piksel)
         if self.game_state == GameState::Playing
             && !self.inventory.is_open
             && self.inventory.get_selected_block_id() == 146
@@ -697,11 +694,11 @@ impl VoxelEngineApp {
                             Some(_) => [0.62, 0.42, 0.58, 0.92], // mantar
                             None => [0.05, 0.05, 0.08, 0.85],    // keşfedilmemiş
                         };
-                        push_char(&mut text_vertices, 'ÿ', x0 + (dx + view) as f32 * cell, y0 + (dy + view) as f32 * cell, cell, color);
+                        push_rect(&mut text_vertices, x0 + (dx + view) as f32 * cell, y0 + (dy + view) as f32 * cell, cell, cell, color);
                     }
                 }
                 // Oyuncu işareti (merkez, kırmızı)
-                push_char(&mut text_vertices, 'ÿ', mcx - cell * 0.35, mcy - cell * 0.35, cell * 0.7, [1.0, 0.15, 0.1, 1.0]);
+                push_rect(&mut text_vertices, mcx - cell * 0.35, mcy - cell * 0.35, cell * 0.7, cell * 0.7, [1.0, 0.15, 0.1, 1.0]);
             }
         }
 
@@ -778,127 +775,26 @@ impl VoxelEngineApp {
                 }
             }
 
-            // Envanterdeki eşya sayılarını (count) yaz
-            let text_size = 10.0 * ui_scale;
-
-            let _draw_count = |_verts: &mut Vec<TextVertex>, count: u32, slot_x: f32, slot_y: f32| {
-                if count > 1 {
-                    let text = format!("{}", count);
-                    let text_width = text.chars().count() as f32 * text_size * 0.55;
-                    let _text_x = slot_x + slot_size - text_width - 2.0 * ui_scale;
-                    let _text_y = slot_y + slot_size - text_size - 2.0 * ui_scale; // Sağ alt köşe
-                    // push_string cannot be captured directly if mutably borrowing verts, so we inline it
-                    // Actually, let's just use push_string (which we will redefine outside or just inline the logic here)
-                }
-            };
-
-            // We will inline the logic since push_string takes &mut Vec<TextVertex>
-            let _draw_item_count = |_verts: &mut Vec<TextVertex>, count: u32, slot_x: f32, slot_y: f32| {
-                if count > 1 {
-                    let text = format!("{}", count);
-                    let text_width = text.chars().count() as f32 * text_size * 0.55;
-                    let _cx = slot_x + slot_size - text_width - 2.0 * ui_scale;
-                    let _cy = slot_y + slot_size - text_size - 2.0 * ui_scale;
-                    for _c in text.chars() {
-                        // Inline push_char logic here? No, push_string is available
-                        // But push_string is defined above, we can just call it
-                    }
-                }
-            };
-
-            // Let's just use a macro or inline loop for counts
-            // Hotbar
-            for (i, slot) in self.inventory.slots.iter().enumerate() {
-                if let Some(item) = slot {
-                    if item.count > 1 {
-                        let text = format!("{}", item.count);
-                        let text_width = text.chars().count() as f32 * text_size * 0.55;
-                        let slot_x = start_x + (i as f32) * slot_size;
-                        let text_x = slot_x + slot_size - text_width - 2.0 * ui_scale;
-                        let text_y = start_y + slot_size - text_size - 2.0 * ui_scale;
-                        push_string(&mut text_vertices, &text, text_x, text_y, text_size, [0.75, 0.75, 0.75, 1.0]);
-                    }
-                }
-            }
-
-            if self.inventory.is_open {
-                let cx = current_extent.width as f32 / 2.0;
-                let cy = current_extent.height as f32 / 2.0;
-
-                // Left Main
-                let left_start_x = cx - 8.0 * slot_size;
-                let main_start_y = cy - 1.5 * slot_size;
-                for row in 0..3 {
-                    for col in 0..5 {
-                        if let Some(item) = self.inventory.main[row * 5 + col] {
-                            if item.count > 1 {
-                                let text = format!("{}", item.count);
-                                let text_width = text.chars().count() as f32 * text_size * 0.55;
-                                let slot_x = left_start_x + col as f32 * slot_size;
-                                let slot_y = main_start_y + row as f32 * slot_size;
-                                push_string(&mut text_vertices, &text, slot_x + slot_size - text_width - 2.0 * ui_scale, slot_y + slot_size - text_size - 2.0 * ui_scale, text_size, [0.75, 0.75, 0.75, 1.0]);
-                            }
-                        }
-                    }
-                }
-
-                // Right Main
-                let right_start_x = cx + 3.0 * slot_size;
-                for row in 0..3 {
-                    for col in 0..5 {
-                        if let Some(item) = self.inventory.main[15 + row * 5 + col] {
-                            if item.count > 1 {
-                                let text = format!("{}", item.count);
-                                let text_width = text.chars().count() as f32 * text_size * 0.55;
-                                let slot_x = right_start_x + col as f32 * slot_size;
-                                let slot_y = main_start_y + row as f32 * slot_size;
-                                push_string(&mut text_vertices, &text, slot_x + slot_size - text_width - 2.0 * ui_scale, slot_y + slot_size - text_size - 2.0 * ui_scale, text_size, [0.75, 0.75, 0.75, 1.0]);
-                            }
-                        }
-                    }
-                }
-
-                // Crafting Mat
-                let mat_start_x = cx - 2.5 * slot_size;
-                let mat_y = cy - slot_size / 2.0;
-                for i in 0..5 {
-                    if let Some(item) = self.inventory.crafting_mat[i] {
-                        if item.count > 1 {
-                            let text = format!("{}", item.count);
-                            let text_width = text.chars().count() as f32 * text_size * 0.55;
-                            let slot_x = mat_start_x + i as f32 * slot_size;
-                            push_string(&mut text_vertices, &text, slot_x + slot_size - text_width - 2.0 * ui_scale, mat_y + slot_size - text_size - 2.0 * ui_scale, text_size, [0.75, 0.75, 0.75, 1.0]);
-                        }
-                    }
-                }
-
-                // Cursor Item Text
-                if let Some(item) = self.inventory.dragged_item {
-                    if item.count > 1 {
-                        let text = format!("{}", item.count);
-                        let text_width = text.chars().count() as f32 * text_size * 0.55;
-                        let slot_x = self.mouse_pos.0 as f32 - slot_size / 2.0;
-                        let slot_y = self.mouse_pos.1 as f32 - slot_size / 2.0;
-                        push_string(&mut text_vertices, &text, slot_x + slot_size - text_width - 2.0 * ui_scale, slot_y + slot_size - text_size - 2.0 * ui_scale, text_size, [1.0, 1.0, 0.5, 1.0]);
-                    }
-                }
-            }
-
-            // Seçili bloğun adını yaz (3 saniye sonra kaybolsun)
+            // Seçili eşyanın adı: hotbar değişince 3 sn görünür, son saniyede söner
             let selected_block_id = self.inventory.get_selected_block_id();
             let elapsed_time = self.last_slot_change_time.elapsed().as_secs_f32();
 
-            if selected_block_id > 0 && elapsed_time < 3.0 {
+            if selected_block_id > 0 && elapsed_time < 3.0 && !self.inventory.is_open {
                 let name = crate::blocks::def(selected_block_id).name;
-
-                let size = 16.0 * ui_scale;
-                let text_width = name.chars().count() as f32 * size * 0.55;
-                let cx = (current_extent.width as f32 - text_width) / 2.0;
-                let cy = start_y - size - 35.0 * ui_scale; 
-
+                let size = 9.0 * ui_scale;
                 let alpha = if elapsed_time > 2.0 { 3.0 - elapsed_time } else { 1.0 };
-                push_string(&mut text_vertices, name, cx, cy, size, [0.75, 0.75, 0.75, alpha]);
+                let w = bold_width(name, size);
+                let cx = current_extent.width as f32 / 2.0;
+                // sıcaklık/oksijen satırının (start_y - 36·ölçek) üstünde
+                let pill_h = size + 3.0 * ui_scale;
+                let pill = super::ui_draw::Rect::new(cx - w / 2.0 - 6.0 * ui_scale, start_y - 40.0 * ui_scale - pill_h, w + 12.0 * ui_scale, pill_h);
+                super::ui_draw::rounded_rect(&mut text_vertices, pill, pill.h / 2.0, [0.05, 0.06, 0.09, 0.55 * alpha], [0.03, 0.04, 0.06, 0.62 * alpha]);
+                let text_y = pill.y + pill_h / 2.0 - size * 0.53;
+                push_text_bold(&mut text_vertices, name, cx - w / 2.0, text_y, size, [0.96, 0.97, 1.0, alpha]);
             }
+
+            // Hotbar ya da açık envanter penceresi (inventory_ui.rs) — en üstte çizilir
+            self.push_inventory_ui(&mut text_vertices, current_extent);
         } else if self.game_state == GameState::Loading {
             self.push_loading_screen(&mut text_vertices, current_extent);
         } else if self.game_state == GameState::MainMenu {

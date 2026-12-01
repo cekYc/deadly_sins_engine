@@ -16,6 +16,148 @@ impl ItemStack {
     }
 }
 
+/// Envanter arayüzündeki bir yuva (çizim ve tıklama aynı tanımı kullanır).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SlotRef {
+    Hotbar(usize),
+    Main(usize),
+    Armor(usize),
+    Craft(usize),
+    CraftResult(usize),
+    Chest(usize),
+    FurnaceInput,
+    FurnaceFuel,
+    FurnaceOutput,
+    MachineInput,
+    MachineOutput,
+    /// Yaratıcı katalog (o anki filtrelenmiş listede sıra)
+    Catalog(usize),
+    /// Yaratıcı çöp kutusu
+    Trash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickKind {
+    Left,
+    Right,
+    ShiftLeft,
+}
+
+/// Açık kap (sandık / fırın / makine) referansları.
+#[derive(Default)]
+pub struct ContainerRefs<'a> {
+    pub chest: Option<&'a mut Vec<Option<ItemStack>>>,
+    pub furnace: Option<&'a mut crate::app::furnace::FurnaceState>,
+    pub machine: Option<&'a mut crate::automation::machines::MachineState>,
+}
+
+/// Aynı eşyaysa birleştirir (yığın sınırına kadar), değilse takas eder.
+pub fn swap_or_merge(slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>) {
+    if let (Some(s), Some(d)) = (slot.as_mut(), dragged.as_mut()) {
+        let limit = ItemStack::stack_limit(s.block_id);
+        if s.block_id == d.block_id && s.data == d.data && limit > 1 {
+            let total = s.count + d.count;
+            if total <= limit {
+                s.count = total;
+                *dragged = None;
+            } else {
+                s.count = limit;
+                d.count = total - limit;
+            }
+            return;
+        }
+    }
+    std::mem::swap(dragged, slot);
+}
+
+/// Sağ tık: elde eşya yoksa yuvadan bir tane al; varsa yuvaya bir tane bırak.
+/// Farklı eşyalarda iki yığın yer değiştirir (eldeki eşya kaybolmaz).
+pub fn move_one(slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>) {
+    match (slot.as_mut(), dragged.as_mut()) {
+        (Some(s), Some(d)) => {
+            if s.block_id == d.block_id && s.data == d.data {
+                // Aynı eşya: yuvaya bir tane daha bırak
+                let limit = ItemStack::stack_limit(s.block_id);
+                if s.count < limit {
+                    s.count += 1;
+                    d.count -= 1;
+                    if d.count == 0 {
+                        *dragged = None;
+                    }
+                }
+            } else {
+                std::mem::swap(slot, dragged);
+            }
+        }
+        (Some(s), None) => {
+            // Bir tane eline al
+            *dragged = Some(ItemStack { block_id: s.block_id, count: 1, data: s.data });
+            s.count -= 1;
+            if s.count == 0 {
+                *slot = None;
+            }
+        }
+        (None, Some(d)) => {
+            *slot = Some(ItemStack { block_id: d.block_id, count: 1, data: d.data });
+            d.count -= 1;
+            if d.count == 0 {
+                *dragged = None;
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+/// Çıktı yuvası: içine eşya konamaz; sol tık hepsini alır (elde aynısı varsa
+/// yığın sınırına kadar birleştirir), sağ tık yalnızca boş elle alır.
+fn take_output(output: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>, right: bool) {
+    if dragged.is_none() {
+        *dragged = output.take();
+    } else if !right {
+        if let (Some(d), Some(o)) = (dragged.as_mut(), output.as_mut()) {
+            if d.block_id == o.block_id && d.data == o.data {
+                let take = ItemStack::stack_limit(d.block_id).saturating_sub(d.count).min(o.count);
+                d.count += take;
+                o.count -= take;
+                if o.count == 0 {
+                    *output = None;
+                }
+            }
+        }
+    }
+}
+
+/// Yığını yuva dizisine yerleştirir: önce aynı (id, data) yığınlarına, sonra
+/// boş yuvalara. Sığmayan kısım döner.
+pub fn insert_stack(cells: &mut [Option<ItemStack>], mut stack: ItemStack) -> Option<ItemStack> {
+    let limit = ItemStack::stack_limit(stack.block_id);
+    if limit > 1 {
+        for cell in cells.iter_mut() {
+            if let Some(it) = cell {
+                if it.block_id == stack.block_id && it.data == stack.data && it.count < limit {
+                    let take = (limit - it.count).min(stack.count);
+                    it.count += take;
+                    stack.count -= take;
+                    if stack.count == 0 {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    for cell in cells.iter_mut() {
+        if cell.is_none() {
+            let take = stack.count.min(limit);
+            *cell = Some(ItemStack { block_id: stack.block_id, count: take, data: stack.data });
+            stack.count -= take;
+            if stack.count == 0 {
+                return None;
+            }
+        }
+    }
+    Some(stack)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Inventory {
     pub slots: [Option<ItemStack>; 10], // Hotbar
@@ -160,385 +302,304 @@ impl Inventory {
         }
     }
     
-    pub fn handle_left_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32, mut active_chest: Option<&mut Vec<Option<ItemStack>>>, active_furnace: Option<&mut crate::app::furnace::FurnaceState>, active_machine: Option<&mut crate::automation::machines::MachineState>) {
-        let slot_size = 28.0 * ui_scale;
+    // ========================================================================
+    //  TIKLAMA MANTIĞI — yuva (SlotRef) tabanlı; ekran yerleşimi
+    //  src/app/inventory_ui.rs içinde hesaplanır (çizim ile aynı yerleşim).
+    // ========================================================================
 
-        // Helper to check if click is inside a rect
-        let is_inside = |x, y, w, h| mx >= x && mx <= x + w && my >= y && my <= y + h;
-
-        let swap_or_merge = |slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>| {
-            if let (Some(s), Some(d)) = (slot.as_mut(), dragged.as_mut()) {
-                let limit = ItemStack::stack_limit(s.block_id);
-                if s.block_id == d.block_id && s.data == d.data && limit > 1 {
-                    let total = s.count + d.count;
-                    if total <= limit {
-                        s.count = total;
-                        *dragged = None;
+    /// Bir envanter yuvasına tıklama. Sol tık: al / bırak / birleştir / takas;
+    /// sağ tık: tek tek al-bırak; Shift + sol tık: yığını karşı bölüme hızlı taşı.
+    pub fn click_slot(&mut self, slot: SlotRef, click: ClickKind, containers: &mut ContainerRefs) {
+        if click == ClickKind::ShiftLeft {
+            self.quick_move(slot, containers);
+            return;
+        }
+        let right = click == ClickKind::Right;
+        match slot {
+            SlotRef::Armor(row) => self.click_armor(row),
+            SlotRef::FurnaceInput => {
+                if let Some(f) = containers.furnace.as_deref_mut() {
+                    if right {
+                        move_one(&mut f.input, &mut self.dragged_item);
                     } else {
-                        s.count = limit;
-                        d.count = total - limit;
-                    }
-                    return;
-                }
-            }
-            std::mem::swap(dragged, slot);
-        };
-
-        // 0.1 Zırh slotları (sol sütun: kask/zırh/tozluk/kolluk) — yalnızca
-        // doğru tür parça takılabilir; boş elle parça geri alınabilir.
-        let armor_x = cx - 10.0 * slot_size;
-        let armor_y0 = cy - 2.0 * slot_size;
-        for row in 0..4usize {
-            let sy = armor_y0 + row as f32 * slot_size;
-            if is_inside(armor_x, sy, slot_size, slot_size) {
-                match self.dragged_item {
-                    None => {
-                        if let Some(it) = self.armor[row].take() {
-                            self.dragged_item = Some(it);
-                        }
-                    }
-                    Some(d) => {
-                        if crate::blocks::armor_slot(d.block_id) == Some(row) {
-                            std::mem::swap(&mut self.dragged_item, &mut self.armor[row]);
-                        }
+                        swap_or_merge(&mut f.input, &mut self.dragged_item);
                     }
                 }
-                return;
             }
-        }
-
-        // 0.2 Fırın paneli: girdi / yakıt / çıktı slotları
-        if let Some(f) = active_furnace {
-            let fx = cx - 2.5 * slot_size;
-            let fin_y = cy - 4.75 * slot_size;
-            let fuel_y = cy - 2.75 * slot_size;
-            let out_x = cx + 1.0 * slot_size;
-            let out_y = cy - 3.75 * slot_size;
-            if is_inside(fx, fin_y, slot_size, slot_size) {
-                swap_or_merge(&mut f.input, &mut self.dragged_item);
-                return;
-            }
-            if is_inside(fx, fuel_y, slot_size, slot_size) {
-                // Yakıt slotuna yalnızca yakıt konabilir (boşaltmak serbest)
-                let ok = self.dragged_item.map_or(true, |d| crate::app::furnace::fuel_stats(d.block_id).is_some());
-                if ok {
-                    swap_or_merge(&mut f.fuel, &mut self.dragged_item);
-                }
-                return;
-            }
-            if is_inside(out_x, out_y, slot_size, slot_size) {
-                // Çıktı slotundan yalnızca ALINIR (içine eşya konamaz)
-                if self.dragged_item.is_none() {
-                    self.dragged_item = f.output.take();
-                } else if let (Some(d), Some(o)) = (self.dragged_item.as_mut(), f.output.as_mut()) {
-                    if d.block_id == o.block_id && d.data == o.data {
-                        let limit = ItemStack::stack_limit(d.block_id);
-                        let take = (limit.saturating_sub(d.count)).min(o.count);
-                        d.count += take;
-                        o.count -= take;
-                        if o.count == 0 {
-                            f.output = None;
-                        }
-                    }
-                }
-                return;
-            }
-        }
-
-        if let Some(machine) = active_machine {
-            let input_x = cx - 2.5 * slot_size;
-            let input_y = cy - 4.75 * slot_size;
-            let output_x = cx + 1.0 * slot_size;
-            let output_y = cy - 3.75 * slot_size;
-            if is_inside(input_x, input_y, slot_size, slot_size) {
-                let accepted = self.dragged_item.map_or(true, |item| {
-                    crate::automation::machines::machine_recipe(machine.kind, item.block_id)
-                        .is_some()
-                });
-                if accepted {
-                    swap_or_merge(&mut machine.input, &mut self.dragged_item);
-                }
-                return;
-            }
-            if is_inside(output_x, output_y, slot_size, slot_size) {
-                if self.dragged_item.is_none() {
-                    self.dragged_item = machine.output.take();
-                } else if let (Some(dragged), Some(output)) =
-                    (self.dragged_item.as_mut(), machine.output.as_mut())
-                {
-                    if dragged.block_id == output.block_id && dragged.data == output.data {
-                        let take = ItemStack::stack_limit(dragged.block_id)
-                            .saturating_sub(dragged.count)
-                            .min(output.count);
-                        dragged.count += take;
-                        output.count -= take;
-                        if output.count == 0 {
-                            machine.output = None;
-                        }
-                    }
-                }
-                return;
-            }
-            if is_inside(input_x, cy - 2.75 * slot_size, slot_size, slot_size) {
-                return;
-            }
-        }
-
-        // 0. Check Chest UI
-        if let Some(chest) = active_chest.as_mut() {
-            let chest_start_x = cx - 4.0 * slot_size;
-            let chest_start_y = cy - 4.5 * slot_size;
-            for row in 0..3 {
-                for col in 0..8 {
-                    let sx = chest_start_x + col as f32 * slot_size;
-                    let sy = chest_start_y + row as f32 * slot_size;
-                    if is_inside(sx, sy, slot_size, slot_size) {
-                        let idx = row * 8 + col;
-                        if idx < chest.len() {
-                            swap_or_merge(&mut chest[idx], &mut self.dragged_item);
-                            return;
+            SlotRef::FurnaceFuel => {
+                if let Some(f) = containers.furnace.as_deref_mut() {
+                    // Yakıt yuvasına yalnızca yakıt konabilir (boşaltmak serbest)
+                    let ok = self
+                        .dragged_item
+                        .map_or(true, |d| crate::app::furnace::fuel_stats(d.block_id).is_some());
+                    if ok {
+                        if right {
+                            move_one(&mut f.fuel, &mut self.dragged_item);
+                        } else {
+                            swap_or_merge(&mut f.fuel, &mut self.dragged_item);
                         }
                     }
                 }
             }
+            SlotRef::FurnaceOutput => {
+                if let Some(f) = containers.furnace.as_deref_mut() {
+                    take_output(&mut f.output, &mut self.dragged_item, right);
+                }
+            }
+            SlotRef::MachineInput => {
+                if let Some(m) = containers.machine.as_deref_mut() {
+                    let accepted = self.dragged_item.map_or(true, |item| {
+                        crate::automation::machines::machine_recipe(m.kind, item.block_id).is_some()
+                    });
+                    if accepted {
+                        if right {
+                            move_one(&mut m.input, &mut self.dragged_item);
+                        } else {
+                            swap_or_merge(&mut m.input, &mut self.dragged_item);
+                        }
+                    }
+                }
+            }
+            SlotRef::MachineOutput => {
+                if let Some(m) = containers.machine.as_deref_mut() {
+                    take_output(&mut m.output, &mut self.dragged_item, right);
+                }
+            }
+            SlotRef::Chest(i) => {
+                if let Some(chest) = containers.chest.as_deref_mut() {
+                    if let Some(cell) = chest.get_mut(i) {
+                        if right {
+                            move_one(cell, &mut self.dragged_item);
+                        } else {
+                            swap_or_merge(cell, &mut self.dragged_item);
+                        }
+                    }
+                }
+            }
+            SlotRef::Hotbar(_) | SlotRef::Main(_) | SlotRef::Craft(_) => {
+                let mut dragged = self.dragged_item.take();
+                if let Some(cell) = self.player_slot_mut(slot) {
+                    if right {
+                        move_one(cell, &mut dragged);
+                    } else {
+                        swap_or_merge(cell, &mut dragged);
+                    }
+                }
+                self.dragged_item = dragged;
+            }
+            SlotRef::CraftResult(i) => {
+                let options = self.get_craftable_options();
+                if let Some(opt) = options.get(i) {
+                    self.craft_recipe(opt.0, opt.1, &opt.2);
+                }
+            }
+            // Katalog / çöp yaratıcı arayüzde ele alınır
+            SlotRef::Catalog(_) | SlotRef::Trash => {}
         }
+    }
 
-        // 1. Check Hotbar (10 slots)
-        let hotbar_y = cy * 2.0 - slot_size - 10.0 * ui_scale;
-        let hotbar_start_x = cx - 5.0 * slot_size;
-        for i in 0..10 {
-            let sx = hotbar_start_x + i as f32 * slot_size;
-            if is_inside(sx, hotbar_y, slot_size, slot_size) {
-                swap_or_merge(&mut self.slots[i], &mut self.dragged_item);
-                return;
-            }
+    fn click_armor(&mut self, row: usize) {
+        if row >= self.armor.len() {
+            return;
         }
-        
-        // 2. Check Left Main (15 slots: 3 rows, 5 cols)
-        let left_start_x = cx - 8.0 * slot_size;
-        let main_start_y = cy - 1.5 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = left_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    swap_or_merge(&mut self.main[row * 5 + col], &mut self.dragged_item);
-                    return;
+        match self.dragged_item {
+            None => {
+                if let Some(it) = self.armor[row].take() {
+                    self.dragged_item = Some(it);
                 }
             }
-        }
-        
-        // 3. Check Right Main (15 slots: 3 rows, 5 cols)
-        let right_start_x = cx + 3.0 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = right_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    swap_or_merge(&mut self.main[15 + row * 5 + col], &mut self.dragged_item);
-                    return;
+            Some(d) => {
+                // Yalnızca doğru türdeki parça takılabilir
+                if crate::blocks::armor_slot(d.block_id) == Some(row) {
+                    std::mem::swap(&mut self.dragged_item, &mut self.armor[row]);
                 }
-            }
-        }
-        
-        // 4. Check Crafting Mat (5 slots)
-        let mat_start_x = cx - 2.5 * slot_size;
-        let mat_y = cy - slot_size / 2.0;
-        for i in 0..5 {
-            let sx = mat_start_x + i as f32 * slot_size;
-            if is_inside(sx, mat_y, slot_size, slot_size) {
-                swap_or_merge(&mut self.crafting_mat[i], &mut self.dragged_item);
-                return;
-            }
-        }
-        
-        // 5. Check Dynamic Craft Slots (Up to 5 options)
-        let options = self.get_craftable_options();
-        let btn_y = cy + slot_size;
-        for i in 0..options.len().min(5) {
-            let btn_x = cx - 2.5 * slot_size + i as f32 * slot_size;
-            if is_inside(btn_x, btn_y, slot_size, slot_size) {
-                self.craft_recipe(options[i].0, options[i].1, &options[i].2);
-                return;
             }
         }
     }
-    
-    pub fn handle_right_click(&mut self, mx: f32, my: f32, ui_scale: f32, cx: f32, cy: f32, mut active_chest: Option<&mut Vec<Option<ItemStack>>>, active_furnace: Option<&mut crate::app::furnace::FurnaceState>, active_machine: Option<&mut crate::automation::machines::MachineState>) {
-        let slot_size = 28.0 * ui_scale;
 
-        let is_inside = |x, y, w, h| mx >= x && mx <= x + w && my >= y && my <= y + h;
-
-        // Zırh slotları: sağ tık da tak/çıkar gibi davranır (tek parça)
-        let armor_x = cx - 10.0 * slot_size;
-        let armor_y0 = cy - 2.0 * slot_size;
-        for row in 0..4usize {
-            let sy = armor_y0 + row as f32 * slot_size;
-            if is_inside(armor_x, sy, slot_size, slot_size) {
-                match self.dragged_item {
-                    None => {
-                        if let Some(it) = self.armor[row].take() {
-                            self.dragged_item = Some(it);
-                        }
-                    }
-                    Some(d) => {
-                        if crate::blocks::armor_slot(d.block_id) == Some(row) {
-                            std::mem::swap(&mut self.dragged_item, &mut self.armor[row]);
-                        }
-                    }
-                }
-                return;
-            }
+    /// Oyuncuya ait yuvaya (hotbar / çanta / üretim matı) değiştirilebilir erişim.
+    pub fn player_slot_mut(&mut self, slot: SlotRef) -> Option<&mut Option<ItemStack>> {
+        match slot {
+            SlotRef::Hotbar(i) => self.slots.get_mut(i),
+            SlotRef::Main(i) => self.main.get_mut(i),
+            SlotRef::Craft(i) => self.crafting_mat.get_mut(i),
+            SlotRef::Armor(i) => self.armor.get_mut(i),
+            _ => None,
         }
-        
-        let move_one = |slot: &mut Option<ItemStack>, dragged: &mut Option<ItemStack>| {
-            if let Some(mut item) = slot.take() {
-                if let Some(d) = dragged {
-                    let limit = ItemStack::stack_limit(d.block_id);
-                    if d.block_id == item.block_id && d.data == item.data && d.count < limit {
-                        d.count += 1;
-                        item.count -= 1;
-                    } else if d.block_id != item.block_id || d.data != item.data {
-                        // Swap entire stack if different items
-                        std::mem::swap(dragged, &mut Some(item.clone()));
+    }
+
+    pub fn player_slot(&self, slot: SlotRef) -> Option<ItemStack> {
+        match slot {
+            SlotRef::Hotbar(i) => self.slots.get(i).copied().flatten(),
+            SlotRef::Main(i) => self.main.get(i).copied().flatten(),
+            SlotRef::Craft(i) => self.crafting_mat.get(i).copied().flatten(),
+            SlotRef::Armor(i) => self.armor.get(i).copied().flatten(),
+            _ => None,
+        }
+    }
+
+    /// Yığını hotbar + çantaya yerleştirir (önce aynı yığınlara, sonra boşlara).
+    /// Sığmayan kısım geri döner (eşya kaybolmaz).
+    pub fn insert_into_player(&mut self, stack: ItemStack, hotbar_first: bool) -> Option<ItemStack> {
+        if hotbar_first {
+            let rest = insert_stack(&mut self.slots, stack)?;
+            insert_stack(&mut self.main, rest)
+        } else {
+            let rest = insert_stack(&mut self.main, stack)?;
+            insert_stack(&mut self.slots, rest)
+        }
+    }
+
+    /// Shift + sol tık: yığını karşı bölüme taşır.
+    /// * Hotbar ↔ çanta (açık sandık varsa sandığa)
+    /// * Sandık / fırın / makine / üretim matı → oyuncu envanteri
+    /// * Zırh ↔ envanter (boş zırh yuvasına doğrudan takar)
+    /// * Üretim sonucu → malzeme bitene ya da yer kalmayana kadar üretip envantere koyar
+    pub fn quick_move(&mut self, slot: SlotRef, containers: &mut ContainerRefs) {
+        match slot {
+            SlotRef::Hotbar(_) | SlotRef::Main(_) => {
+                let Some(stack) = self.player_slot_mut(slot).and_then(|c| c.take()) else { return };
+                // Zırhsa ve yuvası boşsa doğrudan giy
+                if let Some(row) = crate::blocks::armor_slot(stack.block_id) {
+                    if self.armor[row].is_none() {
+                        self.armor[row] = Some(stack);
                         return;
                     }
-                } else {
-                    *dragged = Some(ItemStack { block_id: item.block_id, count: 1, data: item.data });
-                    item.count -= 1;
                 }
-                if item.count > 0 {
-                    *slot = Some(item);
-                }
-            } else if let Some(d) = dragged.as_mut() {
-                // Eger slot bossa, imlecten 1 tane koy
-                *slot = Some(ItemStack { block_id: d.block_id, count: 1, data: d.data });
-                d.count -= 1;
-                if d.count == 0 {
-                    *dragged = None;
-                }
-            }
-        };
-
-        // Fırın paneli: sağ tık girdi/yakıta tek tek bırakır, çıktıdan alır
-        if let Some(f) = active_furnace {
-            let fx = cx - 2.5 * slot_size;
-            let fin_y = cy - 4.75 * slot_size;
-            let fuel_y = cy - 2.75 * slot_size;
-            let out_x = cx + 1.0 * slot_size;
-            let out_y = cy - 3.75 * slot_size;
-            if is_inside(fx, fin_y, slot_size, slot_size) {
-                move_one(&mut f.input, &mut self.dragged_item);
-                return;
-            }
-            if is_inside(fx, fuel_y, slot_size, slot_size) {
-                let ok = self.dragged_item.map_or(true, |d| crate::app::furnace::fuel_stats(d.block_id).is_some());
-                if ok {
-                    move_one(&mut f.fuel, &mut self.dragged_item);
-                }
-                return;
-            }
-            if is_inside(out_x, out_y, slot_size, slot_size) {
-                if self.dragged_item.is_none() {
-                    self.dragged_item = f.output.take();
-                }
-                return;
-            }
-        }
-
-        if let Some(machine) = active_machine {
-            let input_x = cx - 2.5 * slot_size;
-            let input_y = cy - 4.75 * slot_size;
-            let output_x = cx + 1.0 * slot_size;
-            let output_y = cy - 3.75 * slot_size;
-            if is_inside(input_x, input_y, slot_size, slot_size) {
-                let accepted = self.dragged_item.map_or(true, |item| {
-                    crate::automation::machines::machine_recipe(machine.kind, item.block_id)
-                        .is_some()
+                // Açık fırın/makine varsa uygun yuvaya gönder (yakıt → yakıt, işlenebilir → girdi)
+                let fuel = crate::app::furnace::fuel_stats(stack.block_id).is_some();
+                let smeltable = crate::app::furnace::smelt_recipe(stack.block_id).is_some();
+                let machine_ok = containers.machine.as_deref().is_some_and(|m| {
+                    crate::automation::machines::machine_recipe(m.kind, stack.block_id).is_some()
                 });
-                if accepted {
-                    move_one(&mut machine.input, &mut self.dragged_item);
+                let rest = if let Some(chest) = containers.chest.as_deref_mut() {
+                    insert_stack(chest, stack)
+                } else if let (Some(f), true) = (containers.furnace.as_deref_mut(), fuel || smeltable) {
+                    let target = if fuel && !smeltable { &mut f.fuel } else if smeltable { &mut f.input } else { &mut f.fuel };
+                    insert_stack(std::slice::from_mut(target), stack)
+                } else if let (Some(m), true) = (containers.machine.as_deref_mut(), machine_ok) {
+                    insert_stack(std::slice::from_mut(&mut m.input), stack)
+                } else if matches!(slot, SlotRef::Hotbar(_)) {
+                    insert_stack(&mut self.main, stack)
+                } else {
+                    insert_stack(&mut self.slots, stack)
+                };
+                if let Some(rest) = rest {
+                    // Yer yoksa yerine geri koy
+                    if let Some(cell) = self.player_slot_mut(slot) {
+                        *cell = Some(rest);
+                    }
                 }
-                return;
             }
-            if is_inside(output_x, output_y, slot_size, slot_size) {
-                if self.dragged_item.is_none() {
-                    self.dragged_item = machine.output.take();
+            SlotRef::Craft(i) => {
+                if let Some(stack) = self.crafting_mat.get_mut(i).and_then(|c| c.take()) {
+                    if let Some(rest) = self.insert_into_player(stack, false) {
+                        self.crafting_mat[i] = Some(rest);
+                    }
                 }
-                return;
             }
-            if is_inside(input_x, cy - 2.75 * slot_size, slot_size, slot_size) {
-                return;
+            SlotRef::Armor(row) => {
+                if let Some(stack) = self.armor.get_mut(row).and_then(|c| c.take()) {
+                    if let Some(rest) = self.insert_into_player(stack, false) {
+                        self.armor[row] = Some(rest);
+                    }
+                }
             }
-        }
-
-        // 0. Check Chest UI
-        if let Some(chest) = active_chest.as_mut() {
-            let chest_start_x = cx - 4.0 * slot_size;
-            let chest_start_y = cy - 4.5 * slot_size;
-            for row in 0..3 {
-                for col in 0..8 {
-                    let sx = chest_start_x + col as f32 * slot_size;
-                    let sy = chest_start_y + row as f32 * slot_size;
-                    if is_inside(sx, sy, slot_size, slot_size) {
-                        let idx = row * 8 + col;
-                        if idx < chest.len() {
-                            move_one(&mut chest[idx], &mut self.dragged_item);
-                            return;
+            SlotRef::Chest(i) => {
+                if let Some(chest) = containers.chest.as_deref_mut() {
+                    if let Some(stack) = chest.get_mut(i).and_then(|c| c.take()) {
+                        if let Some(rest) = self.insert_into_player(stack, false) {
+                            chest[i] = Some(rest);
                         }
                     }
                 }
             }
+            SlotRef::FurnaceInput | SlotRef::FurnaceFuel | SlotRef::FurnaceOutput => {
+                if let Some(f) = containers.furnace.as_deref_mut() {
+                    let cell = match slot {
+                        SlotRef::FurnaceInput => &mut f.input,
+                        SlotRef::FurnaceFuel => &mut f.fuel,
+                        _ => &mut f.output,
+                    };
+                    if let Some(stack) = cell.take() {
+                        *cell = self.insert_into_player(stack, false);
+                    }
+                }
+            }
+            SlotRef::MachineInput | SlotRef::MachineOutput => {
+                if let Some(m) = containers.machine.as_deref_mut() {
+                    let cell = if slot == SlotRef::MachineInput { &mut m.input } else { &mut m.output };
+                    if let Some(stack) = cell.take() {
+                        *cell = self.insert_into_player(stack, false);
+                    }
+                }
+            }
+            SlotRef::CraftResult(i) => self.craft_all_into_inventory(i),
+            SlotRef::Catalog(_) | SlotRef::Trash => {}
         }
+    }
 
-        // 1. Check Hotbar
-        let hotbar_y = cy * 2.0 - slot_size - 10.0 * ui_scale;
-        let hotbar_start_x = cx - 5.0 * slot_size;
-        for i in 0..10 {
-            let sx = hotbar_start_x + i as f32 * slot_size;
-            if is_inside(sx, hotbar_y, slot_size, slot_size) {
-                move_one(&mut self.slots[i], &mut self.dragged_item);
-                return;
-            }
+    /// Seçilen tarifi, malzeme bitene ya da envanterde yer kalmayana kadar üretir
+    /// ve ürünleri doğrudan envantere koyar. Elde eşya varken tek üretim yapar
+    /// (normal tık gibi; ürün imlece eklenir).
+    fn craft_all_into_inventory(&mut self, option_index: usize) {
+        let options = self.get_craftable_options();
+        let Some(chosen) = options.get(option_index) else { return };
+        if self.dragged_item.is_some() {
+            self.craft_recipe(chosen.0, chosen.1, &chosen.2);
+            return;
         }
-        
-        // 2. Check Left Main
-        let left_start_x = cx - 8.0 * slot_size;
-        let main_start_y = cy - 1.5 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = left_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    move_one(&mut self.main[row * 5 + col], &mut self.dragged_item);
-                    return;
-                }
+        let result_id = chosen.0;
+        for _ in 0..128 {
+            let options = self.get_craftable_options();
+            let Some(opt) = options.iter().find(|o| o.0 == result_id) else { break };
+            // Ürün tamamen sığmıyorsa dur (matta malzeme kalır, hiçbir şey kaybolmaz)
+            let mut probe = *self;
+            if probe.insert_into_player(ItemStack { block_id: opt.0, count: opt.1, data: 0 }, false).is_some() {
+                break;
             }
-        }
-        
-        let right_start_x = cx + 3.0 * slot_size;
-        for row in 0..3 {
-            for col in 0..5 {
-                let sx = right_start_x + col as f32 * slot_size;
-                let sy = main_start_y + row as f32 * slot_size;
-                if is_inside(sx, sy, slot_size, slot_size) {
-                    move_one(&mut self.main[15 + row * 5 + col], &mut self.dragged_item);
-                    return;
-                }
-            }
-        }
-        
-        let mat_start_x = cx - 2.5 * slot_size;
-        let mat_y = cy - slot_size / 2.0;
-        for i in 0..5 {
-            let sx = mat_start_x + i as f32 * slot_size;
-            if is_inside(sx, mat_y, slot_size, slot_size) {
-                move_one(&mut self.crafting_mat[i], &mut self.dragged_item);
-                return;
+            self.craft_recipe(opt.0, opt.1, &opt.2);
+            let Some(made) = self.dragged_item.take() else { break };
+            if let Some(rest) = self.insert_into_player(made, false) {
+                self.dragged_item = Some(rest); // olmaz ama eşya kaybolmasın
+                break;
             }
         }
     }
-    
+
+    /// Yaratıcı katalog: sol tık (boş el) tam yığın alır, elde eşya varsa onu
+    /// kataloğa geri bırakır (siler); sağ tık tek ekler; Shift ile doğrudan envantere.
+    pub fn creative_pick(&mut self, block_id: u32, click: ClickKind) {
+        if block_id == 0 {
+            return;
+        }
+        let limit = ItemStack::stack_limit(block_id);
+        match click {
+            ClickKind::ShiftLeft => {
+                let _ = self.insert_into_player(ItemStack { block_id, count: limit, data: 0 }, true);
+            }
+            ClickKind::Left => {
+                if self.dragged_item.is_some() {
+                    self.dragged_item = None;
+                } else {
+                    self.dragged_item = Some(ItemStack { block_id, count: limit, data: 0 });
+                }
+            }
+            ClickKind::Right => match self.dragged_item.as_mut() {
+                Some(d) if d.block_id == block_id && d.data == 0 => {
+                    d.count = (d.count + 1).min(limit);
+                }
+                Some(_) => {}
+                None => self.dragged_item = Some(ItemStack { block_id, count: 1, data: 0 }),
+            },
+        }
+    }
+
+    /// Yaratıcı çöp kutusu: eldeki eşyayı siler.
+    pub fn trash_dragged(&mut self) {
+        self.dragged_item = None;
+    }
+
     pub fn get_craftable_options(&self) -> Vec<(u32, u32, std::collections::HashMap<u32, u32>)> {
         let mut mat_counts = std::collections::HashMap::new();
         for item in self.crafting_mat.iter().filter_map(|x| *x) {
@@ -863,6 +924,211 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stack(id: u32, count: u32) -> Option<ItemStack> {
+        Some(ItemStack { block_id: id, count, data: 0 })
+    }
+
+    /// Eski sürümde farklı eşyaya sağ tıklamak eldeki yığını siliyordu.
+    #[test]
+    fn right_click_on_different_item_swaps_instead_of_deleting() {
+        let mut slot = stack(2, 5);
+        let mut held = stack(3, 7);
+        move_one(&mut slot, &mut held);
+        assert_eq!(slot, stack(3, 7));
+        assert_eq!(held, stack(2, 5));
+    }
+
+    #[test]
+    fn right_click_takes_and_places_single_items() {
+        let mut slot = stack(2, 5);
+        let mut held = None;
+        move_one(&mut slot, &mut held);
+        assert_eq!((slot, held), (stack(2, 4), stack(2, 1)));
+        move_one(&mut slot, &mut held);
+        assert_eq!((slot, held), (stack(2, 5), None));
+        let mut empty = None;
+        let mut held = stack(2, 2);
+        move_one(&mut empty, &mut held);
+        assert_eq!((empty, held), (stack(2, 1), stack(2, 1)));
+    }
+
+    #[test]
+    fn left_click_merges_up_to_stack_limit() {
+        let mut slot = stack(2, 100);
+        let mut held = stack(2, 50);
+        swap_or_merge(&mut slot, &mut held);
+        assert_eq!((slot, held), (stack(2, 128), stack(2, 22)));
+        // Aşınan eşyalar birleşmez, yer değiştirir
+        let mut a = Some(ItemStack { block_id: 72, count: 1, data: 10 });
+        let mut b = Some(ItemStack { block_id: 72, count: 1, data: 20 });
+        swap_or_merge(&mut a, &mut b);
+        assert_eq!(a.unwrap().data, 20);
+        assert_eq!(b.unwrap().data, 10);
+    }
+
+    #[test]
+    fn shift_click_moves_between_hotbar_and_bag() {
+        let mut inv = Inventory::new();
+        inv.slots[0] = stack(2, 64);
+        inv.main[3] = stack(2, 100);
+        inv.click_slot(SlotRef::Hotbar(0), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert!(inv.slots[0].is_none());
+        assert_eq!(inv.main[3], stack(2, 128), "önce mevcut yığın dolar");
+        assert_eq!(inv.main[0], stack(2, 36), "kalan ilk boş yuvaya");
+        inv.click_slot(SlotRef::Main(0), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert_eq!(inv.slots[0], stack(2, 36), "çantadan hotbar'a");
+        assert!(inv.main[0].is_none());
+    }
+
+    #[test]
+    fn shift_click_keeps_stack_when_target_is_full() {
+        let mut inv = Inventory::new();
+        for cell in inv.main.iter_mut() {
+            *cell = stack(3, 128);
+        }
+        inv.slots[4] = stack(2, 10);
+        inv.click_slot(SlotRef::Hotbar(4), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert_eq!(inv.slots[4], stack(2, 10), "yer yoksa eşya yerinde kalmalı");
+    }
+
+    #[test]
+    fn shift_click_uses_open_chest_and_back() {
+        let mut inv = Inventory::new();
+        let mut chest = vec![None; 24];
+        chest[0] = stack(5, 120);
+        inv.slots[1] = stack(5, 20);
+        {
+            let mut refs = ContainerRefs { chest: Some(&mut chest), ..Default::default() };
+            inv.click_slot(SlotRef::Hotbar(1), ClickKind::ShiftLeft, &mut refs);
+        }
+        assert!(inv.slots[1].is_none());
+        assert_eq!(chest[0], stack(5, 128));
+        assert_eq!(chest[1], stack(5, 12));
+        {
+            let mut refs = ContainerRefs { chest: Some(&mut chest), ..Default::default() };
+            inv.click_slot(SlotRef::Chest(0), ClickKind::ShiftLeft, &mut refs);
+        }
+        assert!(chest[0].is_none());
+        assert_eq!(inv.main[0], stack(5, 128), "sandıktan çantaya");
+    }
+
+    #[test]
+    fn armor_slots_accept_only_matching_pieces() {
+        let mut inv = Inventory::new();
+        inv.dragged_item = stack(86, 1); // demir göğüs zırhı
+        inv.click_slot(SlotRef::Armor(0), ClickKind::Left, &mut ContainerRefs::default());
+        assert!(inv.armor[0].is_none(), "göğüs zırhı kask yuvasına girmemeli");
+        inv.click_slot(SlotRef::Armor(1), ClickKind::Left, &mut ContainerRefs::default());
+        assert_eq!(inv.armor[1].map(|a| a.block_id), Some(86));
+        assert!(inv.dragged_item.is_none());
+        // Shift: hotbar'dan doğrudan giyilir, zırh yuvasından çantaya döner
+        inv.slots[2] = stack(85, 1);
+        inv.click_slot(SlotRef::Hotbar(2), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert_eq!(inv.armor[0].map(|a| a.block_id), Some(85));
+        inv.click_slot(SlotRef::Armor(0), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert!(inv.armor[0].is_none());
+        assert_eq!(inv.main[0].map(|a| a.block_id), Some(85));
+    }
+
+    #[test]
+    fn furnace_slots_validate_fuel_and_quick_move_targets() {
+        let mut inv = Inventory::new();
+        let mut furnace = crate::app::furnace::FurnaceState::default();
+        inv.dragged_item = stack(2, 3); // taş yakıt değil
+        {
+            let mut refs = ContainerRefs { furnace: Some(&mut furnace), ..Default::default() };
+            inv.click_slot(SlotRef::FurnaceFuel, ClickKind::Left, &mut refs);
+        }
+        assert!(furnace.fuel.is_none());
+        assert_eq!(inv.dragged_item, stack(2, 3));
+        inv.dragged_item = None;
+        inv.slots[0] = stack(55, 4); // kömür → yakıt
+        inv.slots[1] = stack(56, 6); // ham bakır → girdi
+        {
+            let mut refs = ContainerRefs { furnace: Some(&mut furnace), ..Default::default() };
+            inv.click_slot(SlotRef::Hotbar(0), ClickKind::ShiftLeft, &mut refs);
+            inv.click_slot(SlotRef::Hotbar(1), ClickKind::ShiftLeft, &mut refs);
+        }
+        assert_eq!(furnace.fuel, stack(55, 4));
+        assert_eq!(furnace.input, stack(56, 6));
+        // Çıktı: elde aynı eşya varsa birleşir
+        furnace.output = stack(59, 3);
+        inv.dragged_item = stack(59, 2);
+        {
+            let mut refs = ContainerRefs { furnace: Some(&mut furnace), ..Default::default() };
+            inv.click_slot(SlotRef::FurnaceOutput, ClickKind::Left, &mut refs);
+        }
+        assert!(furnace.output.is_none());
+        assert_eq!(inv.dragged_item, stack(59, 5));
+    }
+
+    #[test]
+    fn machine_input_accepts_only_recipe_items() {
+        use crate::automation::machines::{MachineKind, MachineState};
+        let mut inv = Inventory::new();
+        let mut saw = MachineState::new(MachineKind::Saw);
+        inv.dragged_item = stack(2, 1); // taş testerede işlenmez
+        {
+            let mut refs = ContainerRefs { machine: Some(&mut saw), ..Default::default() };
+            inv.click_slot(SlotRef::MachineInput, ClickKind::Left, &mut refs);
+        }
+        assert!(saw.input.is_none());
+        assert_eq!(inv.dragged_item, stack(2, 1));
+        inv.dragged_item = stack(4, 8); // meşe kütüğü
+        {
+            let mut refs = ContainerRefs { machine: Some(&mut saw), ..Default::default() };
+            inv.click_slot(SlotRef::MachineInput, ClickKind::Right, &mut refs);
+        }
+        assert_eq!(saw.input, stack(4, 1));
+        assert_eq!(inv.dragged_item, stack(4, 7));
+    }
+
+    #[test]
+    fn shift_click_on_result_crafts_everything_into_inventory() {
+        let mut inv = Inventory::new();
+        inv.crafting_mat[0] = stack(4, 5); // 5 meşe kütüğü → 10 kalas
+        let idx = inv.get_craftable_options().iter().position(|o| o.0 == 110).expect("kalas tarifi");
+        inv.click_slot(SlotRef::CraftResult(idx), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert!(inv.crafting_mat.iter().all(|c| c.is_none()), "tüm kütükler işlenmeli");
+        let planks: u32 = inv
+            .slots
+            .iter()
+            .chain(inv.main.iter())
+            .flatten()
+            .filter(|i| i.block_id == 110)
+            .map(|i| i.count)
+            .sum();
+        assert_eq!(planks, 10);
+        assert!(inv.dragged_item.is_none());
+
+        // Envanter doluysa malzeme harcanmaz
+        let mut full = Inventory::new();
+        for cell in full.slots.iter_mut().chain(full.main.iter_mut()) {
+            *cell = stack(3, 128);
+        }
+        full.crafting_mat[0] = stack(4, 2);
+        let idx = full.get_craftable_options().iter().position(|o| o.0 == 110).unwrap();
+        full.click_slot(SlotRef::CraftResult(idx), ClickKind::ShiftLeft, &mut ContainerRefs::default());
+        assert_eq!(full.crafting_mat[0], stack(4, 2), "yer yoksa malzeme harcanmamalı");
+        assert!(full.dragged_item.is_none());
+    }
+
+    #[test]
+    fn creative_catalog_clicks() {
+        let mut inv = Inventory::new();
+        inv.creative_pick(2, ClickKind::Left);
+        assert_eq!(inv.dragged_item, stack(2, 128), "boş elle tam yığın");
+        inv.creative_pick(5, ClickKind::Left);
+        assert!(inv.dragged_item.is_none(), "elde eşyayla tık: eldeki kataloğa geri bırakılır");
+        inv.creative_pick(5, ClickKind::Right);
+        inv.creative_pick(5, ClickKind::Right);
+        assert_eq!(inv.dragged_item, stack(5, 2), "sağ tık birer birer ekler");
+        inv.trash_dragged();
+        assert!(inv.dragged_item.is_none());
+        inv.creative_pick(72, ClickKind::ShiftLeft);
+        assert_eq!(inv.slots[0].map(|s| (s.block_id, s.count)), Some((72, 1)), "alet tek adet, hotbar'a");
+    }
 
     /// İşlenmiş metalin fırın kalitesi, craft edilen aletin başlangıç
     /// dayanıklılığına aktarılmalı (kalite 100 → tam, düşük kalite → ~%60).

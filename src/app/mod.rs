@@ -39,6 +39,8 @@ mod render;
 mod frame_loop;
 mod streaming;
 mod hud;
+mod ui_draw;
+mod inventory_ui;
 mod coop;
 mod automation;
 mod automation_net;
@@ -185,6 +187,8 @@ pub struct VoxelEngineApp {
     font_image_memory: Option<vk::DeviceMemory>,
     font_image_view: Option<vk::ImageView>,
     font_sampler: Option<vk::Sampler>,
+    /// Arayüz ikonları için doğrusal atlas örnekleyicisi (binding 5).
+    ui_atlas_sampler: Option<vk::Sampler>,
     // YENİ: FPS Kamera Sistemleri
     camera_pos: Option<Point3<f32>>,
     prev_camera_pos: Option<Point3<f32>>,
@@ -267,6 +271,13 @@ pub struct VoxelEngineApp {
     block_update_queue: VecDeque<(i32, i32, i32)>,
     last_tick_time: Option<Instant>,
     inventory: Inventory,
+    /// Yaratıcı envanter: seçili katalog sekmesi (inventory_ui::TAB_*).
+    creative_tab: usize,
+    /// Yaratıcı katalogda kaydırma (satır).
+    creative_scroll: usize,
+    /// Yaratıcı katalog arama metni ve kutunun odakta olup olmadığı.
+    creative_search: String,
+    creative_search_focus: bool,
     last_selected_slot: usize,
     last_slot_change_time: Instant,
 
@@ -434,6 +445,7 @@ impl Default for VoxelEngineApp {
             font_image_memory: None,
             font_image_view: None,
             font_sampler: None,
+            ui_atlas_sampler: None,
             camera_pos: None,
             prev_camera_pos: None,
             camera_front: None,
@@ -499,6 +511,10 @@ impl Default for VoxelEngineApp {
             block_update_queue: VecDeque::new(),
             last_tick_time: None,
             inventory: Inventory::new(), // Varsayılan: Toprak (Dirt)
+            creative_tab: inventory_ui::TAB_ALL,
+            creative_scroll: 0,
+            creative_search: String::new(),
+            creative_search_focus: false,
             last_selected_slot: 0,
             last_slot_change_time: Instant::now(),
             light_sources: HashSet::new(),
@@ -664,6 +680,9 @@ impl Drop for VoxelEngineApp {
                     device.free_memory(memory, None);
                 }
                 if let Some(sampler) = self.font_sampler {
+                    device.destroy_sampler(sampler, None);
+                }
+                if let Some(sampler) = self.ui_atlas_sampler {
                     device.destroy_sampler(sampler, None);
                 }
                 if let Some(view) = self.font_image_view {
