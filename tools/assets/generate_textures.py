@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import items_atlas  # noqa: E402,F401  (hücreleri TILES'a kaydeder)
+import biomes_atlas  # noqa: E402,F401  (yeni biyom blokları, 192+)
 from blocks_atlas import TILES  # noqa: E402
 from models_atlas import build_models_atlas, model_previews  # noqa: E402
 from texlib import T, save_png  # noqa: E402
@@ -29,8 +30,8 @@ from texlib import T, save_png  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 OUT_DIR = os.path.join(ROOT, "textures")
 
-# Oyun kodunun kullandığı tüm hücreler (0..191) üretilmeli.
-REQUIRED = set(range(0, 192))
+# Oyun kodunun kullandığı tüm hücreler üretilmeli (0..191 + biyom blokları).
+REQUIRED = set(range(0, 192)) | set(range(192, 198))
 
 
 def build_block_atlas():
@@ -46,7 +47,7 @@ def build_block_atlas():
     return atlas
 
 
-def preview_sheet(atlas, path, cells=192, scale=2):
+def preview_sheet(atlas, path, cells=256, scale=2):
     s = T * scale
     cols = 16
     rows = (cells + cols - 1) // cols

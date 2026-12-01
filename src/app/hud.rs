@@ -629,6 +629,15 @@ impl VoxelEngineApp {
             (format!("YÖN: {:.1} / {:.1}   NOCLIP: {}", self.yaw, self.pitch, on_off(self.is_noclip)), [1.0, 1.0, 1.0, 1.0]),
             (
                 format!(
+                    "BİYOM: {}",
+                    crate::world::terrain::biome_at(self.world_seed, cam.x.floor() as i32, cam.y.floor() as i32)
+                        .name()
+                        .to_uppercase()
+                ),
+                [0.75, 1.0, 0.75, 1.0],
+            ),
+            (
+                format!(
                     "GÖRÜŞ: {} CHUNK (DİKEY {})   YÜKLEME: {}",
                     self.settings.render_distance,
                     self.settings.vertical_distance,
@@ -772,6 +781,10 @@ impl VoxelEngineApp {
                             Some(5) => [0.80, 0.82, 0.85, 0.92], // dağ/kar
                             Some(6) => [0.45, 0.12, 0.08, 0.95], // volkan
                             Some(7) => [0.72, 0.15, 0.20, 0.92], // kızıl orman
+                            Some(9) => [0.18, 0.40, 0.34, 0.92], // tayga
+                            Some(10) => [0.90, 0.93, 0.97, 0.92], // karlı tundra
+                            Some(11) => [0.70, 0.66, 0.32, 0.92], // savan
+                            Some(12) => [0.30, 0.38, 0.24, 0.92], // bataklık
                             Some(_) => [0.62, 0.42, 0.58, 0.92], // mantar
                             None => [0.05, 0.05, 0.08, 0.85],    // keşfedilmemiş
                         };

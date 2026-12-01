@@ -54,6 +54,18 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Daha hafif yükleme:** Dünya açılırken bütün yüklü dünyayı tarayan güneş ışığı başlatması kaldırıldı; ışık hesabı chunk başına ~1,3 ms ve oyunun ana iş parçacığını bekletmiyor.
 * Yere düşen eşyalar, yaratıklar, makine parçaları ve düşen bloklar da aynı ışığı kullanıyor; örnek noktası katı bir bloğa denk gelirse yanındaki açık hücrenin ışığı alınıyor (kapkara model yok). Gündüz genel parlaklık eski görünümle aynı tutuldu.
 
+### Yeni Dünya Üreticisi: Arazi ve Biyomlar
+* **Kıtalar ve okyanuslar:** Arazi artık kıtasallık, erozyon ve keskin sırt gürültülerinden oluşuyor: geniş okyanuslar, kıvrımlı kıyı şeritleri, ovalar, tepelik bölgeler ve yer yer 190 bloğa yükselen sıradağlar. Kıyılar ve biyom sınırları alan bükmeyle doğal kıvrımlı.
+* **Sarp yamaçlar ve sarkan kayalar:** Yüzeyin üzerine, dağlık bölgelerde genliği büyüyen 3B yoğunluk gürültüsü ekleniyor: dik kayalıklar, çıkıntılar ve doğal kemerler oluşuyor. Sarp yamaçlarda çimen yerine çıplak taş ve çakıl görünüyor.
+* **Nehirler:** Karada kıvrılarak akan, deniz seviyesinde sulu nehirler; çevrelerindeki araziyi vadiye çeviriyor, dağlarda kanyon oyuyor. Nehir yatağında kum, çakıl ve kil.
+* **20 biyom:** Okyanus, donmuş okyanus, nehir, donmuş nehir, sahil, karlı sahil, çayır, orman, huş ormanı, tayga, karlı tayga, karlı tundra, savan, çöl, bataklık, dağlar, karlı zirveler; nadir özel bölgeler olarak kızıl orman, dev mantar ormanı ve volkan. Biyom sıcaklık ve nem haritalarından seçiliyor; sıcaklık yükseldikçe düşüyor (dağ tepeleri karlı). Biyom şekil farkları (çöl kumulları, bataklık düzlüğü, volkan konisi ve krateri) yumuşak geçişle karışıyor.
+* **Yeni bloklar:** Kuru Çimen (savan), Çam Toprağı (tayga zemini), Kumtaşı (çöl kumunun altında). İlk ikisi çimen gibi davranıyor: toprak düşürüyor, çapayla sürülüyor, üstünde çiftlik hayvanları doğuyor.
+* Su altı tabanı biyoma göre (kum, çakıl, kil, çamur); soğuk bölgelerde su yüzeyi donuyor. Ortam sıcaklığı yeni iklimle hesaplanıyor (yüksek zirveler tehlikeli derecede soğuk).
+* **Doğma noktası:** Yeni dünyada oyuncu ağaçların bulunduğu ılıman bir biyomda (çayır, orman, huş ormanı, savan, tayga), kuru ve düz bir yerde doğuyor; yakında uygun yer yoksa arama alanı genişliyor.
+* **Harita ve F3:** Haritada yeni biyom renkleri (tayga, tundra, savan, bataklık); F3 panelinde bulunulan biyomun adı. Rüzgâr değirmeni verimi yeni biyomları da hesaba katıyor.
+* **Eski dünyalar:** Tüm dünyalar yeni üreticiye geçiyor. Değiştirilmemiş chunk'lar yeni araziyle üretiliyor; kaydedilmiş (oyuncunun değiştirdiği) chunk'lar olduğu gibi kalıyor, bu yüzden aralarında sınır görünebilir. Kayıtlı konum yeni arazinin içinde kalırsa oyuncu üstteki ilk boş yere çıkarılıyor; keşif haritası yeni araziye göre baştan keşfediliyor.
+* Chunk üretimi chunk başına ~0,3 ms (sütun bilgileri aynı sütundaki katmanlar arasında paylaşılıyor, 3B gürültü 4 bloklık ızgarada hesaplanıyor).
+
 ### Düzeltilen Hatalar
 * Envanter doluyken yerdeki eşyaya yaklaşınca eşya siliniyordu; artık yerde kalıyor ve "Envanter dolu" uyarısı çıkıyor.
 * Envanter doluyken kapatınca üretim matındaki ve imleçteki eşyalar kayboluyordu; artık oyuncunun önüne düşüyor. Sandık, fırın ya da makine kırılınca açık panel kapanırken de aynı şekilde korunuyor.

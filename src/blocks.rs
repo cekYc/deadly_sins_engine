@@ -119,6 +119,12 @@ pub const PIPE_ID: u32 = 165;
 pub const MECHANICAL_GENERATOR_ID: u32 = 166;
 pub const COPPER_CABLE_ID: u32 = 167;
 pub const ELECTRIC_LAMP_ID: u32 = 168;
+/// Savan yüzeyi (çimen gibi davranır).
+pub const DRY_GRASS_ID: u32 = 169;
+/// Tayga orman zemini (çimen gibi davranır).
+pub const PODZOL_ID: u32 = 170;
+/// Çöl kumunun altındaki kaya.
+pub const SANDSTONE_ID: u32 = 171;
 
 // --- Atlas hücreleri 172+ (otomasyon blokları ve öğütülmüş ürünler) ---
 // src/shaders/ui.frag::get_tex_id ve tools/assets/items_atlas.py ile aynı.
@@ -373,6 +379,11 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[COPPER_CABLE_ID as usize] = dynamic_column("Bakır Kablo", TEX_CABLE, TEX_CABLE, 1.0);
     b[ELECTRIC_LAMP_ID as usize] = uniform("Elektrik Lambası", TEX_LAMP_OFF, 0.8, true);
 
+    // --- Biyom yüzeyleri (dünya üreticisi) ---
+    b[DRY_GRASS_ID as usize] = tbs("Kuru Çimen", 192, 2, 193, 0.5, false);
+    b[PODZOL_ID as usize] = tbs("Çam Toprağı", 194, 2, 195, 0.5, false);
+    b[SANDSTONE_ID as usize] = tbs("Kumtaşı", 196, 196, 197, 1.0, false);
+
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
     while wl <= 106 {
@@ -572,6 +583,11 @@ pub const fn gear_order(id: u32) -> Option<u8> {
 /// Ekin bloğu mu? (buğday/patates/domates)
 #[inline]
 pub fn is_crop(id: u32) -> bool { matches!(id, 91..=93) }
+
+/// Çimen gibi davranan yüzey blokları: toprak düşürür, çapalanır, üstünde
+/// çiftlik hayvanı doğar.
+#[inline]
+pub fn is_grass_block(id: u32) -> bool { matches!(id, 1 | DRY_GRASS_ID | PODZOL_ID) }
 
 /// Ekinlerin son büyüme evresi (evre 0-3, yön bitlerinin 0-1'inde).
 pub const CROP_MAX_STAGE: u32 = 3;
@@ -833,7 +849,7 @@ pub fn get_block_hardness(block_type: u32) -> f32 {
 /// Bloğun düşmesi için gereken en düşük kazma seviyesi (0 = elle bile düşer).
 pub fn required_pickaxe_tier(block_type: u32) -> u32 {
     match block_type {
-        2 | 13 | 16 | 17 | 137 => 1, // taş, kireçtaşı, kömür, bakır, bazalt → kazma
+        2 | 13 | 16 | 17 | 137 | SANDSTONE_ID => 1, // taş, kireçtaşı, kömür, bakır, bazalt, kumtaşı → kazma
         18 | IRON_SHAFT_ID | IRON_GEAR_ID | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID
         | CONVEYOR_BELT_ID | MECHANICAL_PUMP_ID | MECHANICAL_GENERATOR_ID
         | COPPER_CABLE_ID => 2,
@@ -869,7 +885,7 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
         }
     } else if is_pick {
         match block_type {
-            2 | 13 | 16..=22 | 89 | 137 | IRON_SHAFT_ID | IRON_GEAR_ID
+            2 | 13 | 16..=22 | 89 | 137 | SANDSTONE_ID | IRON_SHAFT_ID | IRON_GEAR_ID
             | MECHANICAL_CRUSHER_ID | MECHANICAL_SAW_ID | CONVEYOR_BELT_ID
             | MECHANICAL_PUMP_ID | PIPE_ID | MECHANICAL_GENERATOR_ID
             | COPPER_CABLE_ID | ELECTRIC_LAMP_ID => tier_speed,
@@ -877,7 +893,7 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
         }
     } else if is_shovel(tool_id) {
         match block_type {
-            1 | 3 | 5 | 10 | 11 | 12 | 14 | 54 | 90 => tier_speed, // toprak sınıfı
+            1 | 3 | 5 | 10 | 11 | 12 | 14 | 54 | 90 | DRY_GRASS_ID | PODZOL_ID => tier_speed, // toprak sınıfı
             _ => 1.0,
         }
     } else if tool_id == 65 {
@@ -896,7 +912,7 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
     // Taş/maden ve uygun kazma yoksa 10 kat yavaş kır
     if matches!(
         block_type,
-        2 | 13 | 16 | 17 | 18 | 19 | IRON_SHAFT_ID | IRON_GEAR_ID
+        2 | 13 | 16 | 17 | 18 | 19 | SANDSTONE_ID | IRON_SHAFT_ID | IRON_GEAR_ID
     ) && pickaxe_tier(tool_id) == 0 {
         return 0.1;
     }

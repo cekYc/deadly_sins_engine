@@ -480,7 +480,7 @@ impl VoxelEngineApp {
                 if above1 == 0 && above2 == 0 {
                     let ground = self.get_block_global(wx, wy, sz);
                     // ÇİMENLİ açık alan: yabani çiftlik hayvanı (v0.2.3)
-                    if ground == 1 && passive_count < 10 && rnd() < 0.5 {
+                    if crate::blocks::is_grass_block(ground) && passive_count < 10 && rnd() < 0.5 {
                         let r = rnd();
                         let t = if r < 0.3 {
                             EntityType::Chicken

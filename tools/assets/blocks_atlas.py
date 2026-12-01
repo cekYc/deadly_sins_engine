@@ -834,7 +834,8 @@ def mossy_dirt(i):
 
 def crop_icon(kind, stage):
     ic = Icon()
-    rng = np.random.default_rng(12400 + stage * 17 + hash(kind) % 1000)
+    # Not: Python'un hash()'i her çalıştırmada değişir; sabit tür numarası kullanılır
+    rng = np.random.default_rng(12400 + stage * 17 + {"wheat": 101, "potato": 202, "tomato": 303}[kind])
     h = [8, 14, 21, 27][stage]
     if kind == "wheat":
         stalk = c("#5f9b3a") if stage < 3 else c("#c9a43c")

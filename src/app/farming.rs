@@ -164,7 +164,7 @@ impl VoxelEngineApp {
     /// Üstü boş olmalı. Başarılıysa true (çağıran aleti aşındırır).
     pub(crate) fn use_hoe(&mut self, x: i32, y: i32, z: i32) -> bool {
         let b = self.get_block_at(x, y, z);
-        if b != 1 && b != 3 {
+        if !crate::blocks::is_grass_block(b) && b != 3 {
             return false;
         }
         if self.get_block_at(x, y, z + 1) != 0 {

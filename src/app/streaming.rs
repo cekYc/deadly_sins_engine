@@ -527,6 +527,10 @@ impl VoxelEngineApp {
             self.camera_pos = Some(cgmath::Point3::new(sp.x, sp.y, spawn_z));
             self.prev_camera_pos = self.camera_pos;
             self.is_new_world = false;
+        } else {
+            // Kayıtlı dünya: arazi üreticisi değişmiş olabilir; oyuncu artık bir
+            // bloğun içinde kalıyorsa üstteki ilk boş yere çıkar
+            self.unstick_player();
         }
     }
 }

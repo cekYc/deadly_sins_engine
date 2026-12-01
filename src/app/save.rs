@@ -291,9 +291,10 @@ impl VoxelEngineApp {
             for it in overflow.iter() {
                 writeln!(file, "drop={},{},{},{},{},{}", p.x, p.y, p.z - 1.0, it.block_id, it.count, it.data).unwrap();
             }
-            // Keşfedilmiş harita chunk'ları (v0.2.4): exp=cx,cy,renk
+            // Keşfedilmiş harita chunk'ları: exp2=cx,cy,renk. (Eski "exp=" satırları
+            // önceki dünya üreticisinin arazisine aitti; yüklenmez, harita yeniden keşfedilir.)
             for (&(cx, cy), &color) in self.explored.iter() {
-                writeln!(file, "exp={},{},{}", cx, cy, color).unwrap();
+                writeln!(file, "exp2={},{},{}", cx, cy, color).unwrap();
             }
             // Çiftlik hayvanları (v0.2.3): tür,x,y,z,can,yavru,yavru_süresi,kırkık
             // (düşman varlıklar kaydedilmez — her oturumda yeniden doğarlar)
@@ -374,14 +375,15 @@ impl VoxelEngineApp {
         }
     }
 
-    // Orijine yakın, su üstü ve mümkün olduğunca düz bir doğma noktası bul.
+    // Orijine yakın, kuru, ılıman bir biyomda ve mümkün olduğunca düz bir doğma
+    // noktası bul. Yakında uygun yer yoksa arama alanı genişler.
     pub(crate) fn find_spawn(&self) -> cgmath::Point3<f32> {
+        use crate::world::worldgen::Biome;
         let height = crate::world::terrain::make_height_fn(self.world_seed);
         let seed = self.world_seed;
         // Kanopi çamda ±4'e kadar yayılabildiği için spawn noktasının 9×9
         // komşuluğunda ağaç adayı olmamalı (yoksa yaprakların içinde doğup
-        // sıkışıyoruz). Biyom bilinmediği için zar eşiği en yoğun biyomunki
-        // (TREE_MAX_CHANCE) — temkinli eleme.
+        // sıkışıyoruz). Zar eşiği en yoğun biyomunki (TREE_MAX_CHANCE) — temkinli eleme.
         let tree_near = |x: i32, y: i32| -> bool {
             use crate::world::terrain::{tree_candidate, TREE_CELL, TREE_MAX_CHANCE};
             for cy in (y - 4).div_euclid(TREE_CELL)..=(y + 4).div_euclid(TREE_CELL) {
@@ -394,33 +396,40 @@ impl VoxelEngineApp {
             }
             false
         };
-        let mut best = (0i32, 0i32);
-        let mut best_h = height(0, 0);
-        let mut best_score = i64::MAX;
-        let mut y = -48;
-        while y <= 48 {
-            let mut x = -48;
-            while x <= 48 {
-                let h = height(x, y);
-                if h >= 66 && h <= 88 && !tree_near(x, y) {
-                    // ne kadar düz (komşularla yükseklik farkı az) + orijine yakınlık
-                    let flat = (h - height(x + 2, y)).abs()
-                        + (h - height(x - 2, y)).abs()
-                        + (h - height(x, y + 2)).abs()
-                        + (h - height(x, y - 2)).abs();
-                    let dist = (x.abs() + y.abs()) as i64;
-                    let score = (flat as i64) * 8 + dist;
-                    if score < best_score {
-                        best_score = score;
-                        best = (x, y);
-                        best_h = h;
+        // Başlangıç için uygun biyomlar: ağaç (odun) bulunan, donma/ısı tehlikesi olmayan
+        let good_biome = |b: Biome| {
+            matches!(b, Biome::Plains | Biome::Forest | Biome::BirchForest | Biome::Savanna | Biome::Taiga)
+        };
+        for (radius, step) in [(48, 2), (160, 4), (480, 8), (1200, 16)] {
+            let mut best: Option<(i64, i32, i32, i32)> = None;
+            let mut y = -radius;
+            while y <= radius {
+                let mut x = -radius;
+                while x <= radius {
+                    if good_biome(crate::world::terrain::biome_at(seed, x, y)) {
+                        let h = height(x, y);
+                        if (66..=100).contains(&h) && !tree_near(x, y) {
+                            // ne kadar düz (komşularla yükseklik farkı az) + orijine yakınlık
+                            let flat = (h - height(x + 2, y)).abs()
+                                + (h - height(x - 2, y)).abs()
+                                + (h - height(x, y + 2)).abs()
+                                + (h - height(x, y - 2)).abs();
+                            let score = (flat as i64) * 8 + (x.abs() + y.abs()) as i64;
+                            if best.is_none_or(|b| score < b.0) {
+                                best = Some((score, x, y, h));
+                            }
+                        }
                     }
+                    x += step;
                 }
-                x += 2;
+                y += step;
             }
-            y += 2;
+            if let Some((_, x, y, h)) = best {
+                return cgmath::Point3::new(x as f32 + 0.5, y as f32 + 0.5, h as f32 + 4.0);
+            }
         }
-        cgmath::Point3::new(best.0 as f32 + 0.5, best.1 as f32 + 0.5, best_h as f32 + 4.0)
+        let h = height(0, 0);
+        cgmath::Point3::new(0.5, 0.5, h.max(64) as f32 + 4.0)
     }
 
     // Yaratıcılık modunda envantere geniş bir blok paleti koyar (40 slot dolu).
@@ -583,7 +592,7 @@ impl VoxelEngineApp {
                             self.chest_inventories.insert((cx, cy, cz), items);
                         }
                     }
-                } else if let Some(rest) = line.strip_prefix("exp=") {
+                } else if let Some(rest) = line.strip_prefix("exp2=") {
                     let n: Vec<&str> = rest.split(',').collect();
                     if n.len() >= 3 {
                         if let (Ok(cx), Ok(cy), Ok(c)) = (n[0].parse::<i32>(), n[1].parse::<i32>(), n[2].parse::<u8>()) {
@@ -772,6 +781,42 @@ mod tests {
     use crate::automation::machines::{MachineKind, MachineState};
     use crate::automation::mechanical::BlockPos;
     use crate::blocks::{MECHANICAL_CRUSHER_ID, MECHANICAL_PUMP_ID};
+
+    #[test]
+    fn spawn_is_on_dry_land_in_a_starting_biome() {
+        use crate::world::worldgen::Biome;
+        for seed in [12345u32, 424242, 7, 99, 2024] {
+            let mut app = VoxelEngineApp::default();
+            app.world_seed = seed;
+            let p = app.find_spawn();
+            let b = crate::world::terrain::biome_at(seed, p.x.floor() as i32, p.y.floor() as i32);
+            assert!(
+                matches!(b, Biome::Plains | Biome::Forest | Biome::BirchForest | Biome::Savanna | Biome::Taiga),
+                "tohum {seed}: doğma biyomu {}",
+                b.name()
+            );
+            assert!(p.z >= 70.0, "tohum {seed}: doğma noktası kuru karada olmalı (z={})", p.z);
+        }
+    }
+
+    #[test]
+    fn a_player_buried_by_new_terrain_is_lifted_to_the_surface() {
+        let mut app = VoxelEngineApp::default();
+        let mut chunk = [0u32; 4096];
+        for z in 0..10 {
+            for i in 0..256 {
+                chunk[z * 256 + i] = 2;
+            }
+        }
+        app.chunk_cache.insert((0, 0, 4), chunk);
+        // Kamera taşın içinde (ayaklar z=66)
+        app.camera_pos = Some(cgmath::Point3::new(5.5, 5.5, 67.6));
+        assert!(app.unstick_player());
+        let z = app.camera_pos.unwrap().z;
+        assert!((z - (74.0 + 1.7)).abs() < 1e-4, "taşın üstüne (z=74) çıkmalı: {z}");
+        // Açık havadaki oyuncuya dokunulmaz
+        assert!(!app.unstick_player());
+    }
 
     #[test]
     fn automation_progress_survives_player_sidecar_roundtrip() {

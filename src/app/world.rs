@@ -186,8 +186,8 @@ impl VoxelEngineApp {
                         self.spawn_drop(map_x, map_y, map_z, 45, 1);
                     }
                 }
-                // Çimen Bloğu: Toprak düşürür
-                1 => {
+                // Çimen Bloğu (ve kuru çimen, çam toprağı): Toprak düşürür
+                1 | crate::blocks::DRY_GRASS_ID | crate::blocks::PODZOL_ID => {
                     self.spawn_drop(map_x, map_y, map_z, 3, 1); // Toprak (Dirt)
                 }
                 // Uzun Çimen: %50 bitki halatı + %40 buğday tohumu (tarımın başlangıcı)
@@ -1138,6 +1138,35 @@ impl VoxelEngineApp {
     /// tepesinde başlar, kanopinin içinde sıkışmaz. Bitki/su/yerde duran ince
     /// eşyalar geçilir. Sütunda durulabilir blok yoksa (chunk yüklü değilse)
     /// fallback döner.
+    /// Oyuncu (ayak ya da baş hizası) katı bir bloğun içindeyse onu yukarıdaki
+    /// ilk iki blokluk boşluğa çıkarır. Dünya üreticisi değişen eski kayıtlarda
+    /// oyuncunun yeni arazinin içinde doğup sıkışmasını önler.
+    pub(crate) fn unstick_player(&mut self) -> bool {
+        let Some(cam) = self.camera_pos else { return false };
+        let (x, y) = (cam.x.floor() as i32, cam.y.floor() as i32);
+        let feet = (cam.z - 1.6).floor() as i32;
+        let blocks = |b: u32| {
+            b != 0
+                && b != 6
+                && !(100..=106).contains(&b)
+                && !matches!(crate::blocks::def(b).render, crate::blocks::RenderType::Cross { .. })
+        };
+        if !blocks(self.get_block_at(x, y, feet)) && !blocks(self.get_block_at(x, y, feet + 1)) {
+            return false;
+        }
+        for z in feet + 1..feet + 160 {
+            if !blocks(self.get_block_at(x, y, z)) && !blocks(self.get_block_at(x, y, z + 1)) && blocks(self.get_block_at(x, y, z - 1)) {
+                let p = cgmath::Point3::new(cam.x, cam.y, z as f32 + 1.7);
+                self.camera_pos = Some(p);
+                self.prev_camera_pos = Some(p);
+                self.player_velocity = cgmath::Vector3::new(0.0, 0.0, 0.0);
+                println!("⛏️ Oyuncu arazinin içinde kalmıştı; z={:.1} yüksekliğine çıkarıldı.", p.z);
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn settle_spawn_z(&self, x: i32, y: i32, fallback: f32) -> f32 {
         for wz in (-128..384).rev() {
             let b = self.get_block_at(x, y, wz);
