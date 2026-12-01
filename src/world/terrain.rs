@@ -1,5 +1,6 @@
 
 use crate::world::caves;
+use crate::world::flora;
 use crate::world::worldgen::{chunk_columns, is_solid, world_gen, Biome, Column, DensityGrid, WorldGen, SEA_LEVEL};
 
 // ---------------------------------------------------------------------------
@@ -24,24 +25,8 @@ pub fn feature_hash(seed: u32, x: i32, y: i32, z: i32, salt: u32) -> u32 {
     h
 }
 
-// Ağaç adayı ızgarası: dünya TREE_CELL×TREE_CELL hücrelere bölünür; her hücrede
-// hash ile jitter'lanmış EN FAZLA bir aday nokta olur. Böylece ağaçlar ne
-// satır/sütun dizilir ne de dip dibe yığılır; hücre zarı (roll) biyom
-// yoğunluğuyla karşılaştırılıp adayın gerçek ağaca dönüşmesine karar verilir.
-pub const TREE_CELL: i32 = 5;
-
-/// Bir hücrenin aday noktası: (global_x, global_y, zar 0..999).
-pub fn tree_candidate(seed: u32, cell_x: i32, cell_y: i32) -> (i32, i32, u32) {
-    let h = feature_hash(seed, cell_x, cell_y, 0, 0xA6C3);
-    let gx = cell_x * TREE_CELL + (h % TREE_CELL as u32) as i32;
-    let gy = cell_y * TREE_CELL + ((h >> 8) % TREE_CELL as u32) as i32;
-    let roll = (h >> 16) % 1000;
-    (gx, gy, roll)
-}
-
-/// Hücre başına ağaç zarı eşiği — en yoğun biyomun (kızıl orman) üst sınırı.
-/// find_spawn temkinli tarama için de bunu kullanır.
-pub const TREE_MAX_CHANCE: u32 = 420;
+// Ağaç adayı ızgarası ve ağaç türleri: src/world/flora.rs
+pub use crate::world::flora::{tree_candidate, TREE_CELL, TREE_MAX_CHANCE, TREE_REACH};
 
 // ============================================================================
 //  PROSEDÜREL YAPILAR (v0.2.4 "Keşif Çağı")
@@ -411,25 +396,6 @@ fn solid_block(wg: &WorldGen, col: &Column, x: i32, y: i32, z: i32, depth: i32, 
     }
 }
 
-/// Ağaç yoğunluğu (‰) ve türü (gövde bloğu) — biyoma göre.
-fn tree_kind(seed: u32, biome: Biome, gx: i32, gy: i32) -> (u32, u32) {
-    let sub = feature_hash(seed, gx, gy, 0, 0x7E11) % 100;
-    match biome {
-        Biome::Forest => (340, if sub < 72 { 4 } else if sub < 94 { 34 } else { 33 }),
-        Biome::BirchForest => (330, if sub < 86 { 34 } else { 4 }),
-        Biome::Taiga => (300, if sub < 92 { 33 } else { 34 }),
-        Biome::SnowyTaiga => (230, 33),
-        Biome::Plains => (35, if sub < 85 { 4 } else { 34 }),
-        Biome::Savanna => (40, 4),
-        Biome::Swamp => (140, 4),
-        Biome::Mountains => (60, 33),
-        Biome::SnowyTundra => (6, 33),
-        Biome::CrimsonForest => (420, 139),
-        Biome::MushroomForest => (300, 142),
-        _ => (0, 0),
-    }
-}
-
 pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32) -> [u32; 4096] {
     let wg = world_gen(seed);
     let cols = chunk_columns(&wg, chunk_x, chunk_y);
@@ -527,109 +493,10 @@ pub fn worker_generate_chunk(chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32
         }
     }
 
-    // === YÜZEY BİTKİLERİ (arazi tepesinin bir üstü) ===
-    for ly in 0..16i32 {
-        for lx in 0..16i32 {
-            let col = cols.at(lx, ly);
-            let top = tops[(ly * 16 + lx) as usize];
-            let pz = top + 1;
-            if pz < z0 || pz > z0 + 15 || pz <= SEA_LEVEL || col.slope > 1.4 {
-                continue;
-            }
-            let (gx, gy) = (chunk_x * 16 + lx, chunk_y * 16 + ly);
-            let ground = solid_block(&wg, col, gx, gy, top, 0, false);
-            let k = (ly * 16 + lx) as usize;
-            if !crate::blocks::is_grass_block(ground)
-                || caves::is_carved_at(&wg, col, cols.min_near_surface[k], gx, gy, top, top)
-            {
-                continue;
-            }
-            let idx = (((pz - z0) << 8) | (ly << 4) | lx) as usize;
-            if data[idx] & 0xFF != 0 {
-                continue;
-            }
-            let patch = wg.patch(gx, gy, 7.0) * 0.5 + 0.5;
-            let base = match col.biome {
-                Biome::Plains | Biome::Savanna => 260.0,
-                Biome::Forest | Biome::BirchForest | Biome::Swamp => 200.0,
-                Biome::Taiga => 120.0,
-                _ => 90.0,
-            };
-            let density = (patch.clamp(0.0, 1.0).powf(1.5) * base) as u32;
-            if feature_hash(seed, gx, gy, 0, 0xF10A) % 1000 >= density {
-                continue;
-            }
-            let kind = feature_hash(seed, gx, gy, 1, 0xF10B) % 100;
-            let plant = if kind >= 95 {
-                44 // çakıl taşı
-            } else {
-                match col.biome {
-                    Biome::Forest | Biome::BirchForest | Biome::Swamp | Biome::Taiga | Biome::MushroomForest => {
-                        if kind < 24 {
-                            27 // eğrelti
-                        } else if kind < 32 {
-                            30 // kırmızı mantar
-                        } else if kind < 40 {
-                            31 // kahverengi mantar
-                        } else if kind < 56 && col.biome != Biome::Taiga {
-                            29 // meyveli çalı
-                        } else if col.biome == Biome::Swamp && kind < 66 {
-                            32 // sazlık
-                        } else {
-                            26 // uzun çimen
-                        }
-                    }
-                    Biome::Savanna => {
-                        if kind < 80 { 26 } else { 28 }
-                    }
-                    _ => {
-                        if kind < 72 { 26 } else { 28 }
-                    }
-                }
-            };
-            data[idx] = (data[idx] & 0x00FF_0000) | plant;
-        }
-    }
-
-    // === AĞAÇLAR: jitter'lı TREE_CELL ızgarasındaki adaylar (kanopi komşu
-    // chunk'a taşabildiği için -5..+20 penceresi) ===
-    let mut trees: Vec<(i32, i32, i32, u32)> = Vec::new();
-    let (win_x0, win_x1) = (chunk_x * 16 - 5, chunk_x * 16 + 20);
-    let (win_y0, win_y1) = (chunk_y * 16 - 5, chunk_y * 16 + 20);
-    for cell_y in win_y0.div_euclid(TREE_CELL)..=win_y1.div_euclid(TREE_CELL) {
-        for cell_x in win_x0.div_euclid(TREE_CELL)..=win_x1.div_euclid(TREE_CELL) {
-            let (tgx, tgy, roll) = tree_candidate(seed, cell_x, cell_y);
-            let (tx, ty) = (tgx - chunk_x * 16, tgy - chunk_y * 16);
-            if !(-5..=20).contains(&tx) || !(-5..=20).contains(&ty) {
-                continue;
-            }
-            let inside = (0..16).contains(&tx) && (0..16).contains(&ty);
-            let raw = if inside { *cols.at(tx, ty) } else { wg.column_raw(tgx, tgy) };
-            let (chance, kind) = tree_kind(seed, raw.biome, tgx, tgy);
-            if roll >= chance {
-                continue;
-            }
-            let col = if inside { raw } else { wg.column(tgx, tgy) };
-            if col.slope > 1.4 {
-                continue;
-            }
-            let tz = if inside { tops[(ty * 16 + tx) as usize] } else { wg.top_solid(&col, tgx, tgy) };
-            if tz <= SEA_LEVEL || tz > 150 {
-                continue;
-            }
-            let ground = solid_block(&wg, &col, tgx, tgy, tz, 0, false);
-            let near = if inside { cols.min_near_surface[(ty * 16 + tx) as usize] } else { caves::min_near_surface(&wg, tgx, tgy) };
-            if (!crate::blocks::is_grass_block(ground) && ground != SNOW) || caves::is_carved_at(&wg, &col, near, tgx, tgy, tz, tz) {
-                continue;
-            }
-            // Kanopi bu chunk'ın z aralığına değmiyorsa atla
-            if tz + 12 < z0 || tz > z0 + 15 {
-                continue;
-            }
-            trees.push((tx, ty, tz, kind));
-        }
-    }
-    draw_trees(&mut data, chunk_x, chunk_y, chunk_z, seed, &trees);
+    // === BİTKİ ÖRTÜSÜ VE AĞAÇLAR (src/world/flora.rs) ===
+    let surface = |col: &Column, x: i32, y: i32, z: i32| solid_block(&wg, col, x, y, z, 0, false);
+    flora::place_ground_cover(&wg, seed, &cols, &tops, chunk3, &mut data, &surface);
+    flora::place_trees(&wg, seed, &cols, &tops, chunk3, &mut data, &surface);
 
     // === PROSEDÜREL YAPILAR: chunk'la kesişenleri uygula ===
     let height_at = |x: i32, y: i32| -> i32 {
@@ -709,100 +576,6 @@ pub fn structure_ground(gx: i32, gy: i32, height_at: &impl Fn(i32, i32) -> i32) 
     (spread <= 4).then_some(ez)
 }
 
-/// Ağaçları çizer (tx, ty chunk-yerel; tz gövdenin bastığı zemin).
-fn draw_trees(data: &mut [u32; 4096], chunk_x: i32, chunk_y: i32, chunk_z: i32, seed: u32, trees: &[(i32, i32, i32, u32)]) {
-    for &(tx, ty, tz, tree_type) in trees {
-        let trunk_height = match tree_type {
-            33 => 8,  // Çam
-            34 => 7,  // Huş
-            139 => 7, // Kızıl Kütük
-            142 => 5, // Dev Mantar sapı
-            _ => 5,   // Meşe
-        };
-
-        // Gövde
-        for h in 1..=trunk_height {
-            let global_z = tz + h;
-            if global_z >= chunk_z * 16 && global_z < (chunk_z + 1) * 16 && (0..16).contains(&tx) && (0..16).contains(&ty) {
-                let local_z = global_z - chunk_z * 16;
-                let block_index = (local_z * 256) + (ty * 16) + tx;
-                let current = data[block_index as usize];
-                data[block_index as usize] = (current & 0xF0FF_FF00) | (tree_type & 0xFF) | (15 << 24);
-            }
-        }
-
-        // DEV MANTAR ŞAPKASI: yaprak yerine iki katlı blok şapka
-        if tree_type == 142 {
-            let gtx = chunk_x * 16 + tx;
-            let gty = chunk_y * 16 + ty;
-            let cap = if feature_hash(seed, gtx, gty, 0, 0x0CAB) % 2 == 0 { 143 } else { 144 };
-            for (dz, radius) in [(trunk_height + 1, 2i32), (trunk_height + 2, 1i32)] {
-                let lz = tz + dz;
-                if lz >= chunk_z * 16 && lz < (chunk_z + 1) * 16 {
-                    let local_z = lz - chunk_z * 16;
-                    for ly in ty - radius..=ty + radius {
-                        for lx in tx - radius..=tx + radius {
-                            if radius > 1 && (lx - tx).abs() == radius && (ly - ty).abs() == radius {
-                                continue;
-                            }
-                            if (0..16).contains(&lx) && (0..16).contains(&ly) {
-                                let bi = (local_z * 256) + (ly * 16) + lx;
-                                if data[bi as usize] & 0xFF == 0 {
-                                    data[bi as usize] = (data[bi as usize] & 0xF0FF_FF00) | cap | (15 << 24);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-
-        // Yapraklar
-        let leaf_start_z = tz + 3;
-        let leaf_end_z = tz + trunk_height + 2;
-        for lz in leaf_start_z..=leaf_end_z {
-            if lz < chunk_z * 16 || lz >= (chunk_z + 1) * 16 {
-                continue;
-            }
-            let local_z = lz - chunk_z * 16;
-            let mut radius = 2;
-            if tree_type == 33 {
-                radius = 1 + (leaf_end_z - lz) / 2; // çam: konik
-            } else if lz >= leaf_end_z - 1 {
-                radius = 1;
-            }
-            for ly in ty - radius..=ty + radius {
-                for lx in tx - radius..=tx + radius {
-                    if lx == tx && ly == ty && lz <= tz + trunk_height {
-                        continue; // gövde
-                    }
-                    if tree_type != 33 {
-                        if (lx - tx).abs() == radius && (ly - ty).abs() == radius && (lz >= leaf_end_z - 1 || lz == leaf_start_z) {
-                            continue;
-                        }
-                    } else if (lx - tx).abs() == radius && (ly - ty).abs() == radius && radius > 1 {
-                        continue;
-                    }
-                    if (0..16).contains(&lx) && (0..16).contains(&ly) {
-                        let leaf_type = match tree_type {
-                            33 => 41,   // Çam Yaprağı
-                            34 => 40,   // Huş Yaprağı
-                            139 => 140, // Kızıl Yaprak
-                            _ => 7,     // Meşe Yaprağı
-                        };
-                        let block_index = (local_z * 256) + (ly * 16) + lx;
-                        let current = data[block_index as usize];
-                        if current & 0xFF == 0 {
-                            data[block_index as usize] = (current & 0xF0FF_FF00) | leaf_type | (15 << 24);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,19 +607,6 @@ mod tests {
             }
         }
         assert!(changed >= 99, "seed değişimi hash'i etkilemedi ({changed}/100)");
-    }
-
-    /// Ağaç adayı kendi ızgara hücresinin içinde kalmalı (jitter taşmasın).
-    #[test]
-    fn tree_candidate_stays_in_cell() {
-        for cy in -10..10 {
-            for cx in -10..10 {
-                let (gx, gy, roll) = tree_candidate(99, cx, cy);
-                assert!(gx >= cx * TREE_CELL && gx < (cx + 1) * TREE_CELL, "x taştı");
-                assert!(gy >= cy * TREE_CELL && gy < (cy + 1) * TREE_CELL, "y taştı");
-                assert!(roll < 1000);
-            }
-        }
     }
 
     /// Chunk'ın arazisi üretici tepesiyle tutarlı: tepe dolu, üstü (bitki ve

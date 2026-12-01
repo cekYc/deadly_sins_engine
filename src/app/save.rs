@@ -381,16 +381,20 @@ impl VoxelEngineApp {
         use crate::world::worldgen::Biome;
         let height = crate::world::terrain::make_height_fn(self.world_seed);
         let seed = self.world_seed;
-        // Kanopi çamda ±4'e kadar yayılabildiği için spawn noktasının 9×9
-        // komşuluğunda ağaç adayı olmamalı (yoksa yaprakların içinde doğup
-        // sıkışıyoruz). Zar eşiği en yoğun biyomunki (TREE_MAX_CHANCE) — temkinli eleme.
+        // Ağaç tepeleri gövdeden TREE_REACH bloğa kadar yayılabildiği için doğma
+        // noktasının yakınında gerçek bir ağaç olmamalı (yoksa yaprakların içinde
+        // doğup sıkışıyoruz).
         let tree_near = |x: i32, y: i32| -> bool {
-            use crate::world::terrain::{tree_candidate, TREE_CELL, TREE_MAX_CHANCE};
-            for cy in (y - 4).div_euclid(TREE_CELL)..=(y + 4).div_euclid(TREE_CELL) {
-                for cx in (x - 4).div_euclid(TREE_CELL)..=(x + 4).div_euclid(TREE_CELL) {
+            use crate::world::flora::{tree_candidate, tree_choice, TREE_CELL, TREE_REACH};
+            let r = TREE_REACH;
+            for cy in (y - r).div_euclid(TREE_CELL)..=(y + r).div_euclid(TREE_CELL) {
+                for cx in (x - r).div_euclid(TREE_CELL)..=(x + r).div_euclid(TREE_CELL) {
                     let (gx, gy, roll) = tree_candidate(seed, cx, cy);
-                    if roll < TREE_MAX_CHANCE && (gx - x).abs() <= 4 && (gy - y).abs() <= 4 {
-                        return true;
+                    if (gx - x).abs() <= r && (gy - y).abs() <= r {
+                        let biome = crate::world::terrain::biome_at(seed, gx, gy);
+                        if tree_choice(seed, biome, gx, gy, roll, 0).is_some() {
+                            return true;
+                        }
                     }
                 }
             }

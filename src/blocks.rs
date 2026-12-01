@@ -130,6 +130,15 @@ pub const GRANITE_ID: u32 = 172;
 pub const ANDESITE_ID: u32 = 173;
 /// Derinlerin (z < ~0) ana kayacı.
 pub const SLATE_ID: u32 = 174;
+/// Çiçekler ve çöl bitkileri (çapraz bitki).
+pub const POPPY_ID: u32 = 175;
+pub const DAISY_ID: u32 = 176;
+pub const DANDELION_ID: u32 = 177;
+pub const LAVENDER_ID: u32 = 178;
+pub const CORNFLOWER_ID: u32 = 179;
+pub const DEAD_BUSH_ID: u32 = 180;
+/// Çölde kum üstünde biten sütun bitki.
+pub const CACTUS_ID: u32 = 181;
 
 // --- Atlas hücreleri 172+ (otomasyon blokları ve öğütülmüş ürünler) ---
 // src/shaders/ui.frag::get_tex_id ve tools/assets/items_atlas.py ile aynı.
@@ -391,6 +400,13 @@ pub static BLOCKS: LazyLock<[BlockDef; 256]> = LazyLock::new(|| {
     b[GRANITE_ID as usize] = uniform("Granit", 198, 1.6, false);
     b[ANDESITE_ID as usize] = uniform("Andezit", 199, 1.6, false);
     b[SLATE_ID as usize] = uniform("Koyu Kayrak", 200, 2.2, false);
+    b[POPPY_ID as usize] = cross("Gelincik", 201, 0.0, 0.8, 0.12);
+    b[DAISY_ID as usize] = cross("Papatya", 202, 0.0, 0.8, 0.12);
+    b[DANDELION_ID as usize] = cross("Karahindiba", 203, 0.0, 0.75, 0.12);
+    b[LAVENDER_ID as usize] = cross("Lavanta", 204, 0.0, 0.95, 0.1);
+    b[CORNFLOWER_ID as usize] = cross("Peygamber Çiçeği", 205, 0.0, 0.8, 0.12);
+    b[DEAD_BUSH_ID as usize] = cross("Kuru Çalı", 206, 0.0, 0.8, 0.1);
+    b[CACTUS_ID as usize] = column("Kaktüs", 207, 208, 0.4, false);
 
     // --- Su seviyeleri (akış) ---
     let mut wl = 100;
@@ -909,7 +925,7 @@ pub fn get_tool_speed_multiplier(tool_id: u32, block_type: u32) -> f32 {
         // Makas: yaprak/bitki kırpma aracı (bu görevi kılıçtan devraldı)
         match block_type {
             7 | 40 | 41 | 140 => 6.0,
-            26..=32 => 4.0,
+            26..=32 | POPPY_ID..=DEAD_BUSH_ID => 4.0,
             _ => 1.0,
         }
     } else {

@@ -77,6 +77,14 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 * **Cevher damarları:** Cevherler artık tek tek serpilmiş bloklar değil, birkaç bloktan oluşan damarlar; sıklıkları derinliğe göre değişiyor: kömür sığda (en çok z≈70), bakır orta derinlikte (z≈30), demir derinde (z≈-24, yüzeye yakın az), obsidyen en dipte (z < -60).
 * Derin mağara tavanlarında seyrek **Işık Taşı**: karanlık mağaralarda yön bulmayı kolaylaştırıyor ve yeni ışık motoruyla etrafını aydınlatıyor.
 
+### Yeni Dünya Üreticisi: Ağaçlar ve Bitki Örtüsü
+* **12 ağaç biçimi:** Meşe, dallı ulu meşe, huş, uzun huş, katmanlı ladin, uzun ladin, eğri gövdeli ve yayvan tepeli savan ağacı, yaprakları sarkan bataklık meşesi, kızıl ağaç, benekli kubbe şapkalı kırmızı ve yassı şapkalı kahverengi dev mantar, çalı ve yere devrilmiş kütükler. Her ağacın boyu, dalları ve tepe biçimi konumuna göre değişiyor; kenarları düzensiz.
+* **Biyoma göre orman:** Ormanlarda meşe ve huş karışık, huş ormanında uzun huşlar, taygada ladinler ve devrik kütükler, savanda seyrek savan ağaçları, çayırda yalnız duran ulu meşeler, dağlarda ağaç sınırına (z≈130) kadar ladinler.
+* **Çiçek tarlaları:** Yeni çiçekler (Gelincik, Papatya, Karahindiba, Lavanta, Peygamber Çiçeği) çayır, orman ve dağ yamaçlarında tek türden öbekler halinde; lavanta yalnızca ılık bölgelerde.
+* **Çöl ve soğuk bölge bitkileri:** Çölde 1–3 blok boyunda **Kaktüs** ve **Kuru Çalı**; tundrada seyrek kuru çalı.
+* **Zemin örtüsü:** Çimen öbekleri, taygada eğrelti ve meyveli çalı, ormanda mantar, bataklıkta ve nehir/göl kıyısında 1–2 blok boyunda sazlık, dev mantar ormanında mantar halısı.
+* Yeni bitkiler makasla hızlı toplanıyor, kırılınca kendini düşürüyor; altındaki blok kırılınca düşüyor. Doğma noktası artık gerçek ağaçların tepe genişliğine göre seçiliyor (yaprakların içinde doğulmuyor).
+
 ### Düzeltilen Hatalar
 * Envanter doluyken yerdeki eşyaya yaklaşınca eşya siliniyordu; artık yerde kalıyor ve "Envanter dolu" uyarısı çıkıyor.
 * Envanter doluyken kapatınca üretim matındaki ve imleçteki eşyalar kayboluyordu; artık oyuncunun önüne düşüyor. Sandık, fırın ya da makine kırılınca açık panel kapanırken de aynı şekilde korunuyor.

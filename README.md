@@ -21,7 +21,9 @@
 - 🌾 **Tarım, Hayvancılık ve Mevsimler:** Dinamik mevsim döngüsüne entegre tarım (çapa, su tahliyesi, ıslaklık, buğday, patates, domates). Dört ayaklı, üreyebilen pasif hayvanlar (İnek, Koyun, Domuz, Tavuk) ve kapsamlı bir açlık/beslenme sistemi.
 - 🔥 **Termodinamik (Isı) ve İleri Metalürji:** Dinamik ısı yayılımı, yakıt türüne ve ateş sıcaklığına göre kaliteli/kalitesiz fırınlama işlemleri. İşlenen materyallerden üretilen eşyaların başlangıç dayanıklılığının, fırın ustalığına bağlı olması.
 - 🎒 **Modern Envanter & Üretim:** Yuvarlatılmış panelli, ipuçlu, izometrik ikonlu envanter penceresi (zırh, oyuncu durumu, üretim matı, 3×10 çanta, hotbar). Yaratıcı modda sekmeli eşya kataloğu, Türkçe arama, kaydırma ve çöp kutusu. Shift + tık ile hızlı taşıma, "Üretim matı" tabanlı Exact Match üretim sistemi.
-- 🧭 **Zengin Keşif:** Volkan, Kızıl Orman, Dev Mantar Ormanı gibi yeni biyomlar; terk edilmiş evler, tapınaklar ve yeraltı mağara şehirleri gibi prosedürel yapılar. Dürbün ve harita ile derinlemesine bir keşif hissi.
+- 🌍 **Yeni Dünya Üreticisi:** Kıtalar, okyanuslar, nehirler, sarp yamaçlı sıradağlar ve 20 biyom (çayır, orman, huş ormanı, tayga, karlı tundra, savan, çöl, bataklık, karlı zirveler, volkan, kızıl orman, dev mantar ormanı...). Birbirine bağlanan tünel ağları, büyük mağara salonları, yeraltı gölleri, en dipte lav denizi; derinliğe göre değişen cevher damarları ve yeni kayaçlar. Biyoma özgü 12 ağaç biçimi, çiçek tarlaları, kaktüsler.
+- 💡 **Yeni Işık Motoru:** Yumuşak ışık ve köşe gölgesi, lav/ışık taşı/lambadan renkli ışık, gölgelere ve mağara ağızlarına sızan gün ışığı; her blok değişikliğinde doğru güncellenen ışık.
+- 🧭 **Zengin Keşif:** Terk edilmiş evler, kuleler, tapınaklar, madenler ve yeraltı mağara şehirleri gibi prosedürel yapılar. Dürbün ve harita ile derinlemesine bir keşif hissi.
 
 ## 🚀 Son Güncellemeler (v0.2.3 - Tarım, Hayvancılık & Keşif Çağı)
 
