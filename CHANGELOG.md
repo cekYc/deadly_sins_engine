@@ -4,7 +4,7 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 
 ---
 
-## [Yayınlanmamış] — "Performans & Yeni Görünüm"
+## [v0.3.0] - 2026-12-01 — "Yeni Dünya & Işık"
 
 ### Performans (FPS)
 * **İki kare uçuşta (frames in flight):** CPU bir sonraki kareyi hazırlarken GPU öncekini çiziyor; eskiden her karenin başında GPU'nun bitmesi bekleniyordu.

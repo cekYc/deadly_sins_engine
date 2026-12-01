@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://img.shields.io/badge/Versiyon-Beta_v0.2.3-blue.svg?style=for-the-badge" alt="Versiyon" />
+  <img src="https://img.shields.io/badge/Versiyon-Alpha_v0.3.0-blue.svg?style=for-the-badge" alt="Versiyon" />
   <img src="https://img.shields.io/badge/Dil-Rust-orange.svg?style=for-the-badge" alt="Rust" />
   <img src="https://img.shields.io/badge/API-Vulkan-red.svg?style=for-the-badge" alt="Vulkan" />
   
@@ -25,14 +25,16 @@
 - 💡 **Yeni Işık Motoru:** Yumuşak ışık ve köşe gölgesi, lav/ışık taşı/lambadan renkli ışık, gölgelere ve mağara ağızlarına sızan gün ışığı; her blok değişikliğinde doğru güncellenen ışık.
 - 🧭 **Zengin Keşif:** Terk edilmiş evler, kuleler, tapınaklar, madenler ve yeraltı mağara şehirleri gibi prosedürel yapılar. Dürbün ve harita ile derinlemesine bir keşif hissi.
 
-## 🚀 Son Güncellemeler (v0.2.3 - Tarım, Hayvancılık & Keşif Çağı)
+## 🚀 Son Güncellemeler (v0.3.0 - Yeni Dünya & Işık)
 
-- **Mevsimler ve Tarım:** Mevsim döngüsü ile ekinlerin büyüme hızları entegre edildi. Kürek, çapa ve kova dinamikleri eklendi.
-- **Hayvancılık Sistemi:** Domuz, inek, koyun, tavuk modelleri; yapay zeka ile otlama, kaçış ve üreme mekanikleri getirildi.
-- **Keşif ve Yapılar:** Volkan ve Dev Mantar Ormanları eklendi. Prosedürel yeryüzü/yeraltı yapıları ve ganimet sandıkları oyuna entegre edildi.
-- **Genişletilmiş Açlık:** Çeşitli yiyecek türleri, fırın kalitesine göre besleyicilik ve geniş kapsamlı tokluk mekaniği sağlandı.
+- **Yeni Işık Motoru:** Yumuşak ışık ve köşe gölgesi, lav, ışık taşı, kamp ateşi ve lambadan renkli ışık; gölgelere ve mağara ağızlarına sızan gün ışığı, her blok değişikliğinde doğru güncellenen ışık.
+- **Yeni Dünya Üreticisi:** Kıtalar, okyanuslar, nehirler, sarp yamaçlı sıradağlar ve 20 biyom; savan, tayga, tundra, bataklık ve karlı zirveler dahil.
+- **Mağaralar ve Cevherler:** Birbirine bağlanan tünel ağları, büyük salonlar, derin yarıklar, yeraltı gölleri ve lav cepleri, en dipte lav denizi; derinliğe göre değişen cevher damarları; granit, andezit ve koyu kayrak.
+- **Ağaçlar ve Bitki Örtüsü:** 12 ağaç biçimi (dallı ulu meşe, savan ağacı, uzun ladin, dev mantarlar...), çiçek tarlaları, kaktüs ve kuru çalı.
+- **Yeni Görünüm ve Arayüz:** Sıfırdan üretilmiş dokular ve sesler, yeni envanter (hayatta kalma ve yaratıcı), yeni menüler, oyun içi bildirimler ve ölüm ekranı.
+- **Performans:** İki kare uçuşta, ekran kartı belleğinde mesh, görüş konisi elemesi, ayarlanabilir görüş mesafesi ve ekran yenileme hızına kilitlenmeyen FPS.
 
-*(Daha eski sürümler için: Co-op Modu (v0.2.1), Isı Tabanlı Fırın (v0.2.2), Entity Sistemi (v0.2.0) güncellemelerine dair detaylar `CHANGELOG.md` dosyasında bulunabilir.)*
+*(Daha eski sürümler için: Tarım, Hayvancılık & Keşif Çağı (v0.2.3), Isı Tabanlı Fırın (v0.2.2), Co-op Modu (v0.2.1), Entity Sistemi (v0.2.0) güncellemelerine dair detaylar `CHANGELOG.md` dosyasında bulunabilir.)*
 
 ## 💻 Sistem Gereksinimleri
 

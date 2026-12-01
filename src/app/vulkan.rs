@@ -275,7 +275,7 @@ impl VoxelEngineApp {
             return;
         }
         let window_attributes = Window::default_attributes()
-            .with_title("Project M - Alpha v0.2.3")
+            .with_title(format!("Project M - Alpha v{}", env!("CARGO_PKG_VERSION")))
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
 
         let window = event_loop

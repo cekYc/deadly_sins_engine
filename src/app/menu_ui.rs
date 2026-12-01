@@ -224,7 +224,7 @@ impl VoxelEngineApp {
         let title_h = 46.0 * u;
         let top = ((h - (title_h + block)) / 2.0).max(8.0 * u);
         l.text("PROJECT M", cx, top + 14.0 * u, 28.0 * u, TEXT, Align::Center);
-        l.text("ALPHA v0.2.3", cx, top + 34.0 * u, 7.5 * u, [1.0, 0.30, 0.22, 1.0], Align::Center);
+        l.text(format!("ALPHA v{}", env!("CARGO_PKG_VERSION")), cx, top + 34.0 * u, 7.5 * u, [1.0, 0.30, 0.22, 1.0], Align::Center);
         let x = cx - bw / 2.0;
         let mut y = top + title_h;
         let items = [
