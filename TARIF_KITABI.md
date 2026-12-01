@@ -1,4 +1,4 @@
-# Project M — Tarif Kitabı (Alpha v0.2.3)
+# Project M — Tarif Kitabı (Alpha v0.3.0)
 
 Bu kitap, oyundaki tüm üretim tariflerini, fırın işleme süreçlerini ve onarım
 bilgilerini içerir. Üretim matı tarifleri **tam eşleşme** ister: matta tarifte
@@ -95,6 +95,7 @@ metalin **kalitesi** aletin başlangıç dayanıklılığını belirler!
 | Kürek (4 kademe) | 1 malzeme + 1 Çubuk + 1 Halat | Toprak/kum/çakıl hızlı kazma |
 | **Çapa** (4 kademe) | 2 malzeme + 1 Çubuk + 1 Halat | Çim/toprağı **Sürülmüş Toprak** yapar |
 | **Ekmek** | 3 Buğday | +40 tokluk — en iyi bitkisel yemek |
+| **Ekmek** (v0.3.0) | 2 Un | Unu Mekanik Kırıcı buğdaydan üretir |
 
 > Kademe malzemeleri diğer aletlerle aynı: Keskin Çakmak Taşı → İşlenmiş
 > Bakır → İşlenmiş Demir → Keskinleştirilmiş Obsidyen. Çapa tarifi kılıçla
@@ -126,6 +127,7 @@ Fırın "koy ve bekle" değildir; **süreci sen yönetirsin**:
 | Kalas | ~700° | 20 sn |
 | **Kütük** | ~800° | 35 sn |
 | **Kömür** | ~1100° | 60 sn |
+| Kömür Tozu (v0.3.0) | ~1100° | 35 sn |
 
 ### İşleme Tarifleri
 | Girdi | Çıktı | İdeal Bant | Süre | Önerilen Yakıt |
@@ -135,6 +137,8 @@ Fırın "koy ve bekle" değildir; **süreci sen yönetirsin**:
 | Kırık Taş | **Taş** | 650–1000° | 15 sn | Kütük |
 | Ham Bakır Cevheri | İşlenmiş Bakır | 750–950° | 20 sn | **Kütük** |
 | Ham Demir Cevheri | İşlenmiş Demir | 1000–1200° | 25 sn | **Kömür** (şart) |
+| Kırılmış Bakır Cevheri (v0.3.0) | İşlenmiş Bakır | 750–950° | **12 sn** | **Kütük** |
+| Kırılmış Demir Cevheri (v0.3.0) | İşlenmiş Demir | 1000–1200° | **15 sn** | **Kömür** (şart) |
 | Çiğ Tavuk Eti | Pişmiş Tavuk (+35) | 550–800° | 12 sn | Kalas / Kütük |
 | Çiğ Domuz Eti | Pişmiş Domuz (+45) | 600–850° | 14 sn | Kalas / Kütük |
 | Çiğ Biftek | Pişmiş Biftek (+50) | 600–850° | 14 sn | Kalas / Kütük |
@@ -238,6 +242,65 @@ Toplanan yaprak bir süre sonra (kış hariç) yeniden meyve verir.
 * Yan yana iki kapı koyarsan menteşeler otomatik karşıt olur → **çift kanat**.
 * Sağ tık: aç/kapa (menteşe animasyonuyla). Açık kapının boş kısmından
   rahatça geçersin; kapalı kapı ince panel gibi yer kaplar.
+
+---
+
+## 9. Mekanik ve Elektrik (v0.3.0)
+
+Makineler **dönme gücüyle** çalışır. Güç bir kaynaktan şaftlar ve dişliler
+boyunca makineye taşınır; jeneratör bu gücü elektriğe çevirir.
+
+### Güç Kaynakları ve Aktarım
+| Ürün | Malzemeler | İşe yarar |
+|---|---|---|
+| Ahşap Şaft ×2 | 2 Kalas + 1 Çubuk | Gücü düz bir hat boyunca taşır |
+| Demir Şaft ×2 | 2 İşlenmiş Demir + 2 Çubuk + 1 Halat | Ahşap şafttan 3 kat fazla yük taşır |
+| Küçük Ahşap Dişli | 4 Kalas + 2 Halat | Yön ve hız değiştirir |
+| Büyük Ahşap Dişli | 8 Kalas + 4 Çubuk + 2 Halat | Küçük dişliden büyüğe geçişte devir yarıya iner, tersinde ikiye katlanır |
+| Demir Dişli | 4 İşlenmiş Demir + 1 İşlenmiş Bakır + 1 Çubuk | Makinelerin ortak parçası, yüksek yük |
+| **Su Çarkı** | 8 Kalas + 1 Ahşap Şaft + 2 Halat | Çevresinde akan su olunca döner |
+| **Yel Değirmeni Göbeği** | 6 Kalas + 1 Demir Şaft + 1 Küçük Ahşap Dişli | Kanatlar takılınca rüzgârla döner |
+| Yel Değirmeni Kanadı ×2 | 3 Kalas + 2 Çubuk + 1 Halat | Göbeğin çevresine takılır |
+
+> Ahşap parçalarda kalas türü önemli değil ama tek tarifte **tek tür** kullanılır.
+> Yel değirmeninin verimi rüzgâra, yüksekliğe, çevresinin açıklığına ve biyoma
+> bağlıdır: açık arazide ve yüksekte daha hızlı, ormanda daha yavaş döner.
+
+### Makineler
+| Ürün | Malzemeler | İşe yarar |
+|---|---|---|
+| **Mekanik Kırıcı** | 8 Taş + 4 İşlenmiş Demir + 1 Demir Dişli | Cevher ve tahıl öğütür |
+| **Mekanik Testere** | 6 Meşe Kalas + 3 İşlenmiş Demir + 1 Demir Dişli | Kütük ve kalas keser — çalışırken dokunana zarar verir! |
+| Konveyör Bandı ×4 | 6 Meşe Kalas + 2 İşlenmiş Demir + 1 Halat | Güç verilince üstündeki eşyaları taşır |
+| **Mekanik Pompa** | 6 İşlenmiş Demir + 2 İşlenmiş Bakır + 1 Demir Dişli | Suyu boru hattı boyunca iletir |
+| Bakır Boru ×4 | 3 İşlenmiş Bakır | Pompanın su hattı |
+
+### Elektrik
+| Ürün | Malzemeler | İşe yarar |
+|---|---|---|
+| **Mekanik Jeneratör** | 6 İşlenmiş Bakır + 4 İşlenmiş Demir + 1 Demir Dişli + 1 Demir Şaft | Dönme gücünü elektriğe çevirir |
+| Bakır Kablo ×6 | 3 İşlenmiş Bakır + 1 Halat | Jeneratörü tüketicilere bağlar |
+| **Elektrik Lambası** | 2 Bakır Kablo + 4 Cam + 1 İşlenmiş Demir | Ağda güç varken yanar, ışık saçar |
+
+### Makine İşleme Tarifleri
+| Makine | Girdi | Çıktı | Süre |
+|---|---|---|---|
+| Kırıcı | Ham Bakır Cevheri | Kırılmış Bakır Cevheri | 8 sn |
+| Kırıcı | Ham Demir Cevheri | Kırılmış Demir Cevheri | 10 sn |
+| Kırıcı | Buğday | 2 Un | 5 sn |
+| Kırıcı | Kömür | 2 Kömür Tozu | 5 sn |
+| Kırıcı | Kemik | 3 Kemik Tozu | 4 sn |
+| Kırıcı | Taş | Kırık Taş | 6 sn |
+| Testere | Kütük (meşe/çam/huş/kızıl) | 4 Kalas | 5 sn |
+| Testere | Saman Balyası | 4 Meşe Kalas | 5 sn |
+| Testere | Kalas | 4 Çubuk | 3 sn |
+
+> Makineye sağ tıklayınca panelinde durum, ilerleme ve **devir (RPM)** görünür.
+> Kırıcı en az 8, testere en az 6 devir ister; hızlandıkça daha çabuk işlerler
+> (ideal hızın en fazla 1,5 katı), ama aşırı devirde (kırıcı 36, testere 40
+> üstü) verimleri düşer. Ağdaki yük kaynağın gücünü aşarsa makineler durur
+> ("Ağ aşırı yüklü"). Kırılmış cevher fırında neredeyse iki
+> kat hızlı işlenir; kemik hayvanlardan düşer.
 
 ---
 

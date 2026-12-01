@@ -27,6 +27,7 @@
 
 ## 🚀 Son Güncellemeler (v0.3.0 - Yeni Dünya & Işık)
 
+- **Otomasyon:** Su çarkı ve yel değirmeniyle mekanik güç; şaftlar ve dişlilerle aktarım; mekanik kırıcı, testere, konveyör ve pompa; jeneratör, bakır kablo ve elektrik lambalarıyla elektrik.
 - **Yeni Işık Motoru:** Yumuşak ışık ve köşe gölgesi, lav, ışık taşı, kamp ateşi ve lambadan renkli ışık; gölgelere ve mağara ağızlarına sızan gün ışığı, her blok değişikliğinde doğru güncellenen ışık.
 - **Yeni Dünya Üreticisi:** Kıtalar, okyanuslar, nehirler, sarp yamaçlı sıradağlar ve 20 biyom; savan, tayga, tundra, bataklık ve karlı zirveler dahil.
 - **Mağaralar ve Cevherler:** Birbirine bağlanan tünel ağları, büyük salonlar, derin yarıklar, yeraltı gölleri ve lav cepleri, en dipte lav denizi; derinliğe göre değişen cevher damarları; granit, andezit ve koyu kayrak.

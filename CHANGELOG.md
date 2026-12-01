@@ -6,6 +6,14 @@ Bu dosya, oyun motoruna eklenen yeni özellikleri, düzeltilen hataları ve yap�
 
 ## [v0.3.0] - 2026-12-01 — "Yeni Dünya & Işık"
 
+### Otomasyon: Mekanik Güç, Makineler, Sıvı ve Elektrik
+* **Mekanik güç:** Çevresindeki akan suyla dönen **Su Çarkı** ve kanatlarıyla rüzgârda dönen **Yel Değirmeni** (verimi rüzgâra, yüksekliğe, çevresinin açıklığına ve biyoma bağlı). Güç **ahşap/demir şaftlar** ve **küçük/büyük ahşap ve demir dişlilerle** taşınıyor; dişliler yönü ve hızı değiştiriyor, her parçanın taşıyabileceği yük sınırlı.
+* **Makineler:** **Mekanik Kırıcı** cevheri ezer (kırılmış bakır/demir fırında neredeyse iki kat hızlı işlenir), buğdayı una, kömürü kömür tozuna, kemiği kemik tozuna öğütür; **Mekanik Testere** kütükten 4 kalas, kalastan 4 çubuk keser ve çalışırken dokunana zarar verir. Makine panelinde durum, ilerleme ve devir (RPM) göstergesi; çok yavaş dönen ya da aşırı yüklenen ağdaki makine durur.
+* **Taşıma ve sıvı:** **Konveyör bandı** güç verilince üstündeki eşyaları taşıyor; **Mekanik Pompa** suyu **Bakır Boru** hattı boyunca iletiyor.
+* **Elektrik:** **Mekanik Jeneratör** dönme gücünü elektriğe çeviriyor; **Bakır Kablo** ile bağlanan **Elektrik Lambaları** ağda güç varken yanıyor.
+* Yeni ürünler: Un (2 un → ekmek), kömür tozu (yakıt), kemik ve kemik tozu. Tüm tarifler tarif kitabının yeni "Mekanik ve Elektrik" bölümünde.
+* Co-op'ta makine ve otomasyon durumları oyuncular arasında eşitleniyor.
+
 ### Performans (FPS)
 * **İki kare uçuşta (frames in flight):** CPU bir sonraki kareyi hazırlarken GPU öncekini çiziyor; eskiden her karenin başında GPU'nun bitmesi bekleniyordu.
 * **Mesh verisi artık ekran kartı belleğinde (VRAM):** Chunk köşe/indeks verileri her karede PCIe üzerinden ana bellekten okunuyordu. Artık GPU-yerel megabuffer'da; yeni mesh'ler kare-başı yükleme alanından komut tamponu içinde kopyalanıyor ve kare başına bayt bütçesiyle akıyor (yüklenirken takılma yok). Megabuffer boyutu ekran kartı belleğine göre ayarlanıyor.
