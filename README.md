@@ -1,7 +1,8 @@
 <div align="center">
-  <img src="https://img.shields.io/badge/Versiyon-Beta_v0.2.3-blue.svg?style=for-the-badge" alt="Versiyon" />
+  <img src="https://img.shields.io/badge/Versiyon-Alpha_v0.2.3-blue.svg?style=for-the-badge" alt="Versiyon" />
   <img src="https://img.shields.io/badge/Dil-Rust-orange.svg?style=for-the-badge" alt="Rust" />
   <img src="https://img.shields.io/badge/API-Vulkan-red.svg?style=for-the-badge" alt="Vulkan" />
+  <img src="https://img.shields.io/badge/Lisans-GPL--3.0--or--later-green.svg?style=for-the-badge" alt="Lisans: GPL-3.0-or-later" />
   
   <h1>🌌 Project M - Voxel Engine</h1>
   <p><strong>Yüksek Performanslı, Vulkan Tabanlı Özel Voxel Oyun Motoru</strong></p>
@@ -41,7 +42,7 @@
 | **İşletim Sistemi** | Windows 10 / 11 |
 | **Derleyici** | Rust (2024 Edition) & Cargo |
 | **Grafik Kartı** | Vulkan destekli modern GPU (NVIDIA, AMD, Intel Arc) |
-| **Geliştirici Araçları** | Vulkan SDK (Shader derlemesi ve geliştirme süreçleri için `glslc` gereklidir) |
+| **Geliştirici Araçları** | Vulkan SDK (isteğe bağlı; yalnızca shader kaynaklarını değiştirecekseniz `glslc` için) |
 
 ## 🛠️ Kurulum ve Çalıştırma
 
@@ -51,7 +52,9 @@ Projeyi derlemek ve yüksek performansta deneyimlemek için terminalinizde aşa�
 cargo run --release
 ```
 
-> **Not:** Vulkan shader dosyalarının derlenebilmesi için sisteminizde [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) kurulu olması ve `glslc` aracının ortam değişkenlerinize (PATH) eklenmiş olması gerekmektedir.
+> **Not:** Derlenmiş shader dosyaları (`src/shaders/*.spv`) depoda hazır gelir; oyunu derlemek için Vulkan SDK gerekmez. Shader kaynaklarını (`.vert` / `.frag`) değiştirirseniz `.spv` dosyalarını [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) içindeki `glslc` ile yeniden üretmeniz gerekir.
+
+> **Co-op güvenliği:** Co-op modunda parola veya şifreleme yoktur ve host, katılan oyunculardan gelen verilerin bir kısmına güvenir. Dünyanızı yalnızca güvendiğiniz bir yerel ağda paylaşın; 25565 portunu internete açmayın.
 
 ## 🎮 Kontroller
 
@@ -93,7 +96,7 @@ Ana menüden veya duraklatma menüsünden **AYARLAR** ile açılır (sol tık: `
 
 ## 🎨 Doku ve Ses Üretimi
 
-Oyundaki tüm dokular ve sesler **sıfırdan, koddan** üretilir (dış görsel/ses kaynağı yoktur). Değiştirip yeniden üretmek için depo kökünden:
+Oyundaki blok, eşya ve varlık dokuları ile tüm sesler **sıfırdan, koddan** üretilir (yazı tipi atlası `textures/font.png` hariç). Değiştirip yeniden üretmek için depo kökünden:
 
 ```bash
 python3 tools/assets/generate_textures.py
@@ -105,6 +108,12 @@ python3 tools/assets/generate_sounds.py
 
 * Dokular: `textures/block.png` (16×16 hücre, 32 px; hücre numaraları `src/blocks.rs` ile aynı), `textures/models.png` (varlık/oyuncu yüzleri). Gereksinim: Python 3, numpy, Pillow.
 * Sesler: `sounds/*.ogg` (her efektin birkaç varyasyonu + döngüye uygun ortam müziği). Gereksinim: Python 3, numpy, libvorbis destekli ffmpeg.
+
+## 📄 Lisans
+
+Copyright (C) 2026 cekYc
+
+Bu program özgür yazılımdır: Free Software Foundation tarafından yayımlanan GNU Genel Kamu Lisansı'nın 3. sürümü veya (tercihinize göre) daha sonraki bir sürümü koşullarında yeniden dağıtabilir ve/veya değiştirebilirsiniz. Program, faydalı olması umuduyla ancak **hiçbir garanti verilmeden** dağıtılır. Tam metin için [`LICENSE`](LICENSE) dosyasına bakın.
 
 ---
 <div align="center">
